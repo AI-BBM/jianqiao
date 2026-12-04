@@ -13,7 +13,6 @@ import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.text.util.Linkify;
 import android.util.LruCache;
 import android.view.Gravity;
 import android.view.Menu;
@@ -796,11 +795,14 @@ public final class ChatView extends LinearLayout {
 
             // Text bubble (only when text is present; pure image messages NEVER get wrapped in a green bubble!)
             if (hasText || (!hasAtt)) {
+                boolean fullWidth = MarkdownPreviewFormatter.needsFullBubbleWidth(textBody);
+                int widthMode = fullWidth ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+
                 LinearLayout bubble = new LinearLayout(ctx);
                 bubble.setOrientation(LinearLayout.VERTICAL);
                 bubble.setBackground(UiTheme.rounded(mine ? theme.bubbleMine : theme.bubbleOther, UiTheme.dp(ctx, 10)));
                 bubble.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9));
-                LayoutParams bLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                LayoutParams bLp = new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT);
                 if (mine) {
                     bLp.leftMargin = UiTheme.dp(ctx, 52);
                 } else {
@@ -809,16 +811,13 @@ public final class ChatView extends LinearLayout {
                 wrapper.addView(bubble, bLp);
 
                 TextView bodyTv = new TextView(ctx);
-                bodyTv.setText(textBody);
                 bodyTv.setTextSize(15);
                 bodyTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
                 bodyTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
-                bodyTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#38BDF8"));
-                try {
-                    Linkify.addLinks(bodyTv, Linkify.WEB_URLS);
-                } catch (Exception ignored) {}
+                bodyTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
+                MarkdownRenderer.renderChatBubble(bodyTv, textBody, theme, mine);
                 bodyTv.setOnLongClickListener(new CopyTextLongClickListener(ctx, textBody));
-                bubble.addView(bodyTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                bubble.addView(bodyTv, new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
 
             // Attachment rendering: clean rounded image thumbnail (NO outer green bubble, NO duplicate [附件] card) OR clean file card

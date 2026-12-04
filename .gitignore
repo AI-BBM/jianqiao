@@ -1,6 +1,10 @@
 # Build outputs & binaries
 build/
 dist/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
 *.exe
 *.apk
 *.aab

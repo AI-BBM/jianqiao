@@ -1,12 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="cn.aibbm.webchat"
-    android:versionCode="8"
-    android:versionName="2.2.0">
-
-    <uses-sdk
-        android:minSdkVersion="26"
-        android:targetSdkVersion="34" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -88,7 +81,7 @@
 
         <provider
             android:name=".AttachmentContentProvider"
-            android:authorities="cn.aibbm.webchat.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>
