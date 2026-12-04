@@ -14,19 +14,30 @@ import {
 } from './api/client.js';
 import { createSseManager } from './api/sse.js';
 import ChatWorkspace from './components/ChatWorkspace.vue';
+import IosGuideModal from './components/IosGuideModal.vue';
+import JoinRoomModal from './components/JoinRoomModal.vue';
 import LoginScreen from './components/LoginScreen.vue';
 import NicknameModal from './components/NicknameModal.vue';
 import RoomSidebar from './components/RoomSidebar.vue';
+import SettingsView from './components/SettingsView.vue';
+import {
+  computeTotalUnread,
+  createViewRouter,
+  isDesktopViewport,
+  resolveTheme,
+  shouldShowSettingsBackButton,
+  SOUND_STORAGE_KEY,
+  THEME_STORAGE_KEY
+} from './utils/navigation.js';
 import {
   buildSelfMentionNames,
   getActiveRooms,
-  isSingleRoomImmersion,
   LANDING_OPEN_SINGLE_ROOM,
   LANDING_PROMPT_NICKNAME,
   resolvePostLoginLanding,
   shouldShowDesktopSidebar
 } from './utils/onboarding.js';
-import { loadPinnedRoomTokens, savePinnedRoomTokens } from './utils/rooms.js';
+import { formatUnreadBadge, loadPinnedRoomTokens, savePinnedRoomTokens } from './utils/rooms.js';
 import { isSystemNotice } from './utils/systemNotice.js';
 
 const route = useRoute();
@@ -54,17 +65,33 @@ const loadingMore = ref(false);
 const sending = ref(false);
 const sseStatus = ref('disconnected');
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200);
-const themeMode = ref('light');
+
+// 3-view WeChat navigation controller ('list' | 'chat' | 'settings')
+const viewNav = createViewRouter({
+  isDesktop: isDesktopViewport(viewportWidth.value),
+  initialToken: ''
+});
+const navState = ref(viewNav.getState());
+
+// Settings state: 3-way theme, sound toggle, admin as_staff toggle, modals
+const themePreference = ref('system');
+const soundEnabled = ref(true);
+const asStaff = ref(true);
+const joinModalOpen = ref(false);
+const iosGuideOpen = ref(false);
+const editNicknameModalOpen = ref(false);
 const notificationPermission = ref(
   typeof Notification !== 'undefined' ? Notification.permission : 'denied'
 );
+
 const workspaceRef = ref(null);
 const toastText = ref('');
 let toastTimer = null;
+let darkMediaQuery = null;
 
 const routeRoomToken = computed(() => String(route.params?.token || '').trim());
 const selfMentionNames = computed(() => buildSelfMentionNames(auth.value));
-const isMobile = computed(() => viewportWidth.value < 768);
+const isDesktop = computed(() => isDesktopViewport(viewportWidth.value));
 const desktopSidebarVisible = computed(() =>
   shouldShowDesktopSidebar({
     isAdmin: auth.value.isAdmin,
@@ -72,25 +99,22 @@ const desktopSidebarVisible = computed(() =>
     viewportWidth: viewportWidth.value
   })
 );
-const singleRoomMode = computed(() =>
-  isSingleRoomImmersion({
-    isAdmin: auth.value.isAdmin,
-    rooms: rooms.value
+const isSingleRoomDesktop = computed(() => isDesktop.value && !desktopSidebarVisible.value);
+
+const unreadSummary = computed(() =>
+  computeTotalUnread(rooms.value, activeRoomToken.value, navState.value.view, isDesktop.value)
+);
+
+const settingsShowBack = computed(() =>
+  shouldShowSettingsBackButton({
+    isDesktop: isDesktop.value,
+    settingsSource: navState.value.settingsSource,
+    desktopSidebarVisible: desktopSidebarVisible.value,
+    activeToken: activeRoomToken.value
   })
 );
-const showSidebar = computed(() => {
-  if (isMobile.value) {
-    return !activeRoomToken.value;
-  }
-  return desktopSidebarVisible.value;
-});
-const showChatPane = computed(() => {
-  if (isMobile.value) {
-    return Boolean(activeRoomToken.value);
-  }
-  return true;
-});
-const showNicknameModal = computed(
+
+const showMandatoryNicknameModal = computed(
   () => auth.value.authenticated && !auth.value.isAdmin && auth.value.needNickname
 );
 
@@ -102,6 +126,10 @@ const activeRoomSummary = computed(() => {
   return fromList || activeRoomDetail.value || null;
 });
 
+function syncNavState(next) {
+  navState.value = next || viewNav.getState();
+}
+
 function showToast(msg) {
   toastText.value = msg;
   if (toastTimer) clearTimeout(toastTimer);
@@ -110,44 +138,98 @@ function showToast(msg) {
   }, 2600);
 }
 
-function applyTheme(mode) {
-  const resolved = mode === 'dark' ? 'dark' : 'light';
-  themeMode.value = resolved;
-  document.documentElement.dataset.theme = resolved;
+function applyThemePreference(pref, persist = true) {
+  const sysDark = Boolean(darkMediaQuery?.matches);
+  const resolved = resolveTheme(pref, sysDark);
+  themePreference.value = resolved.preference;
+  document.documentElement.dataset.theme = resolved.effective;
   const meta = document.getElementById('themeColorMeta');
-  if (meta) meta.setAttribute('content', resolved === 'dark' ? '#111111' : '#ededed');
-  try {
-    localStorage.setItem('webchat_theme_v1', resolved);
-  } catch {}
+  if (meta) meta.setAttribute('content', resolved.themeColor);
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, resolved.preference);
+    } catch {}
+  }
 }
 
-function toggleTheme() {
-  applyTheme(themeMode.value === 'dark' ? 'light' : 'dark');
+function handleToggleSound(next) {
+  soundEnabled.value = Boolean(next);
+  try {
+    localStorage.setItem(SOUND_STORAGE_KEY, soundEnabled.value ? 'on' : 'off');
+  } catch {}
+  showToast(soundEnabled.value ? '已开启新消息提示音' : '已关闭新消息提示音');
+}
+
+function playGentleChime() {
+  if (!soundEnabled.value || typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+  } catch {}
 }
 
 async function requestNotificationPermission() {
-  if (typeof Notification === 'undefined') return;
+  if (typeof Notification === 'undefined') {
+    showToast('当前浏览器暂不支持系统推送通知');
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    showToast('系统推送通知已开启');
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    showToast('通知权限已被浏览器拦截，请在地址栏设置中允许');
+    return;
+  }
   try {
     const res = await Notification.requestPermission();
     notificationPermission.value = res;
+    if (res === 'granted') showToast('已开启系统消息通知');
   } catch {}
 }
 
+function handleCheckUpdate() {
+  if (typeof window !== 'undefined' && window.jianqiaoDesktop?.checkForUpdates) {
+    window.jianqiaoDesktop.checkForUpdates();
+    showToast('正在检查桌面端新版本…');
+    return;
+  }
+  showToast('当前已是最新 Web 端版本');
+}
+
 function maybeNotifyIncoming(msg, targetToken) {
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   if (isSystemNotice(msg)) return;
-  const isDocFocused = typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
-  if (isDocFocused && targetToken === activeRoomToken.value) return;
+  const isDocFocused =
+    typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
+  const viewingThisRoom =
+    isDocFocused && targetToken === activeRoomToken.value && navState.value.view === 'chat';
+  if (viewingThisRoom) return;
+
+  playGentleChime();
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
   const title = msg.sender_name || '舰桥新消息';
-  const body = String(msg.content || '').trim() || (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
+  const body =
+    String(msg.content || '').trim() ||
+    (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
   try {
     const n = new Notification(title, { body: body.slice(0, 120), icon: '/icon.svg' });
     n.onclick = () => {
       try {
         window.focus();
       } catch {}
-      if (targetToken && targetToken !== activeRoomToken.value) {
+      if (targetToken) {
         openRoom(targetToken);
       }
       n.close();
@@ -165,7 +247,7 @@ const sseManager = createSseManager({
     const tok = String(payload?.room_token || msg.room_token || activeRoomToken.value || '').trim();
     if (!tok) return;
 
-    // Update active room message list
+    const viewingActive = tok === activeRoomToken.value && navState.value.view === 'chat';
     if (tok === activeRoomToken.value) {
       const idx = messages.value.findIndex((m) => msg.id > 0 && m.id === msg.id);
       if (idx >= 0) {
@@ -173,16 +255,15 @@ const sseManager = createSseManager({
       } else {
         messages.value = [...messages.value, msg];
       }
-      if (msg.id > 0) {
+      if (viewingActive && msg.id > 0) {
         markRoomRead(auth.value.isAdmin, tok, msg.id).catch(() => {});
       }
     }
 
-    // Update room sidebar summary & unread counts
     const rIdx = rooms.value.findIndex((r) => r.token === tok);
     if (rIdx >= 0) {
       const cur = rooms.value[rIdx];
-      const nextUnread = tok === activeRoomToken.value ? 0 : Number(cur.unread_count || 0) + 1;
+      const nextUnread = viewingActive ? 0 : Number(cur.unread_count || 0) + 1;
       const updated = {
         ...cur,
         last_preview: msg.content || (msg.attachment_name ? `[附件] ${msg.attachment_name}` : cur.last_preview),
@@ -210,7 +291,10 @@ const sseManager = createSseManager({
       copy[idx] = {
         ...copy[idx],
         unread_count: Math.max(0, Number(payload?.unread_count || 0)),
-        last_read_msg_id: Math.max(Number(copy[idx].last_read_msg_id || 0), Number(payload?.last_read_msg_id || 0))
+        last_read_msg_id: Math.max(
+          Number(copy[idx].last_read_msg_id || 0),
+          Number(payload?.last_read_msg_id || 0)
+        )
       };
       rooms.value = copy;
     }
@@ -236,6 +320,7 @@ async function openRoom(token, { pushRoute = true } = {}) {
   const clean = String(token || '').trim();
   if (!clean) return;
   activeRoomToken.value = clean;
+  syncNavState(viewNav.openChat(clean));
   messages.value = [];
   hasMore.value = false;
 
@@ -251,6 +336,9 @@ async function openRoom(token, { pushRoute = true } = {}) {
     if (activeRoomToken.value !== clean) return;
     if (detail && detail.room) {
       activeRoomDetail.value = detail.room;
+      if (!rooms.value.some((r) => r.token === clean)) {
+        rooms.value = [detail.room, ...rooms.value];
+      }
     }
     messages.value = msgRes.messages;
     hasMore.value = msgRes.hasMore;
@@ -273,6 +361,12 @@ async function openRoom(token, { pushRoute = true } = {}) {
       showToast(err?.message || '加载会话失败');
     }
   }
+}
+
+async function handleJoinRoom(token) {
+  joinModalOpen.value = false;
+  await openRoom(token, { pushRoute: true });
+  refreshRoomList(false);
 }
 
 async function handleLoadMore({ afterPrepend } = {}) {
@@ -302,7 +396,7 @@ async function handleSendText({ content, replyToId }) {
   try {
     const sent = await sendTextMessage(activeRoomToken.value, {
       content,
-      isAdmin: auth.value.isAdmin,
+      isAdmin: auth.value.isAdmin && asStaff.value,
       replyToId
     });
     if (sent && sent.id) {
@@ -325,7 +419,7 @@ async function handleUploadFile({ file, replyToId }) {
   sending.value = true;
   try {
     const sent = await uploadAttachmentMessage(activeRoomToken.value, file, {
-      isAdmin: auth.value.isAdmin,
+      isAdmin: auth.value.isAdmin && asStaff.value,
       replyToId
     });
     if (sent && sent.id) {
@@ -364,8 +458,10 @@ async function handleRemoveRoom(room) {
     rooms.value = rooms.value.filter((r) => r.token !== room.token);
     if (activeRoomToken.value === room.token) {
       activeRoomToken.value = '';
+      activeRoomDetail.value = null;
       messages.value = [];
-      router.replace('/app').catch(() => {});
+      syncNavState(viewNav.openList());
+      router.replace('/app?view=workspace').catch(() => {});
     }
     showToast('已移出会话列表');
   } else {
@@ -374,8 +470,18 @@ async function handleRemoveRoom(room) {
 }
 
 function handleBackToList() {
-  activeRoomToken.value = '';
-  router.push('/app?view=workspace').catch(() => {});
+  syncNavState(viewNav.openList());
+  if (route.path !== '/app') {
+    router.push('/app?view=workspace').catch(() => {});
+  }
+}
+
+function handleOpenSettings(source) {
+  syncNavState(viewNav.openSettings(source));
+}
+
+function handleBackFromSettings() {
+  syncNavState(viewNav.goBackFromSettings());
 }
 
 function applyPostAuthLanding(preferredToken = '') {
@@ -387,12 +493,13 @@ function applyPostAuthLanding(preferredToken = '') {
   });
 
   if (landing.action === LANDING_PROMPT_NICKNAME) {
-    // Signal Electron desktop to expand to workspace while nickname modal displays
     if (route.path === '/app' && !route.query.view) {
       router.replace('/app?view=workspace').catch(() => {});
     }
     if (targetToken) {
       openRoom(targetToken, { pushRoute: false });
+    } else {
+      syncNavState(viewNav.openList());
     }
     return;
   }
@@ -407,12 +514,14 @@ function applyPostAuthLanding(preferredToken = '') {
     return;
   }
 
-  // Multi-room or admin: on desktop open first active room if available, else show workspace shell
   const activeList = getActiveRooms(rooms.value);
-  if (!isMobile.value && activeList.length > 0) {
+  if (isDesktop.value && activeList.length > 0) {
     openRoom(activeList[0].token, { pushRoute: true });
-  } else if (route.path === '/' || (route.path === '/app' && !route.query.view)) {
-    router.replace('/app?view=workspace').catch(() => {});
+  } else {
+    syncNavState(viewNav.openList());
+    if (route.path === '/' || (route.path === '/app' && !route.query.view)) {
+      router.replace('/app?view=workspace').catch(() => {});
+    }
   }
 }
 
@@ -425,6 +534,7 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
         st.needNickname = true;
       }
       auth.value = st;
+      asStaff.value = Boolean(st.isAdmin);
       if (st.isAdmin) {
         rooms.value = await fetchRooms(true).catch(() => []);
       } else {
@@ -436,6 +546,7 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       auth.value = st;
       rooms.value = [];
       activeRoomToken.value = '';
+      activeRoomDetail.value = null;
       sseManager.stop();
     }
   } finally {
@@ -448,13 +559,15 @@ function handleAuthenticated({ preferredRoomToken, loginResult } = {}) {
 }
 
 function handleNicknameSaved({ nickname }) {
+  const wasMandatory = showMandatoryNicknameModal.value;
+  editNicknameModalOpen.value = false;
   auth.value = {
     ...auth.value,
     nickname,
     needNickname: false
   };
   showToast(`称呼已保存：${nickname}`);
-  if (!activeRoomToken.value) {
+  if (wasMandatory && !activeRoomToken.value) {
     applyPostAuthLanding();
   }
 }
@@ -473,6 +586,7 @@ function handleSessionExpired() {
   };
   rooms.value = [];
   activeRoomToken.value = '';
+  activeRoomDetail.value = null;
   messages.value = [];
   router.replace('/app').catch(() => {});
   showToast('登录状态已过期，请重新登录');
@@ -494,12 +608,20 @@ async function handleLogout() {
   };
   rooms.value = [];
   activeRoomToken.value = '';
+  activeRoomDetail.value = null;
   messages.value = [];
   router.replace('/app').catch(() => {});
 }
 
 function onWindowResize() {
   viewportWidth.value = window.innerWidth;
+  syncNavState(viewNav.setDesktop(isDesktopViewport(viewportWidth.value)));
+}
+
+function onSystemThemeChange() {
+  if (themePreference.value === 'system') {
+    applyThemePreference('system', false);
+  }
 }
 
 watch(routeRoomToken, (tok) => {
@@ -509,14 +631,25 @@ watch(routeRoomToken, (tok) => {
 });
 
 onMounted(() => {
-  const currentTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
-  themeMode.value = currentTheme;
+  try {
+    darkMediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)') || null;
+    darkMediaQuery?.addEventListener?.('change', onSystemThemeChange);
+  } catch {}
+  let savedTheme = 'system';
+  try {
+    savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || 'system';
+    soundEnabled.value = localStorage.getItem(SOUND_STORAGE_KEY) !== 'off';
+  } catch {}
+  applyThemePreference(savedTheme, false);
   window.addEventListener('resize', onWindowResize);
   bootstrapSession();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize);
+  try {
+    darkMediaQuery?.removeEventListener?.('change', onSystemThemeChange);
+  } catch {}
   sseManager.stop();
   if (toastTimer) clearTimeout(toastTimer);
 });
@@ -534,26 +667,31 @@ onBeforeUnmount(() => {
     @authenticated="handleAuthenticated"
   />
 
-  <main v-else class="chat-shell">
+  <div
+    v-else
+    id="chatApp"
+    class="chat-app chat-shell"
+    :class="{ 'is-single-room-desktop': isSingleRoomDesktop }"
+    :data-view="navState.view"
+    :data-settings-source="navState.settingsSource"
+  >
+    <!-- Page 1 (Mobile Home) / Left Column (Desktop): WeChat Session List -->
     <RoomSidebar
-      v-if="showSidebar"
       :auth="auth"
       :rooms="rooms"
       :pinned-tokens="pinnedTokens"
       :active-room-token="activeRoomToken"
       :self-mention-names="selfMentionNames"
-      :theme-mode="themeMode"
-      :sse-status="sseStatus"
+      :settings-active="navState.view === 'settings'"
       @select-room="(r) => openRoom(r.token)"
       @toggle-pin="handleTogglePin"
       @remove-room="handleRemoveRoom"
-      @refresh="refreshRoomList(true)"
-      @toggle-theme="toggleTheme"
-      @logout="handleLogout"
+      @open-join-modal="joinModalOpen = true"
+      @open-settings="handleOpenSettings('desktop')"
     />
 
+    <!-- Page 2 (Mobile Detail) / Right Column (Desktop): Minimal Chat Detail -->
     <ChatWorkspace
-      v-if="showChatPane"
       ref="workspaceRef"
       :auth="auth"
       :room="activeRoomSummary"
@@ -562,25 +700,115 @@ onBeforeUnmount(() => {
       :loading-more="loadingMore"
       :sending="sending"
       :self-mention-names="selfMentionNames"
-      :show-back-button="isMobile && !singleRoomMode"
-      :show-standalone-controls="!showSidebar"
-      :theme-mode="themeMode"
+      :other-rooms-unread="unreadSummary.otherRooms"
       :sse-status="sseStatus"
-      :notification-permission="notificationPermission"
       @back="handleBackToList"
-      @refresh="activeRoomToken && openRoom(activeRoomToken, { pushRoute: false })"
       @load-more="handleLoadMore"
       @send-text="handleSendText"
       @upload-file="handleUploadFile"
-      @toggle-theme="toggleTheme"
+      @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
+    />
+
+    <!-- Page 3: Independent WeChat-style Settings Page -->
+    <SettingsView
+      :auth="auth"
+      :show-back-button="settingsShowBack"
+      :as-staff="asStaff"
+      :sound-enabled="soundEnabled"
+      :theme-preference="themePreference"
+      :notification-permission="notificationPermission"
+      @back="handleBackFromSettings"
+      @edit-nickname="editNicknameModalOpen = true"
+      @toggle-staff="(v) => (asStaff = Boolean(v))"
       @request-notification="requestNotificationPermission"
+      @toggle-sound="handleToggleSound"
+      @select-theme="(pref) => applyThemePreference(pref, true)"
+      @check-update="handleCheckUpdate"
+      @open-ios-guide="iosGuideOpen = true"
       @logout="handleLogout"
     />
 
-    <NicknameModal v-if="showNicknameModal" @saved="handleNicknameSaved" />
-  </main>
+    <!-- Mobile Bottom Tab Bar (visible on Home List & Tab-entered Settings) -->
+    <nav id="mobileTabbar" class="mobile-tabbar" aria-label="主导航">
+      <button
+        id="tabMessagesBtn"
+        type="button"
+        class="tabbar-item"
+        :class="{ active: navState.view === 'list' }"
+        aria-label="消息"
+        @click="handleBackToList"
+      >
+        <span class="tabbar-icon-wrap">
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+            />
+          </svg>
+          <span v-if="unreadSummary.total > 0" id="tabMessagesBadge" class="tabbar-badge">
+            {{ formatUnreadBadge(unreadSummary.total) }}
+          </span>
+        </span>
+        <span class="tabbar-label">消息</span>
+      </button>
 
-  <div v-if="toastText" class="toast-banner">{{ toastText }}</div>
+      <button
+        id="tabSettingsBtn"
+        type="button"
+        class="tabbar-item"
+        :class="{ active: navState.view === 'settings' }"
+        aria-label="配置"
+        @click="handleOpenSettings('tab')"
+      >
+        <span class="tabbar-icon-wrap">
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+            />
+          </svg>
+        </span>
+        <span class="tabbar-label">配置</span>
+      </button>
+    </nav>
+
+    <NicknameModal
+      v-if="showMandatoryNicknameModal || editNicknameModalOpen"
+      :initial-nickname="auth.nickname"
+      :dismissible="!showMandatoryNicknameModal"
+      @close="editNicknameModalOpen = false"
+      @saved="handleNicknameSaved"
+    />
+
+    <JoinRoomModal
+      v-if="joinModalOpen"
+      @close="joinModalOpen = false"
+      @join="handleJoinRoom"
+    />
+
+    <IosGuideModal v-if="iosGuideOpen" @close="iosGuideOpen = false" />
+  </div>
+
+  <div v-if="toastText" id="toast" class="toast">{{ toastText }}</div>
 </template>
 
 <style scoped>
@@ -608,28 +836,5 @@ onBeforeUnmount(() => {
   to {
     transform: rotate(360deg);
   }
-}
-
-.chat-shell {
-  height: 100dvh;
-  width: 100%;
-  display: flex;
-  overflow: hidden;
-  background: var(--bg-chat);
-}
-
-.toast-banner {
-  position: fixed;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 1500;
-  background: rgba(15, 23, 42, 0.88);
-  color: #ffffff;
-  font-size: 13px;
-  font-weight: 600;
-  padding: 8px 16px;
-  border-radius: 999px;
-  box-shadow: var(--shadow);
 }
 </style>
