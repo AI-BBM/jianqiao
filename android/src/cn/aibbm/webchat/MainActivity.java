@@ -103,6 +103,13 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
+        public void onScanQrClick() {
+            if (act.authState.authenticated) {
+                QrScanActivity.start(act, act.authState.isAdmin);
+            }
+        }
+
+        @Override
         public void onRefreshClick() {
             act.refreshRooms(true);
         }

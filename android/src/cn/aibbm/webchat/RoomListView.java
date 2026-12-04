@@ -22,6 +22,7 @@ public final class RoomListView extends LinearLayout {
     public interface Callback {
         void onRoomClick(Models.RoomInfo room);
         void onRoomLongClick(Models.RoomInfo room);
+        void onScanQrClick();
         void onRefreshClick();
         void onUpdateCheckClick();
         void onLogoutClick();
@@ -94,6 +95,10 @@ public final class RoomListView extends LinearLayout {
         identityView.setTextColor(theme.textSecondary);
         titleCol.addView(identityView);
 
+        Button scanBtn = makeHeaderButton(ctx, "扫一扫", v -> callback.onScanQrClick());
+        scanBtn.setTextColor(Color.WHITE);
+        scanBtn.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(ctx, 8)));
+        header.addView(scanBtn);
         header.addView(makeHeaderButton(ctx, "刷新", v -> callback.onRefreshClick()));
         header.addView(makeHeaderButton(ctx, "更新", v -> callback.onUpdateCheckClick()));
         header.addView(makeHeaderButton(ctx, "退出", v -> callback.onLogoutClick()));
