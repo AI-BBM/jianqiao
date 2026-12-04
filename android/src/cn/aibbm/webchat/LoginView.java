@@ -20,8 +20,7 @@ import android.widget.TextView;
 public final class LoginView extends ScrollView {
     public interface Callback {
         void onRequestSmsCode(String phone);
-        void onSubmitUserSms(String phone, String code, String nickname);
-        void onSubmitAdmin(String staffName, String password);
+        void onSubmitSmsLogin(String phone, String code);
     }
 
     private static final class CooldownTicker implements Runnable {
@@ -42,25 +41,12 @@ public final class LoginView extends ScrollView {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable cooldownTicker = new CooldownTicker(this);
 
-    private boolean adminMode = false;
     private boolean smsSending = false;
     private int cooldownRemainingSec = 0;
 
-    private final Button tabUserBtn;
-    private final Button tabAdminBtn;
-
-    // User SMS login fields
-    private final LinearLayout userPanel;
     private final EditText phoneInput;
     private final EditText smsCodeInput;
     private final Button sendCodeBtn;
-    private final EditText nicknameInput;
-
-    // Admin password login fields
-    private final LinearLayout adminPanel;
-    private final EditText staffNameInput;
-    private final EditText adminPasswordInput;
-
     private final TextView infoView;
     private final TextView errorView;
     private final Button submitBtn;
@@ -97,59 +83,28 @@ public final class LoginView extends ScrollView {
         card.addView(title);
 
         TextView subtitle = new TextView(ctx);
-        subtitle.setText("实时沟通协作客户端");
+        subtitle.setText("手机号验证码登录，系统将自动识别您的身份");
         subtitle.setTextSize(13);
         subtitle.setTextColor(theme.textSecondary);
         subtitle.setGravity(Gravity.CENTER);
-        subtitle.setPadding(0, UiTheme.dp(ctx, 4), 0, UiTheme.dp(ctx, 18));
+        subtitle.setPadding(0, UiTheme.dp(ctx, 6), 0, UiTheme.dp(ctx, 22));
         card.addView(subtitle);
 
-        // Mode switcher
-        LinearLayout tabs = new LinearLayout(ctx);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setBackground(UiTheme.rounded(theme.bgInput, UiTheme.dp(ctx, 10)));
-        int tabPad = UiTheme.dp(ctx, 4);
-        tabs.setPadding(tabPad, tabPad, tabPad, tabPad);
-        LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tabsLp.bottomMargin = UiTheme.dp(ctx, 18);
-        card.addView(tabs, tabsLp);
-
-        tabUserBtn = new Button(ctx);
-        tabUserBtn.setText("客户登录");
-        tabUserBtn.setTextSize(14);
-        tabUserBtn.setAllCaps(false);
-        tabUserBtn.setOnClickListener(v -> setMode(false));
-
-        tabAdminBtn = new Button(ctx);
-        tabAdminBtn.setText("客服/管理员");
-        tabAdminBtn.setTextSize(14);
-        tabAdminBtn.setAllCaps(false);
-        tabAdminBtn.setOnClickListener(v -> setMode(true));
-
-        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(0, UiTheme.dp(ctx, 40), 1f);
-        tabs.addView(tabUserBtn, tabLp);
-        tabs.addView(tabAdminBtn, tabLp);
-
-        // ===== User SMS Login Panel =====
-        userPanel = new LinearLayout(ctx);
-        userPanel.setOrientation(LinearLayout.VERTICAL);
-        card.addView(userPanel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        userPanel.addView(createLabel(ctx, "手机号"));
+        card.addView(createLabel(ctx, "手机号"));
         phoneInput = createInput(ctx);
         phoneInput.setHint("请输入 11 位中国大陆手机号");
         phoneInput.setInputType(InputType.TYPE_CLASS_PHONE);
         phoneInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(11)});
-        userPanel.addView(phoneInput, inputMarginLp(ctx));
+        card.addView(phoneInput, inputMarginLp(ctx));
 
-        userPanel.addView(createLabel(ctx, "短信验证码"));
+        card.addView(createLabel(ctx, "短信验证码"));
         LinearLayout smsRow = new LinearLayout(ctx);
         smsRow.setOrientation(LinearLayout.HORIZONTAL);
         smsRow.setGravity(Gravity.CENTER_VERTICAL);
-        userPanel.addView(smsRow, inputMarginLp(ctx));
+        card.addView(smsRow, inputMarginLp(ctx));
 
         smsCodeInput = createInput(ctx);
-        smsCodeInput.setHint("6 位验证码");
+        smsCodeInput.setHint("请输入 6 位验证码");
         smsCodeInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         smsCodeInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
         LinearLayout.LayoutParams codeLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -168,30 +123,6 @@ public final class LoginView extends ScrollView {
         sendCodeBtn.setOnClickListener(v -> requestSmsCode());
         smsRow.addView(sendCodeBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 44)));
 
-        userPanel.addView(createLabel(ctx, "昵称（选填）"));
-        nicknameInput = createInput(ctx);
-        nicknameInput.setHint("请输入您的称呼");
-        nicknameInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        userPanel.addView(nicknameInput, inputMarginLp(ctx));
-
-        // ===== Admin Password Login Panel =====
-        adminPanel = new LinearLayout(ctx);
-        adminPanel.setOrientation(LinearLayout.VERTICAL);
-        card.addView(adminPanel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        adminPanel.addView(createLabel(ctx, "客服姓名"));
-        staffNameInput = createInput(ctx);
-        staffNameInput.setHint("请输入客服名称（如 小旭）");
-        staffNameInput.setInputType(InputType.TYPE_CLASS_TEXT);
-        adminPanel.addView(staffNameInput, inputMarginLp(ctx));
-
-        adminPanel.addView(createLabel(ctx, "管理员密码"));
-        adminPasswordInput = createInput(ctx);
-        adminPasswordInput.setHint("请输入管理员密码");
-        adminPasswordInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        adminPanel.addView(adminPasswordInput, inputMarginLp(ctx));
-
-        // Info & Error banners
         infoView = new TextView(ctx);
         infoView.setTextSize(12);
         infoView.setTextColor(theme.accentGreen);
@@ -214,7 +145,7 @@ public final class LoginView extends ScrollView {
         submitBtn.setAllCaps(false);
         submitBtn.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(ctx, 10)));
         LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 46));
-        btnLp.topMargin = UiTheme.dp(ctx, 4);
+        btnLp.topMargin = UiTheme.dp(ctx, 6);
         card.addView(submitBtn, btnLp);
 
         loadingBar = new ProgressBar(ctx);
@@ -225,7 +156,6 @@ public final class LoginView extends ScrollView {
         card.addView(loadingBar, pbLp);
 
         submitBtn.setOnClickListener(v -> submit());
-        setMode(false);
     }
 
     private TextView createLabel(Context ctx, String text) {
@@ -256,29 +186,6 @@ public final class LoginView extends ScrollView {
         return lp;
     }
 
-    private void setMode(boolean admin) {
-        this.adminMode = admin;
-        errorView.setVisibility(View.GONE);
-        infoView.setVisibility(View.GONE);
-        if (admin) {
-            tabAdminBtn.setBackground(UiTheme.rounded(theme.bgCard, UiTheme.dp(getContext(), 8)));
-            tabAdminBtn.setTextColor(theme.textPrimary);
-            tabUserBtn.setBackgroundColor(Color.TRANSPARENT);
-            tabUserBtn.setTextColor(theme.textSecondary);
-            userPanel.setVisibility(View.GONE);
-            adminPanel.setVisibility(View.VISIBLE);
-            submitBtn.setText("管理员登录");
-        } else {
-            tabUserBtn.setBackground(UiTheme.rounded(theme.bgCard, UiTheme.dp(getContext(), 8)));
-            tabUserBtn.setTextColor(theme.textPrimary);
-            tabAdminBtn.setBackgroundColor(Color.TRANSPARENT);
-            tabAdminBtn.setTextColor(theme.textSecondary);
-            adminPanel.setVisibility(View.GONE);
-            userPanel.setVisibility(View.VISIBLE);
-            submitBtn.setText("登录");
-        }
-    }
-
     private void requestSmsCode() {
         if (smsSending || cooldownRemainingSec > 0) return;
         errorView.setVisibility(View.GONE);
@@ -293,28 +200,17 @@ public final class LoginView extends ScrollView {
 
     private void submit() {
         errorView.setVisibility(View.GONE);
-        if (adminMode) {
-            String staff = staffNameInput.getText().toString().trim();
-            String pwd = adminPasswordInput.getText().toString().trim();
-            if (staff.isEmpty() || pwd.isEmpty()) {
-                showError("请输入客服姓名和密码");
-                return;
-            }
-            callback.onSubmitAdmin(staff, pwd);
-        } else {
-            String phone = phoneInput.getText().toString().trim();
-            String code = smsCodeInput.getText().toString().trim();
-            String nick = nicknameInput.getText().toString().trim();
-            if (!Models.isValidChinaMobile(phone)) {
-                showError("请输入有效的 11 位中国大陆手机号");
-                return;
-            }
-            if (code.isEmpty()) {
-                showError("请输入短信验证码");
-                return;
-            }
-            callback.onSubmitUserSms(phone, code, nick);
+        String phone = phoneInput.getText().toString().trim();
+        String code = smsCodeInput.getText().toString().trim();
+        if (!Models.isValidChinaMobile(phone)) {
+            showError("请输入有效的 11 位中国大陆手机号");
+            return;
         }
+        if (code.isEmpty()) {
+            showError("请输入短信验证码");
+            return;
+        }
+        callback.onSubmitSmsLogin(phone, code);
     }
 
     public void setSmsSending(boolean sending) {

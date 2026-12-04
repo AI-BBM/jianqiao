@@ -478,15 +478,27 @@ public final class ApiClient {
         HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/sms/login", payload.toString());
         Models.SmsLoginResult parsed = Models.parseSmsLoginResult(res.code, res.body);
         if (parsed.ok) {
-            clearRoleSession(ctx, true);
-            if (!parsed.sessionToken.isEmpty()) {
-                persistSessionToken(ctx, false, parsed.sessionToken);
+            if (parsed.isAdminRole()) {
+                clearRoleSession(ctx, false);
+                if (!parsed.sessionToken.isEmpty()) {
+                    persistSessionToken(ctx, true, parsed.sessionToken);
+                }
+                ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .remove(KEY_USER_PHONE_MASKED)
+                        .remove(KEY_USER_NICKNAME)
+                        .apply();
+            } else {
+                clearRoleSession(ctx, true);
+                if (!parsed.sessionToken.isEmpty()) {
+                    persistSessionToken(ctx, false, parsed.sessionToken);
+                }
+                ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_USER_PHONE_MASKED, parsed.authState.phoneMasked)
+                        .putString(KEY_USER_NICKNAME, parsed.authState.nickname)
+                        .apply();
             }
-            ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_USER_PHONE_MASKED, parsed.authState.phoneMasked)
-                    .putString(KEY_USER_NICKNAME, parsed.authState.nickname)
-                    .apply();
         }
         return parsed;
     }
