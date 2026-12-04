@@ -73,13 +73,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
-        public void onSubmitUserSms(String phone, String code, String nickname) {
-            act.performUserSmsLogin(phone, code, nickname);
-        }
-
-        @Override
-        public void onSubmitAdmin(String staffName, String password) {
-            act.performAdminLogin(staffName, password);
+        public void onSubmitSmsLogin(String phone, String code) {
+            act.performUnifiedSmsLogin(phone, code);
         }
     }
 
@@ -313,11 +308,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
-    private void performUserSmsLogin(String phone, String code, String nickname) {
+    private void performUnifiedSmsLogin(String phone, String code) {
         loginView.setLoading(true);
         ioPool.execute(() -> {
             try {
-                Models.SmsLoginResult res = ApiClient.userSmsLogin(MainActivity.this, phone, code, nickname);
+                Models.SmsLoginResult res = ApiClient.userSmsLogin(MainActivity.this, phone, code, "");
                 if (!res.ok) {
                     uiHandler.post(() -> {
                         if (isFinishing() || isDestroyed()) return;
@@ -356,38 +351,6 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         ChatPushService.startOrReconnect(getApplicationContext(), true);
         showLoginScreen();
         loginView.showError(message != null && !message.trim().isEmpty() ? message : "登录状态已过期，请重新登录");
-    }
-
-    private void performAdminLogin(String staffName, String password) {
-        loginView.setLoading(true);
-        ioPool.execute(() -> {
-            try {
-                ApiClient.HttpResult res = ApiClient.adminLogin(MainActivity.this, staffName, password);
-                if (!res.isOk()) {
-                    String err = res.optErrorMessage("管理员登录失败");
-                    uiHandler.post(() -> {
-                        loginView.setLoading(false);
-                        loginView.showError(err);
-                    });
-                    return;
-                }
-                Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
-                uiHandler.post(() -> {
-                    loginView.setLoading(false);
-                    if (st.authenticated) {
-                        authState = st;
-                        enterAuthenticatedApp(st);
-                    } else {
-                        loginView.showError("管理员会话校验失败，请重试");
-                    }
-                });
-            } catch (Exception e) {
-                uiHandler.post(() -> {
-                    loginView.setLoading(false);
-                    loginView.showError("网络异常：" + e.getMessage());
-                });
-            }
-        });
     }
 
     private void confirmLogout() {

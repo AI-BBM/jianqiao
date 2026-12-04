@@ -122,11 +122,16 @@ public final class Models {
         public boolean ok;
         public int httpStatus;
         public boolean created;
+        public String role = "user";
         public String sessionToken = "";
         public final AuthState authState = new AuthState();
         public String errorCode = "";
         public String errorMessage = "";
         public int retryAfter;
+
+        public boolean isAdminRole() {
+            return "admin".equalsIgnoreCase(role);
+        }
     }
 
     public static boolean isValidChinaMobile(String rawPhone) {
@@ -183,23 +188,34 @@ public final class Models {
             JSONObject obj = new JSONObject(rawBody != null ? rawBody : "");
             out.ok = httpOk && obj.optBoolean("ok", true);
             out.created = obj.optBoolean("created", false);
+            String parsedRole = obj.optString("role", "user").trim();
+            out.role = parsedRole.isEmpty() ? "user" : parsedRole;
             out.sessionToken = obj.optString("session_token", "").trim();
             out.errorCode = obj.optString("code", "");
             out.errorMessage = obj.optString("error", obj.optString("message", ""));
             out.retryAfter = obj.optInt("retry_after", 0);
             if (out.ok) {
                 out.authState.authenticated = true;
-                out.authState.isAdmin = false;
-                JSONObject user = obj.optJSONObject("user");
-                if (user != null) {
-                    out.authState.userId = user.optString("user_id", "");
-                    out.authState.phone = user.optString("phone", "");
-                    out.authState.phoneMasked = user.optString("phone_masked", "");
-                    out.authState.nickname = user.optString("nickname", "");
-                }
-                JSONArray rooms = obj.optJSONArray("rooms");
-                if (rooms != null) {
-                    out.authState.userRooms.addAll(parseRoomsArray(rooms));
+                if (out.isAdminRole()) {
+                    out.authState.isAdmin = true;
+                    out.authState.staffName = obj.optString("staff_name", "");
+                    out.authState.phoneMasked = obj.optString("phone_masked", "");
+                } else {
+                    out.authState.isAdmin = false;
+                    JSONObject user = obj.optJSONObject("user");
+                    if (user != null) {
+                        out.authState.userId = user.optString("user_id", "");
+                        out.authState.phone = user.optString("phone", "");
+                        out.authState.phoneMasked = user.optString("phone_masked", "");
+                        out.authState.nickname = user.optString("nickname", "");
+                    }
+                    if (out.authState.phoneMasked.isEmpty()) {
+                        out.authState.phoneMasked = obj.optString("phone_masked", "");
+                    }
+                    JSONArray rooms = obj.optJSONArray("rooms");
+                    if (rooms != null) {
+                        out.authState.userRooms.addAll(parseRoomsArray(rooms));
+                    }
                 }
             }
         } catch (Exception ignored) {
