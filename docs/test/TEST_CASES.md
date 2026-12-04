@@ -2,10 +2,10 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）
-> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）与统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）
+> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）与单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）
 > 约束基线：
-> - Android：Pure Android SDK Java（`minSdk 26 / targetSdk 34`），零 `WebView`、零第三方 JAR/Gradle 依赖，须通过 `android/build.ps1` 与 CI（`aapt2` + `javac`）编译（若引入单元测试则同步执行）。
+> - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
 > - Desktop：Go 原生托盘客户端（`desktop/`），须通过 `go test ./...` 与 `desktop/build.ps1` 打包构建。
 > - 安全基线：开源客户端源码严禁包含任何阿里云短信密钥或直连阿里云短信 API，所有验证码发送与校验一律走服务端 `https://chat.aibbm.cn`。
 
@@ -25,6 +25,7 @@
 | TC-ROOM-02 | 未读红点与计数 | #4 | 常用 & 不常用两区未读小红点、`unread_count` 及 `99+` 展示 | P0 |
 | TC-ROOM-03 | 单调已读清零 | #4 | 进入会话触发单调已读上报，未读清零且低 ID 不回退 | P0 |
 | TC-ROOM-04 | 对话列表 1:1 网页端视觉与去重 | #29 | 搜索/⊕ 线性图标、三段胶囊 Tab、48dp 双字多色头像、去重发送人前缀、`HH:mm/昨天/MM-dd`、双 Tab 底栏 | P0 |
+| TC-ROOM-05 | 列表摘要去 Markdown 与空房隐时间 | #37 | `MarkdownPreviewFormatter.formatPreview` 剥离语法符并保留 `snake_case`；`暂无消息` 房间隐藏右侧时间 | P0 |
 | TC-CFG-01 | 独立「配置」页与保活管理 | #29 | 底部「配置」Tab 账号卡片、通知/电池保活跳转、版本号/更新、缓存清理、扫一扫入口与退出 | P0 |
 | TC-SSE-01 | SSE 多端实时同步 | #4 | `event: message` 实时更新列表预览、红点与聊天页消息 | P0 |
 | TC-SSE-02 | SSE 多端实时同步 | #4 | `event: read` 多端同步清零未读状态 | P0 |
@@ -37,6 +38,7 @@
 | TC-CHAT-07 | 聊天页 1:1 网页端对齐与样式 | #29 | 左`<`/中绿点房间名/右`...` 顶栏、己方右对齐/对方左对齐元信息+引用回复、`Linkify` 与双主题 | P0 |
 | TC-CHAT-08 | 图片纯净缩略图与点击零崩溃 | #29 | 图片纯净圆角自适应缩略图（去绿框与黑附件卡）、选图与点图进查看器零崩溃（`logcat` 零 FATAL） | P0 |
 | TC-CHAT-09 | `+` 面板线性图标与居中排布 | #29 | 自绘/矢量线性图标（相册/摄像机/文件夹）替代汉字，三列均分且文字严格居中对齐 | P0 |
+| TC-CHAT-10 | Markwon 原生 Markdown 渲染与长按防误触 | #37 | 聊天气泡与 `.md` 阅读器使用 `Markwon` 渲染标题/加粗（CJK 括号边界）/代码/表格/链接，长按复制不误触链接 | P0 |
 | TC-DOC-01 | 文档浏览器（PDF） | #3 | `PdfRenderer` 原生渲染、翻页/缩放与页码指示（`1 / N`） | P0 |
 | TC-DOC-02 | 文档浏览器（DOCX） | #3 | `ZipInputStream` + `XmlPullParser` 解析段落/标题/列表/表格/内嵌图 | P0 |
 | TC-DOC-03 | 媒体浏览器（图片） | #3 | `.png/.jpg/.jpeg/.gif/.webp` 全屏原生看图、双指缩放与平移 | P1 |
@@ -45,7 +47,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 | 零 `WebView`、无阿里云密钥/外网扫码依赖、既有服务保留、`build.ps1` 与 CI 编译及 USB 真机实测 | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理 | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发 | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出 | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除 | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知 | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理 | P0 |
@@ -53,7 +55,9 @@
 | TC-DESK-05 | Desktop 扫码登录页与代理 | #14 | `setup_ui.go`「扫码登录」Tab、Go 回环代理 `/api/qr/*`（不暴露 `session_token`）及状态流转刷新 | P0 |
 | TC-DESK-06 | Desktop 扫码双角色落盘与 SSE | #14 | 管理员/客户双角色 `confirmed` 自动落盘（`X-Admin-Session`/`X-User-Session`）、`401` 引导及单测打包 | P0 |
 | TC-DESK-07 | Desktop 统一设置页入口精简 | #24 | `setup_ui.go` 移除「管理员密码」独立 Tab，保留扫码（推荐）/手机号验证码（自动分流）/单群 URL 三入口 | P0 |
-| TC-DESK-08 | Desktop 短信 `role` 自动落盘与隔离 | #24 | Go `/api/sms/login` 代理按 `role:"admin"\|"user"` 自动落盘、互斥清旧凭证、不透传 `session_token` | P0 |
+| TC-DESK-08 | Desktop `/api/sms/login` 按 `role` 自动落盘与隔离 | #24 | Go `/api/sms/login` 代理按 `role:"admin"\|"user"` 自动落盘、互斥清旧凭证、不透传 `session_token` | P0 |
+| TC-DESK-09 | Desktop 进程级单实例互斥与 IPC 唤醒 | #34 | 命名互斥锁拦截重复进程并通过 `signalTrayWindowByClass` / `wmAppActivate` 唤醒既有实例窗口后退出 | P0 |
+| TC-DESK-10 | Desktop `SingleWindowManager` 单窗口复用与防抖 | #34 | `EnumWindows` 精确识别 `--app` 窗口（不误触普通浏览器标签页），`1.5s` 冷却防抖且不重复弹出多窗口 | P0 |
 
 ---
 
@@ -163,7 +167,7 @@
   3. 提交较小的 `M1 < M2` 时，服务端 `last_read_msg_id` 保持单调不回退，已读会话不会重新变成未读。
 
 #### TC-ROOM-04：对话列表页 1:1 复刻网页端视觉与摘要去重（#29）
-- **前置条件**：已登录进入会话列表首页（`v2.2.0`），存在带不同房间名（中文与英文）及 `last_preview` 已含发送人前缀的会话。
+- **前置条件**：已登录进入会话列表首页（`v2.2.0`+），存在带不同房间名（中文与英文）及 `last_preview` 已含发送人前缀的会话。
 - **操作步骤**：
   1. 检查顶栏布局与交互：点击放大镜搜索图标过滤会话，点击 `⊕` 图标菜单弹出「扫一扫」「刷新列表」。
   2. 检查三段式胶囊 Tab：`全部(N)` | `常用(N)` | `不常用(N)` 切换及未读红点角标。
@@ -172,6 +176,15 @@
   1. 顶栏居中显示 `舰桥`，右侧仅搜索与 `⊕` 线性图标，无旧版 4 个方块大按钮；搜索过滤与 `⊕` 菜单项均正常可用。
   2. 三段胶囊 Tab 准确切换过滤且红点/数字（`>99` 显示 `99+`）准确展示。
   3. 头像为 48dp 圆角方形（`10dp` 圆角）、双汉字/双大写字母、稳定 6 色哈希配色且未读红点在头像右上角（无底部重复 `X条未读`）；若 `last_preview` 已含 `senderName:` / `senderName：` 前缀则不重复拼接（消除 `项目助手: 项目助手:` Bug）；时间显示今天 `HH:mm` / 昨天 `昨天` / 更早 `MM-dd`；底部双 Tab 栏可流畅切换消息列表与配置页。
+
+#### TC-ROOM-05：会话列表摘要剥离 Markdown 符号与空消息房间隐藏时间戳（#37）
+- **前置条件**：会话列表中存在最后一条消息包含 Markdown 语法（如 `###`、`**加粗**`、`__加粗__`、`` `code` ``、`[链接文本](url)`、`~~删除线~~`、`> 引用`、列表符号及 `snake_case` 变量名）的房间，以及摘要为 `暂无消息` 的历史空消息房间。
+- **操作步骤**：
+  1. 在「全部」「常用」「不常用」列表页逐行核对会话摘要与右侧时间列。
+  2. 核对 `MarkdownPreviewFormatter.formatPreview` 与 `Models.RoomInfo.hasMessagesForPreview` 单元测试用例。
+- **预期结果**：
+  1. 标准 Markdown 修饰符（`###`、`**`、`` ` ``、`~~`、`>`、`[text](url)`）在单行摘要中洁净剥离为纯文本，同时 `snake_case_name` 类下划线标识符保持完整不被拆成斜体。
+  2. `暂无消息`（`!hasMessagesForPreview()`）的空消息房间隐藏右侧时间戳（`View.GONE`），不再显示 `昨天` 等陈旧日期。
 
 #### TC-CFG-01：独立「配置」页面功能、底部导航常驻与保活设置（#29）
 - **前置条件**：已登录状态下停留在「消息」列表首页，底部显示「消息 / 配置」双 Tab 导航栏。
@@ -295,6 +308,17 @@
   1. 采用 Canvas 自绘/矢量线性图标（相册山峰、摄像机、文件夹）置于圆角方框内，已彻底去除粗糙 `图`/`影`/`文` 汉字。
   2. 三列均分排布，每个宫格内部图标框与正下方「图片」「视频」「文件」文字标签严格垂直居中对齐，无偏左错位。
 
+#### TC-CHAT-10：Markwon 原生 Markdown 渲染、CJK 边界规范化与长按防误触（#37）
+- **前置条件**：在聊天气泡与 `.md` / `.markdown` 附件预览场景中包含多级标题、中英文/全角括号紧邻加粗（如 `**P0 加固（#86） **`、`**（重要）**`）、行内代码、代码块、GFM 表格、引用、有序/无序列表、删除线及 URL 链接。
+- **操作步骤**：
+  1. 在聊天流中查看双方气泡的 Markdown 渲染效果（亮色/暗色主题），并长按含链接的消息气泡触发复制。
+  2. 点击 `.md` 文件进入 `DocumentViewerActivity` 检查原生 Markdown 文档排版。
+  3. 运行 `./gradlew testDebugUnitTest` 核验 `MarkdownPreviewFormatterTest` 与 `CoreModelsAndContractTest`。
+- **预期结果**：
+  1. 全程零 `WebView`，由 `MarkdownRenderer`（基于 `Markwon 4.6.2`）在 `TextView` 上原生渲染；`normalizeForCommonMark` 自动修复中英文标点/括号紧邻 `**` 时的加粗识别且不破坏行内代码与围栏代码块；含表格/代码块/分割线消息自动切换气泡宽铺模式防列折叠；`snake_case` 不误判为斜体。
+  2. 长按文本复制时 `SafeLinkMovementMethod` 拦截长按超时的 `ACTION_UP` 事件，不误跳浏览器；轻点 `http(s)/mailto/tel` 链接可安全拉起系统处理程序（异常 URL 不崩溃）。
+  3. `.md` / `.markdown` 文件与 `text/markdown` 附件在 `DocumentViewerActivity` 中走 `MarkdownRenderer.renderMarkdownDocument` 排版渲染（标题底线、表格斑马纹、引用左竖线清晰）。
+
 ---
 
 ### 5. 应用内原生文档与媒体浏览器（Issue #3）
@@ -378,15 +402,15 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23 & #29）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29 & #37）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
-  1. 源码审查：`android/src/cn/aibbm/webchat/*.java`（含 `MainActivity`、`LoginView`、`DocumentViewerActivity`、`ChatView`、`ChatComposerState`、`QrScanActivity`、`QrDecoder`、`QrLoginContract`）中无任何 `WebView` 引用与第三方 JAR 依赖；不再通过 `POST /api/users/identify` 免验证码直登。
+  1. 源码审查：`android/app/src/main/java/cn/aibbm/webchat/*.{java,kt}` 中无任何 `WebView` 引用；不再通过 `POST /api/users/identify` 免验证码直登。
   2. 安全红线审查：仓库内无任何签名密钥文件、阿里云短信密钥（AccessKey / Secret）或直连阿里云 API 的代码，所有短信与扫码请求统一走 `https://chat.aibbm.cn`。
-  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话；`AndroidManifest.xml` 正确声明 `CAMERA` 权限、`QrScanActivity` 及对应版本号。
-  4. 本地与 CI 编译/测试：执行 `android/build.ps1` 与 GitHub Actions CI（`aapt2` + `javac`）均零错误通过（若后续引入 Gradle 单元测试则同步执行 `./gradlew testDebugUnitTest assembleDebug`）。
-  5. Release 发版包验证：下载 CI 产出的 Release APK 在真机（Android 8.0+ / SDK 26+）安装、覆盖安装及冷启动运行正常。
+  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`（authority 为 `cn.aibbm.webchat.fileprovider`）、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话；`AndroidManifest.xml` 正确声明 `CAMERA` 权限、`QrScanActivity` 及对应版本号（`android/app/build.gradle.kts` 中 `applicationId="cn.aibbm.webchat"`）。
+  4. 本地与 CI 编译/测试：执行 `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`、`android/build.ps1` 与 GitHub Actions CI 均零错误通过。
+  5. Release 发版包验证：下载 CI 产出的官方正式签名 Release APK 验证 v2/v3 正式签名证书、清单与哈希一致，在已登录真机（Android 8.0+ / SDK 26+）执行 `adb install -r` 覆盖安装后不丢失登录态且运行零崩溃。
 
 ---
 
@@ -471,3 +495,23 @@
   1. `role == "admin"` 时落盘 `ModeAdmin` + `AdminSessionToken` + `IgnoreStaffName`（取 `staff_name`）+ 脱敏手机号，清空旧 `UserSessionToken`，立即调用 `onApply` 以 `X-Admin-Session` 订阅 `/api/admin/events`。
   2. `role == "user"`（或默认缺省）时落盘 `ModeUser` + `UserSessionToken` + 脱敏手机号/昵称，清空旧 `AdminSessionToken`，立即调用 `onApply` 以 `X-User-Session` 订阅 `/api/users/events`。
   3. 本地 `/api/sms/login` 与 `/api/config` 返回给浏览器前端的 JSON **绝不暴露原始 `session_token`**；新增单元测试及全量 `go test` 与 `v2.1.0` 打包均通过。
+
+#### TC-DESK-09：Windows 桌面端进程级单实例互斥锁与 IPC 唤醒聚焦（#34）
+- **前置条件**：Windows 环境已运行一个 `jianqiao-desktop.exe` 主实例（`trayWindowClassName = "WebChatDesktopTrayClass"`）。
+- **操作步骤**：
+  1. 再次双击启动第二个 `jianqiao-desktop.exe` 实例，观察托盘区图标数量、进程数与既有窗口状态。
+  2. 核验 `TestWin32SingleInstanceIPCWakeup` 单测与 `acquireSingleInstanceWithRetry` / `signalTrayWindowByClass` 逻辑。
+- **预期结果**：
+  1. 新进程通过 Windows 命名互斥量识别已有运行实例后，调用 `signalTrayWindowByClass` 向主实例隐藏窗口投递 `wmAppActivate`（若主窗口句柄尚未就绪则先执行 `EnumWindows` 兜底聚焦），随后立即安静退出，**不产生第二个托盘图标或重复后台进程**。
+  2. 升级重启场景（`--upgraded-from`）下，主实例主动关闭互斥锁后拉起新进程，新进程可安全重试获取互斥锁接管运行。
+
+#### TC-DESK-10：Windows 桌面端 `SingleWindowManager` 单窗口复用与防抖冷却（#34）
+- **前置条件**：桌面端运行中，且系统内可能同时打开普通多标签浏览器窗口（标题以 ` - Microsoft Edge`、` - Google Chrome`、` - Mozilla Firefox` 等结尾）。
+- **操作步骤**：
+  1. 在 `1.5s` 启动冷却窗内连续双击托盘图标或点击通知弹窗，观察实际拉起的独立 `--app` 窗口数量。
+  2. 将已打开的「舰桥」独立窗口最小化或置于后台，再次触发打开聊天/配置页。
+  3. 将「舰桥」页签在普通浏览器窗口中打开，触发桌面端激活。
+  4. 核验 `TestJianqiaoWindowTitleMatching`、`TestSingleWindowManagerReuseAndDebounce` 与 `TestWin32EnumWindowsNoCallbackLeak`。
+- **预期结果**：
+  1. 首次启动触发异步句柄捕获，冷却窗口内重复点击返回 `windowActionDebounced` 而不重复启动浏览器进程；已有窗口最小化/后台时通过 `ShowWindow(SW_RESTORE/SW_SHOW)` + `SetForegroundWindow`（必要时 `AttachThreadInput`）直接前置复用，不额外弹出新窗口。
+  2. `isStandaloneBrowserAppTitle` 严格过滤普通多标签浏览器后缀，**绝不误激活或干扰用户常规浏览器窗口**；`EnumWindows` 复用单一包级回调指针，高频调用零回调槽位泄漏。
