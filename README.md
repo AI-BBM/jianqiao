@@ -50,7 +50,7 @@ go vet ./...
 go test -v -count=1 ./...
 
 # Build jianqiao-desktop.exe with embedded icon and Windows PE VersionInfo
-.\build.ps1 -Version "2.0.0"
+.\build.ps1 -Version "2.1.0"
 ```
 
 Artifacts are generated in `desktop/build/`:

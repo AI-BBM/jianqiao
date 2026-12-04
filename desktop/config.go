@@ -20,9 +20,10 @@ type Config struct {
 	Mode              string `json:"mode"`                          // "room" | "user" | "admin"
 	ServerURL         string `json:"server_url"`                    // e.g. https://chat.aibbm.cn
 	RoomURL           string `json:"room_url"`                      // e.g. https://chat.aibbm.cn/r/<token>
-	AdminPassword     string `json:"admin_password"`                // used in ModeAdmin
-	AdminSessionToken string `json:"admin_session_token,omitempty"` // used in ModeAdmin (X-Admin-Session via QR login)
-	AdminStaffName    string `json:"admin_staff_name,omitempty"`    // staff name returned by QR admin login
+	AdminPassword     string `json:"admin_password"`                // legacy compatibility for existing configs
+	AdminSessionToken string `json:"admin_session_token,omitempty"` // used in ModeAdmin (X-Admin-Session via SMS/QR login)
+	AdminStaffName    string `json:"admin_staff_name,omitempty"`    // staff name returned by SMS/QR admin login
+	AdminPhoneMasked  string `json:"admin_phone_masked,omitempty"`  // masked admin phone returned by SMS login
 	IgnoreStaffName   string `json:"ignore_staff_name"`             // optional: skip notifying on own staff messages
 	UserSessionToken  string `json:"user_session_token,omitempty"`  // used in ModeUser (X-User-Session)
 	UserID            string `json:"user_id,omitempty"`             // used to suppress self-sent customer messages
