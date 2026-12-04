@@ -37,7 +37,13 @@ import {
   resolvePostLoginLanding,
   shouldShowDesktopSidebar
 } from './utils/onboarding.js';
-import { formatUnreadBadge, loadPinnedRoomTokens, savePinnedRoomTokens } from './utils/rooms.js';
+import {
+  applyMessageToRoomList,
+  formatUnreadBadge,
+  loadPinnedRoomOrder,
+  savePinnedRoomOrder,
+  togglePinnedRoomOrder
+} from './utils/rooms.js';
 import { isSystemNotice } from './utils/systemNotice.js';
 
 const route = useRoute();
@@ -56,7 +62,7 @@ const auth = ref({
 });
 
 const rooms = ref([]);
-const pinnedTokens = ref(loadPinnedRoomTokens());
+const pinnedOrder = ref(loadPinnedRoomOrder());
 const activeRoomToken = ref('');
 const activeRoomDetail = ref(null);
 const messages = ref([]);
@@ -260,22 +266,10 @@ const sseManager = createSseManager({
       }
     }
 
-    const rIdx = rooms.value.findIndex((r) => r.token === tok);
-    if (rIdx >= 0) {
-      const cur = rooms.value[rIdx];
-      const nextUnread = viewingActive ? 0 : Number(cur.unread_count || 0) + 1;
-      const updated = {
-        ...cur,
-        last_preview: msg.content || (msg.attachment_name ? `[附件] ${msg.attachment_name}` : cur.last_preview),
-        last_sender_name: msg.sender_name || cur.last_sender_name,
-        last_sender_role: msg.sender_role || cur.last_sender_role,
-        last_message_at: msg.created_at || cur.last_message_at,
-        last_message_id: Math.max(Number(cur.last_message_id || 0), Number(msg.id || 0)),
-        unread_count: nextUnread
-      };
-      const copy = [...rooms.value];
-      copy[rIdx] = updated;
-      rooms.value = copy;
+    if (rooms.value.some((r) => r.token === tok)) {
+      rooms.value = applyMessageToRoomList(rooms.value, tok, msg, {
+        isViewingActive: viewingActive
+      });
     } else {
       refreshRoomList(false);
     }
@@ -404,6 +398,10 @@ async function handleSendText({ content, replyToId }) {
       if (!exists) {
         messages.value = [...messages.value, sent];
       }
+      rooms.value = applyMessageToRoomList(rooms.value, activeRoomToken.value, sent, {
+        isViewingActive: true,
+        isSelfSent: true
+      });
       workspaceRef.value?.scrollToBottom();
     }
   } catch (err) {
@@ -427,6 +425,10 @@ async function handleUploadFile({ file, replyToId }) {
       if (!exists) {
         messages.value = [...messages.value, sent];
       }
+      rooms.value = applyMessageToRoomList(rooms.value, activeRoomToken.value, sent, {
+        isViewingActive: true,
+        isSelfSent: true
+      });
       workspaceRef.value?.scrollToBottom();
     }
   } catch (err) {
@@ -438,16 +440,10 @@ async function handleUploadFile({ file, replyToId }) {
 }
 
 function handleTogglePin(token) {
-  const next = new Set(pinnedTokens.value);
-  if (next.has(token)) {
-    next.delete(token);
-    showToast('已取消置顶');
-  } else {
-    next.add(token);
-    showToast('已置顶会话');
-  }
-  pinnedTokens.value = next;
-  savePinnedRoomTokens(next);
+  const { pinned, order } = togglePinnedRoomOrder(pinnedOrder.value, token);
+  pinnedOrder.value = order;
+  savePinnedRoomOrder(order);
+  showToast(pinned ? '已置顶会话' : '已取消置顶');
 }
 
 async function handleRemoveRoom(room) {
@@ -456,6 +452,11 @@ async function handleRemoveRoom(room) {
   const ok = await removeUserRoom(room.token);
   if (ok) {
     rooms.value = rooms.value.filter((r) => r.token !== room.token);
+    if (pinnedOrder.value.includes(room.token)) {
+      const nextPins = pinnedOrder.value.filter((t) => t !== room.token);
+      pinnedOrder.value = nextPins;
+      savePinnedRoomOrder(nextPins);
+    }
     if (activeRoomToken.value === room.token) {
       activeRoomToken.value = '';
       activeRoomDetail.value = null;
@@ -679,7 +680,7 @@ onBeforeUnmount(() => {
     <RoomSidebar
       :auth="auth"
       :rooms="rooms"
-      :pinned-tokens="pinnedTokens"
+      :pinned-order="pinnedOrder"
       :active-room-token="activeRoomToken"
       :self-mention-names="selfMentionNames"
       :settings-active="navState.view === 'settings'"

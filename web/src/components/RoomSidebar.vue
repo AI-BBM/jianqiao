@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { resolveRoomAvatar, resolveSenderAvatar } from '../utils/avatar.js';
 import {
   filterAndSortRooms,
@@ -9,16 +9,13 @@ import {
   getRoomDisplayName,
   hasRoomPreview,
   hasUnreadSelfMention,
-  summarizeRoomTabs,
-  TAB_ALL,
-  TAB_FREQUENT,
-  TAB_INFREQUENT
+  isRoomPinned
 } from '../utils/rooms.js';
 
 const props = defineProps({
   auth: { type: Object, required: true },
   rooms: { type: Array, default: () => [] },
-  pinnedTokens: { type: Object, required: true },
+  pinnedOrder: { type: Array, default: () => [] },
   activeRoomToken: { type: String, default: '' },
   selfMentionNames: { type: Array, default: () => [] },
   settingsActive: { type: Boolean, default: false }
@@ -26,14 +23,24 @@ const props = defineProps({
 
 const emit = defineEmits(['select-room', 'toggle-pin', 'remove-room', 'open-join-modal', 'open-settings']);
 
-const activeTab = ref(TAB_ALL);
 const searchQuery = ref('');
 const mobileSearchOpen = ref(false);
 const searchInputRef = ref(null);
 
-const summary = computed(() => summarizeRoomTabs(props.rooms, props.pinnedTokens));
+// Desktop right-click context menu state
+const contextMenu = ref(null); // { room, x, y }
+// Mobile long-press bottom action sheet state
+const actionSheetRoom = ref(null);
+
+let longPressTimer = null;
+let touchStartX = 0;
+let touchStartY = 0;
+let suppressNextClick = false;
+const LONG_PRESS_MS = 450;
+const LONG_PRESS_MOVE_PX = 10;
+
 const visibleRooms = computed(() =>
-  filterAndSortRooms(props.rooms, props.pinnedTokens, activeTab.value, searchQuery.value)
+  filterAndSortRooms(props.rooms, props.pinnedOrder, searchQuery.value)
 );
 
 const footName = computed(() => {
@@ -46,6 +53,10 @@ const footName = computed(() => {
 const footAvatar = computed(() =>
   resolveSenderAvatar(footName.value, props.auth.isAdmin ? 'staff' : 'customer', true)
 );
+
+function pinned(token) {
+  return isRoomPinned(props.pinnedOrder, token);
+}
 
 function toggleMobileSearch() {
   mobileSearchOpen.value = !mobileSearchOpen.value;
@@ -60,6 +71,103 @@ function cancelMobileSearch() {
   mobileSearchOpen.value = false;
   searchQuery.value = '';
 }
+
+function closeMenus() {
+  contextMenu.value = null;
+  actionSheetRoom.value = null;
+}
+
+function openContextMenu(ev, room) {
+  const menuW = 168;
+  const menuH = props.auth.isAdmin ? 52 : 96;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const x = Math.max(8, Math.min(ev.clientX, vw - menuW - 8));
+  const y = Math.max(8, Math.min(ev.clientY, vh - menuH - 8));
+  actionSheetRoom.value = null;
+  contextMenu.value = { room, x, y };
+}
+
+function clearLongPressTimer() {
+  if (longPressTimer) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
+
+function handleTouchStart(ev, room) {
+  if (!ev.touches || ev.touches.length !== 1) return;
+  clearLongPressTimer();
+  const touch = ev.touches[0];
+  touchStartX = touch.clientX;
+  touchStartY = touch.clientY;
+  suppressNextClick = false;
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    suppressNextClick = true;
+    contextMenu.value = null;
+    actionSheetRoom.value = room;
+  }, LONG_PRESS_MS);
+}
+
+function handleTouchMove(ev) {
+  if (!longPressTimer || !ev.touches || ev.touches.length !== 1) return;
+  const touch = ev.touches[0];
+  if (
+    Math.abs(touch.clientX - touchStartX) > LONG_PRESS_MOVE_PX ||
+    Math.abs(touch.clientY - touchStartY) > LONG_PRESS_MOVE_PX
+  ) {
+    clearLongPressTimer();
+  }
+}
+
+function handleTouchEnd() {
+  clearLongPressTimer();
+}
+
+function handleRoomClick(room) {
+  if (suppressNextClick) {
+    suppressNextClick = false;
+    return;
+  }
+  closeMenus();
+  emit('select-room', room);
+}
+
+function triggerPinFromMenu(room) {
+  if (!room) return;
+  closeMenus();
+  emit('toggle-pin', room.token);
+}
+
+function triggerRemoveFromMenu(room) {
+  if (!room) return;
+  closeMenus();
+  emit('remove-room', room);
+}
+
+function onGlobalPointerDown(ev) {
+  if (contextMenu.value && !ev.target?.closest?.('.room-context-menu')) {
+    contextMenu.value = null;
+  }
+}
+
+function onGlobalKeyDown(ev) {
+  if (ev.key === 'Escape') {
+    closeMenus();
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('pointerdown', onGlobalPointerDown);
+  window.addEventListener('keydown', onGlobalKeyDown);
+});
+
+onBeforeUnmount(() => {
+  clearLongPressTimer();
+  window.removeEventListener('pointerdown', onGlobalPointerDown);
+  window.removeEventListener('keydown', onGlobalKeyDown);
+});
 </script>
 
 <template>
@@ -122,7 +230,7 @@ function cancelMobileSearch() {
 
     <div
       id="sidebarSearchWrap"
-      class="sidebar-search-wrap has-tabs"
+      class="sidebar-search-wrap"
       :class="{ 'search-open': mobileSearchOpen }"
     >
       <div class="sidebar-search-row">
@@ -143,59 +251,11 @@ function cancelMobileSearch() {
           取消
         </button>
       </div>
-
-      <div id="sidebarTabs" class="sidebar-tabs" role="tablist" aria-label="会话分类">
-        <button
-          id="tabAllBtn"
-          type="button"
-          class="sidebar-tab"
-          data-tab="all"
-          role="tab"
-          :class="{ active: activeTab === TAB_ALL }"
-          :aria-selected="activeTab === TAB_ALL"
-          @click="activeTab = TAB_ALL"
-        >
-          <span id="tabAllLabel" class="sidebar-tab-label">全部</span>
-          <span v-if="summary.allUnread > 0" id="tabAllBadge" class="sidebar-tab-badge">
-            {{ formatUnreadBadge(summary.allUnread) }}
-          </span>
-        </button>
-        <button
-          id="tabFrequentBtn"
-          type="button"
-          class="sidebar-tab"
-          data-tab="frequent"
-          role="tab"
-          :class="{ active: activeTab === TAB_FREQUENT }"
-          :aria-selected="activeTab === TAB_FREQUENT"
-          @click="activeTab = TAB_FREQUENT"
-        >
-          <span id="tabFrequentLabel" class="sidebar-tab-label">常用</span>
-          <span v-if="summary.frequentUnread > 0" id="tabFrequentBadge" class="sidebar-tab-badge">
-            {{ formatUnreadBadge(summary.frequentUnread) }}
-          </span>
-        </button>
-        <button
-          id="tabInfrequentBtn"
-          type="button"
-          class="sidebar-tab"
-          data-tab="infrequent"
-          role="tab"
-          :class="{ active: activeTab === TAB_INFREQUENT }"
-          :aria-selected="activeTab === TAB_INFREQUENT"
-          @click="activeTab = TAB_INFREQUENT"
-        >
-          <span id="tabInfrequentLabel" class="sidebar-tab-label">不常用</span>
-          <span v-if="summary.infrequentUnread > 0" id="tabInfrequentBadge" class="sidebar-tab-badge">
-            {{ formatUnreadBadge(summary.infrequentUnread) }}
-          </span>
-        </button>
-      </div>
     </div>
 
-    <div id="sidebarList" class="sidebar-list">
+    <div id="sidebarList" class="sidebar-list" @scroll="contextMenu = null">
       <div v-if="visibleRooms.length === 0" class="sidebar-empty">
-        {{ searchQuery.trim() ? '未找到匹配的会话' : '当前分组暂无会话' }}
+        {{ searchQuery.trim() ? '未找到匹配的会话' : '暂无会话' }}
       </div>
 
       <div
@@ -205,9 +265,14 @@ function cancelMobileSearch() {
         :class="{
           active: room.token === activeRoomToken && !settingsActive,
           'has-unread': Number(room.unread_count || 0) > 0,
-          'is-pinned': pinnedTokens.has(room.token)
+          'is-pinned': pinned(room.token)
         }"
-        @click="emit('select-room', room)"
+        @click="handleRoomClick(room)"
+        @contextmenu.prevent="openContextMenu($event, room)"
+        @touchstart.passive="handleTouchStart($event, room)"
+        @touchmove.passive="handleTouchMove"
+        @touchend="handleTouchEnd"
+        @touchcancel="handleTouchEnd"
       >
         <div class="sidebar-avatar-wrap">
           <div class="sidebar-avatar" :style="{ background: resolveRoomAvatar(room).color }">
@@ -220,7 +285,20 @@ function cancelMobileSearch() {
 
         <div class="sidebar-item-body">
           <div class="sidebar-item-top">
-            <span class="sidebar-item-name">{{ getRoomDisplayName(room) }}</span>
+            <span class="sidebar-item-name-wrap">
+              <span v-if="pinned(room.token)" class="sidebar-pin-tag" title="已置顶" aria-label="已置顶">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="12"
+                  height="12"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M16 3l5 5-2 2-1.5-1.5L13 13l1.5 5.5-2 2-3.7-3.7L4 21.6 2.4 20l4.8-4.8-3.7-3.7 2-2L11 11l4.5-4.5L14 5l2-2z" />
+                </svg>
+              </span>
+              <span class="sidebar-item-name">{{ getRoomDisplayName(room) }}</span>
+            </span>
             <span v-if="hasRoomPreview(room)" class="sidebar-item-time">
               {{ formatRoomTime(room.last_message_at || room.updated_at) }}
             </span>
@@ -237,15 +315,29 @@ function cancelMobileSearch() {
           <button
             type="button"
             class="sidebar-item-pin"
-            :title="pinnedTokens.has(room.token) ? '取消置顶' : '置顶会话'"
+            :aria-label="pinned(room.token) ? '取消置顶' : '置顶聊天'"
+            :title="pinned(room.token) ? '取消置顶' : '置顶聊天'"
             @click="emit('toggle-pin', room.token)"
           >
-            {{ pinnedTokens.has(room.token) ? '★' : '☆' }}
+            <svg
+              viewBox="0 0 24 24"
+              width="13"
+              height="13"
+              :fill="pinned(room.token) ? 'currentColor' : 'none'"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M16 3l5 5-2 2-1.5-1.5L13 13l1.5 5.5-2 2-3.7-3.7L4 21.6 2.4 20l4.8-4.8-3.7-3.7 2-2L11 11l4.5-4.5L14 5l2-2z" />
+            </svg>
           </button>
           <button
             v-if="!auth.isAdmin"
             type="button"
             class="sidebar-item-remove"
+            aria-label="移出列表"
             title="移出列表"
             @click="emit('remove-room', room)"
           >
@@ -295,5 +387,68 @@ function cancelMobileSearch() {
         </svg>
       </button>
     </footer>
+
+    <!-- Desktop Right-Click Context Menu -->
+    <div
+      v-if="contextMenu"
+      class="room-context-menu"
+      role="menu"
+      :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
+    >
+      <button
+        type="button"
+        class="room-context-item"
+        role="menuitem"
+        @click="triggerPinFromMenu(contextMenu.room)"
+      >
+        {{ pinned(contextMenu.room.token) ? '取消置顶' : '置顶聊天' }}
+      </button>
+      <button
+        v-if="!auth.isAdmin"
+        type="button"
+        class="room-context-item is-danger"
+        role="menuitem"
+        @click="triggerRemoveFromMenu(contextMenu.room)"
+      >
+        移出会话列表
+      </button>
+    </div>
+
+    <!-- Mobile Long-Press Bottom Action Sheet -->
+    <div
+      v-if="actionSheetRoom"
+      class="room-sheet-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="会话操作"
+      @click.self="actionSheetRoom = null"
+    >
+      <div class="room-action-sheet">
+        <div class="room-sheet-title">{{ getRoomDisplayName(actionSheetRoom) }}</div>
+        <button
+          type="button"
+          class="room-sheet-btn"
+          @click="triggerPinFromMenu(actionSheetRoom)"
+        >
+          {{ pinned(actionSheetRoom.token) ? '取消置顶' : '置顶聊天' }}
+        </button>
+        <button
+          v-if="!auth.isAdmin"
+          type="button"
+          class="room-sheet-btn is-danger"
+          @click="triggerRemoveFromMenu(actionSheetRoom)"
+        >
+          移出会话列表
+        </button>
+        <div class="room-sheet-gap" />
+        <button
+          type="button"
+          class="room-sheet-btn room-sheet-cancel"
+          @click="actionSheetRoom = null"
+        >
+          取消
+        </button>
+      </div>
+    </div>
   </aside>
 </template>
