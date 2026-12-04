@@ -69,6 +69,26 @@ public final class ChatView extends LinearLayout {
         }
     }
 
+    private static final class MentionAwareEditText extends EditText {
+        private Runnable onSelectionChange;
+
+        MentionAwareEditText(Context context) {
+            super(context);
+        }
+
+        void setOnSelectionChange(Runnable listener) {
+            this.onSelectionChange = listener;
+        }
+
+        @Override
+        protected void onSelectionChanged(int selStart, int selEnd) {
+            super.onSelectionChanged(selStart, selEnd);
+            if (onSelectionChange != null) {
+                onSelectionChange.run();
+            }
+        }
+    }
+
     private static final class ComposerTextWatcher implements TextWatcher {
         private final ChatView view;
 
@@ -85,6 +105,7 @@ public final class ChatView extends LinearLayout {
         @Override
         public void afterTextChanged(Editable s) {
             view.syncActionButtonState(s != null ? s.toString() : "");
+            view.refreshMentionPicker();
         }
     }
 
@@ -99,6 +120,7 @@ public final class ChatView extends LinearLayout {
         public boolean onTouch(View v, MotionEvent event) {
             if (event != null && event.getAction() == MotionEvent.ACTION_DOWN) {
                 view.hidePlusPanel();
+                view.hideMentionPanel();
             }
             return false;
         }
@@ -182,9 +204,12 @@ public final class ChatView extends LinearLayout {
     private final TextView titleView;
     private final Button loadMoreBtn;
     private final ListView listView;
+    private final LinearLayout mentionPanel;
+    private final ListView mentionListView;
+    private final MentionCandidateAdapter mentionAdapter;
     private final LinearLayout quoteBar;
     private final TextView quotePreviewText;
-    private final EditText inputEdit;
+    private final MentionAwareEditText inputEdit;
     private final FrameLayout plusBtn;
     private final Button sendBtn;
     private final LinearLayout plusPanel;
@@ -193,10 +218,18 @@ public final class ChatView extends LinearLayout {
     private final View tileFile;
     private final MessageAdapter adapter;
     private boolean plusPanelVisible = false;
+    private boolean mentionPanelVisible = false;
+    private boolean suppressMentionRefresh = false;
+    private ChatMentionHelper.ActiveMentionQuery activeMentionQuery = null;
     private String activeQuotePrefix = "";
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
+    private final List<String> selfMentionNames = new ArrayList<>();
+    private final List<ChatMentionHelper.MentionCandidate> allMentionCandidates = new ArrayList<>();
+    private final List<ChatMentionHelper.MentionCandidate> filteredMentionCandidates = new ArrayList<>();
+    private final List<String> knownMentionNames = new ArrayList<>();
     private String roomToken = "";
+    private String roomBotName = ChatMentionHelper.DEFAULT_BOT_NAME;
     private boolean isAdmin = false;
     private boolean hasMore = false;
     private boolean pinnedToBottom = true;
@@ -338,6 +371,46 @@ public final class ChatView extends LinearLayout {
         });
         addView(listView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // Floating @ mention candidate picker directly above composer
+        mentionPanel = new LinearLayout(ctx);
+        mentionPanel.setOrientation(LinearLayout.VERTICAL);
+        mentionPanel.setBackgroundColor(theme.bgCard);
+        mentionPanel.setVisibility(View.GONE);
+        addView(mentionPanel, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View mentionTopDiv = new View(ctx);
+        mentionTopDiv.setBackgroundColor(theme.divider);
+        mentionPanel.addView(mentionTopDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        TextView mentionHeader = new TextView(ctx);
+        mentionHeader.setText("选择要 @ 的成员");
+        mentionHeader.setTextSize(11);
+        mentionHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        mentionHeader.setTextColor(theme.textMuted);
+        mentionHeader.setBackgroundColor(theme.bgSecondary);
+        mentionHeader.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 5));
+        mentionPanel.addView(mentionHeader, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View mentionHeaderDiv = new View(ctx);
+        mentionHeaderDiv.setBackgroundColor(theme.divider);
+        mentionPanel.addView(mentionHeaderDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        mentionListView = new ListView(ctx);
+        mentionListView.setFocusable(false);
+        mentionListView.setFocusableInTouchMode(false);
+        mentionListView.setDivider(null);
+        mentionListView.setDividerHeight(0);
+        mentionListView.setBackgroundColor(theme.bgCard);
+        mentionListView.setCacheColorHint(Color.TRANSPARENT);
+        mentionAdapter = new MentionCandidateAdapter(this);
+        mentionListView.setAdapter(mentionAdapter);
+        mentionListView.setOnItemClickListener((parent, view, position, id) -> {
+            if (position >= 0 && position < filteredMentionCandidates.size()) {
+                onMentionCandidateSelected(filteredMentionCandidates.get(position));
+            }
+        });
+        mentionPanel.addView(mentionListView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         View botDiv = new View(ctx);
         botDiv.setBackgroundColor(theme.divider);
         addView(botDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
@@ -380,7 +453,7 @@ public final class ChatView extends LinearLayout {
         composer.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8));
         addView(composer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        inputEdit = new EditText(ctx);
+        inputEdit = new MentionAwareEditText(ctx);
         inputEdit.setHint("发消息...");
         inputEdit.setTextSize(15);
         inputEdit.setTextColor(theme.textPrimary);
@@ -390,10 +463,19 @@ public final class ChatView extends LinearLayout {
         inputEdit.setImeOptions(EditorInfo.IME_ACTION_SEND);
         inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(ctx, 10)));
         inputEdit.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8));
-        inputEdit.setOnClickListener(v -> hidePlusPanel());
-        inputEdit.setOnFocusChangeListener((v, hasFocus) -> {
-            if (hasFocus) hidePlusPanel();
+        inputEdit.setOnClickListener(v -> {
+            hidePlusPanel();
+            refreshMentionPicker();
         });
+        inputEdit.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) {
+                hidePlusPanel();
+                refreshMentionPicker();
+            } else {
+                hideMentionPanel();
+            }
+        });
+        inputEdit.setOnSelectionChange(this::refreshMentionPicker);
         inputEdit.addTextChangedListener(new ComposerTextWatcher(this));
         LayoutParams editLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         editLp.rightMargin = UiTheme.dp(ctx, 8);
@@ -519,6 +601,7 @@ public final class ChatView extends LinearLayout {
     }
 
     private void submitInputText() {
+        hideMentionPanel();
         String txt = inputEdit.getText().toString().trim();
         if (txt.isEmpty()) return;
         String payload = !activeQuotePrefix.isEmpty() ? (activeQuotePrefix + "\n\n" + txt) : txt;
@@ -547,6 +630,7 @@ public final class ChatView extends LinearLayout {
     }
 
     private void togglePlusPanel() {
+        hideMentionPanel();
         boolean hasText = ChatComposerState.resolveActionButton(inputEdit.getText().toString()) == ChatComposerState.ACTION_SEND;
         boolean nextOpen = ChatComposerState.panelVisibleAfterToggle(plusPanelVisible, hasText);
         if (nextOpen) {
@@ -579,7 +663,103 @@ public final class ChatView extends LinearLayout {
         }
     }
 
+    public void hideMentionPanel() {
+        activeMentionQuery = null;
+        if (mentionPanelVisible || mentionPanel.getVisibility() == View.VISIBLE) {
+            mentionPanelVisible = false;
+            mentionPanel.setVisibility(View.GONE);
+        }
+    }
+
+    private void rebuildMentionPool() {
+        allMentionCandidates.clear();
+        allMentionCandidates.addAll(ChatMentionHelper.buildMentionCandidates(roomBotName, messages));
+        knownMentionNames.clear();
+        for (ChatMentionHelper.MentionCandidate c : allMentionCandidates) {
+            knownMentionNames.add(c.getName());
+        }
+        if (mentionPanelVisible) {
+            refreshMentionPicker();
+        }
+    }
+
+    private void refreshMentionPicker() {
+        if (suppressMentionRefresh) return;
+        if (inputEdit == null) return;
+        CharSequence text = inputEdit.getText();
+        int selStart = inputEdit.getSelectionStart();
+        int selEnd = inputEdit.getSelectionEnd();
+        if (text == null || selStart < 0 || selStart != selEnd) {
+            hideMentionPanel();
+            return;
+        }
+        ChatMentionHelper.ActiveMentionQuery query = ChatMentionHelper.findActiveMentionQuery(text, selStart);
+        if (query == null) {
+            hideMentionPanel();
+            return;
+        }
+        if (allMentionCandidates.isEmpty()) {
+            rebuildMentionPool();
+        }
+        List<ChatMentionHelper.MentionCandidate> matches = ChatMentionHelper.filterCandidates(allMentionCandidates, query.getQuery());
+        if (matches.isEmpty()) {
+            hideMentionPanel();
+            return;
+        }
+        activeMentionQuery = query;
+        filteredMentionCandidates.clear();
+        filteredMentionCandidates.addAll(matches);
+        mentionAdapter.notifyDataSetChanged();
+
+        int rowH = UiTheme.dp(getContext(), 44);
+        int maxH = UiTheme.dp(getContext(), 200);
+        int desiredH = Math.min(matches.size() * rowH, maxH);
+        ViewGroup.LayoutParams lp = mentionListView.getLayoutParams();
+        if (lp != null && lp.height != desiredH) {
+            lp.height = desiredH;
+            mentionListView.setLayoutParams(lp);
+        }
+        if (!mentionPanelVisible || mentionPanel.getVisibility() != View.VISIBLE) {
+            mentionPanelVisible = true;
+            mentionPanel.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void onMentionCandidateSelected(ChatMentionHelper.MentionCandidate candidate) {
+        if (candidate == null) return;
+        ChatMentionHelper.ActiveMentionQuery query = activeMentionQuery;
+        String current = inputEdit.getText() != null ? inputEdit.getText().toString() : "";
+        if (query == null) {
+            int pos = Math.max(0, inputEdit.getSelectionStart());
+            query = ChatMentionHelper.findActiveMentionQuery(current, pos);
+        }
+        if (query == null) {
+            hideMentionPanel();
+            return;
+        }
+        ChatMentionHelper.MentionReplacement rep = ChatMentionHelper.applyMentionSelection(
+                current,
+                query.getMentionStart(),
+                query.getCursorPos(),
+                candidate.getName()
+        );
+        suppressMentionRefresh = true;
+        try {
+            inputEdit.setText(rep.getText());
+            int safeCursor = Math.max(0, Math.min(rep.getCursorPos(), inputEdit.getText().length()));
+            inputEdit.setSelection(safeCursor);
+        } finally {
+            suppressMentionRefresh = false;
+        }
+        hideMentionPanel();
+        inputEdit.requestFocus();
+    }
+
     public boolean handleBackPress() {
+        if (mentionPanelVisible) {
+            hideMentionPanel();
+            return true;
+        }
         if (ChatComposerState.shouldConsumeBackPress(plusPanelVisible)) {
             hidePlusPanel();
             return true;
@@ -590,8 +770,37 @@ public final class ChatView extends LinearLayout {
     public void configure(String roomToken, String title, String subtitle, boolean isAdmin) {
         this.roomToken = roomToken != null ? roomToken : "";
         this.isAdmin = isAdmin;
+        this.roomBotName = ChatMentionHelper.DEFAULT_BOT_NAME;
         titleView.setText(title != null && !title.isEmpty() ? title : "会话");
+        hideMentionPanel();
         clearQuote();
+        rebuildMentionPool();
+    }
+
+    public void setBotName(String botName) {
+        String clean = (botName != null && !botName.trim().isEmpty())
+                ? botName.trim()
+                : ChatMentionHelper.DEFAULT_BOT_NAME;
+        if (!clean.equals(this.roomBotName)) {
+            this.roomBotName = clean;
+            rebuildMentionPool();
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    public void setSelfMentionNames(List<String> names) {
+        selfMentionNames.clear();
+        if (names != null) {
+            selfMentionNames.addAll(names);
+        }
+        adapter.notifyDataSetChanged();
+    }
+
+    public void updateRoomMeta(String title, String botName) {
+        if (title != null && !title.trim().isEmpty()) {
+            titleView.setText(title.trim());
+        }
+        setBotName(botName);
     }
 
     public String getRoomToken() {
@@ -606,6 +815,7 @@ public final class ChatView extends LinearLayout {
         if (list != null) {
             messages.addAll(list);
         }
+        rebuildMentionPool();
         pinnedToBottom = scrollToBottom || messages.isEmpty();
         adapter.notifyDataSetChanged();
         if (scrollToBottom && !messages.isEmpty()) {
@@ -639,6 +849,7 @@ public final class ChatView extends LinearLayout {
         int firstVisiblePos = listView.getFirstVisiblePosition();
         int firstTop = listView.getChildCount() > 0 ? listView.getChildAt(0).getTop() : 0;
         messages.addAll(0, unique);
+        rebuildMentionPool();
         adapter.notifyDataSetChanged();
         listView.setSelectionFromTop(firstVisiblePos + unique.size(), firstTop);
     }
@@ -667,6 +878,7 @@ public final class ChatView extends LinearLayout {
         if (!updated) {
             messages.add(msg);
         }
+        rebuildMentionPool();
 
         if (shouldScroll) {
             pinnedToBottom = true;
@@ -817,6 +1029,7 @@ public final class ChatView extends LinearLayout {
     }
 
     public void clearInput() {
+        hideMentionPanel();
         inputEdit.setText("");
         clearQuote();
         syncActionButtonState("");
@@ -895,6 +1108,99 @@ public final class ChatView extends LinearLayout {
         });
     }
 
+    private static final class MentionCandidateAdapter extends BaseAdapter {
+        private final ChatView owner;
+
+        MentionCandidateAdapter(ChatView owner) {
+            this.owner = owner;
+        }
+
+        @Override
+        public int getCount() {
+            return owner.filteredMentionCandidates.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return owner.filteredMentionCandidates.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            Context ctx = parent.getContext();
+            UiTheme theme = owner.theme;
+            ChatMentionHelper.MentionCandidate c = owner.filteredMentionCandidates.get(position);
+
+            LinearLayout outer = new LinearLayout(ctx);
+            outer.setOrientation(LinearLayout.VERTICAL);
+            outer.setBackgroundColor(theme.bgCard);
+
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 7), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 7));
+            outer.addView(row, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 43)));
+
+            ChatAvatarHelper.AvatarSpec av = ChatAvatarHelper.resolve(c.getName(), c.getSenderRoleRaw(), false);
+            TextView avatarTv = new TextView(ctx);
+            avatarTv.setText(av.getLabel());
+            avatarTv.setTextSize(11);
+            avatarTv.setTypeface(Typeface.DEFAULT_BOLD);
+            avatarTv.setTextColor(Color.WHITE);
+            avatarTv.setGravity(Gravity.CENTER);
+            avatarTv.setBackground(UiTheme.rounded(av.getColorArgb(), UiTheme.dp(ctx, 6)));
+            int avSz = UiTheme.dp(ctx, 28);
+            LayoutParams avLp = new LayoutParams(avSz, avSz);
+            avLp.rightMargin = UiTheme.dp(ctx, 10);
+            row.addView(avatarTv, avLp);
+
+            TextView nameTv = new TextView(ctx);
+            nameTv.setText(c.getName());
+            nameTv.setTextSize(14);
+            nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+            nameTv.setTextColor(theme.textPrimary);
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(nameTv, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView roleTv = new TextView(ctx);
+            roleTv.setText(c.getRole().getBadgeLabel());
+            roleTv.setTextSize(10);
+            roleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            int pillBg;
+            int pillText;
+            if (c.getRole() == ChatMentionHelper.MentionRole.AI) {
+                pillBg = theme.assistantBadgeBg;
+                pillText = theme.assistantBadgeText;
+            } else if (c.getRole() == ChatMentionHelper.MentionRole.OFFICIAL) {
+                pillBg = theme.officialBadgeBg;
+                pillText = theme.officialBadgeText;
+            } else {
+                pillBg = theme.night ? Color.parseColor("#2D333B") : Color.parseColor("#F1F5F9");
+                pillText = theme.textSecondary;
+            }
+            roleTv.setTextColor(pillText);
+            roleTv.setBackground(UiTheme.rounded(pillBg, UiTheme.dp(ctx, 4)));
+            roleTv.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 2));
+            LayoutParams rLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.leftMargin = UiTheme.dp(ctx, 8);
+            row.addView(roleTv, rLp);
+
+            View div = new View(ctx);
+            div.setBackgroundColor(theme.divider);
+            LayoutParams dLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+            dLp.leftMargin = UiTheme.dp(ctx, 52);
+            outer.addView(div, dLp);
+
+            return outer;
+        }
+    }
+
     private static final class MessageAdapter extends BaseAdapter {
         private final ChatView owner;
 
@@ -924,36 +1230,76 @@ public final class ChatView extends LinearLayout {
             UiTheme theme = owner.theme;
             Models.ChatMessage msg = owner.messages.get(position);
 
-            LinearLayout wrapper = new LinearLayout(ctx);
-            wrapper.setOrientation(LinearLayout.VERTICAL);
-            wrapper.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 6));
-
             if ("system".equalsIgnoreCase(msg.senderRole)) {
-                wrapper.setGravity(Gravity.CENTER_HORIZONTAL);
+                LinearLayout sysWrap = new LinearLayout(ctx);
+                sysWrap.setOrientation(LinearLayout.VERTICAL);
+                sysWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+                sysWrap.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 6));
                 TextView sysTv = new TextView(ctx);
                 sysTv.setText(msg.content);
                 sysTv.setTextSize(12);
                 sysTv.setTextColor(theme.textSecondary);
                 sysTv.setBackground(UiTheme.rounded(theme.bubbleSystem, UiTheme.dp(ctx, 12)));
                 sysTv.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4));
-                wrapper.addView(sysTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                return wrapper;
+                sysWrap.addView(sysTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                return sysWrap;
             }
 
             boolean mine = owner.isMine(msg);
-            wrapper.setGravity(mine ? Gravity.END : Gravity.START);
+            String sender = (msg.senderName != null && !msg.senderName.trim().isEmpty())
+                    ? msg.senderName.trim()
+                    : (mine ? "我" : "对方");
+            String textBody = msg.content != null ? msg.content.trim() : "";
+            boolean hasText = !textBody.isEmpty();
+            boolean hasAtt = msg.hasAttachment();
+            boolean isImageAtt = hasAtt && msg.isImageAttachment();
+            boolean mentionsMe = !mine && hasText
+                    && ChatMentionHelper.mentionsCurrentUser(textBody, owner.selfMentionNames, owner.knownMentionNames);
 
-            // Meta row matching web_ref_1.png: senderName + role badge ([官方] / [项目助手]) + MM-dd HH:mm
+            // Outer horizontal row: [Peer Avatar] [Content Column] OR [Content Column] [Self Avatar]
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.TOP);
+            row.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6));
+
+            ChatAvatarHelper.AvatarSpec avSpec = ChatAvatarHelper.resolve(sender, msg.senderRole, mine);
+            TextView avatarView = new TextView(ctx);
+            avatarView.setText(avSpec.getLabel());
+            avatarView.setTextSize(13);
+            avatarView.setTypeface(Typeface.DEFAULT_BOLD);
+            avatarView.setTextColor(Color.WHITE);
+            avatarView.setGravity(Gravity.CENTER);
+            avatarView.setBackground(UiTheme.rounded(avSpec.getColorArgb(), UiTheme.dp(ctx, 8)));
+            int avSz = UiTheme.dp(ctx, 36);
+            LayoutParams avLp = new LayoutParams(avSz, avSz);
+            avLp.topMargin = UiTheme.dp(ctx, 2);
+            if (mine) {
+                avLp.leftMargin = UiTheme.dp(ctx, 8);
+            } else {
+                avLp.rightMargin = UiTheme.dp(ctx, 8);
+            }
+
+            LinearLayout contentCol = new LinearLayout(ctx);
+            contentCol.setOrientation(LinearLayout.VERTICAL);
+            contentCol.setGravity(mine ? Gravity.END : Gravity.START);
+            LayoutParams colLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+
+            if (mine) {
+                row.addView(contentCol, colLp);
+                row.addView(avatarView, avLp);
+            } else {
+                row.addView(avatarView, avLp);
+                row.addView(contentCol, colLp);
+            }
+
+            // Meta row: senderName + role badge ([官方] / [项目助手]) + MM-dd HH:mm + [@提到了你]
             LinearLayout metaRow = new LinearLayout(ctx);
             metaRow.setOrientation(LinearLayout.HORIZONTAL);
             metaRow.setGravity(Gravity.CENTER_VERTICAL);
             LayoutParams metaLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             metaLp.bottomMargin = UiTheme.dp(ctx, 5);
-            wrapper.addView(metaRow, metaLp);
+            contentCol.addView(metaRow, metaLp);
 
-            String sender = (msg.senderName != null && !msg.senderName.trim().isEmpty())
-                    ? msg.senderName.trim()
-                    : (mine ? "我" : "对方");
             TextView nameTv = new TextView(ctx);
             nameTv.setText(sender);
             nameTv.setTextSize(12);
@@ -988,10 +1334,20 @@ public final class ChatView extends LinearLayout {
                 metaRow.addView(tsTv, tsLp);
             }
 
-            String textBody = msg.content != null ? msg.content.trim() : "";
-            boolean hasText = !textBody.isEmpty();
-            boolean hasAtt = msg.hasAttachment();
-            boolean isImageAtt = hasAtt && msg.isImageAttachment();
+            if (mentionsMe) {
+                TextView atMeTv = new TextView(ctx);
+                atMeTv.setText("@提到了你");
+                atMeTv.setTextSize(10);
+                atMeTv.setTypeface(Typeface.DEFAULT_BOLD);
+                int atMeBg = theme.night ? Color.parseColor("#5C1D1D") : Color.parseColor("#FEE2E2");
+                int atMeFg = theme.night ? Color.parseColor("#FCA5A5") : Color.parseColor("#DC2626");
+                atMeTv.setTextColor(atMeFg);
+                atMeTv.setBackground(UiTheme.rounded(atMeBg, UiTheme.dp(ctx, 4)));
+                atMeTv.setPadding(UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1));
+                LayoutParams amLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                amLp.leftMargin = UiTheme.dp(ctx, 6);
+                metaRow.addView(atMeTv, amLp);
+            }
 
             // Text bubble (only when text is present; pure image messages NEVER get wrapped in a green bubble!)
             if (hasText || (!hasAtt)) {
@@ -1000,39 +1356,56 @@ public final class ChatView extends LinearLayout {
 
                 LinearLayout bubble = new LinearLayout(ctx);
                 bubble.setOrientation(LinearLayout.VERTICAL);
-                bubble.setBackground(UiTheme.rounded(mine ? theme.bubbleMine : theme.bubbleOther, UiTheme.dp(ctx, 10)));
+                if (mentionsMe) {
+                    int accentBorder = theme.night ? Color.parseColor("#D97706") : Color.parseColor("#F59E0B");
+                    bubble.setBackground(UiTheme.roundedBordered(
+                            theme.bubbleOther,
+                            accentBorder,
+                            Math.max(1, UiTheme.dp(ctx, 1)),
+                            UiTheme.dp(ctx, 10)));
+                } else {
+                    bubble.setBackground(UiTheme.rounded(mine ? theme.bubbleMine : theme.bubbleOther, UiTheme.dp(ctx, 10)));
+                }
                 bubble.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9));
                 LayoutParams bLp = new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT);
+                int oppMargin = fullWidth ? UiTheme.dp(ctx, 4) : UiTheme.dp(ctx, 28);
                 if (mine) {
-                    bLp.leftMargin = UiTheme.dp(ctx, 52);
+                    bLp.leftMargin = oppMargin;
                 } else {
-                    bLp.rightMargin = UiTheme.dp(ctx, 52);
+                    bLp.rightMargin = oppMargin;
                 }
-                wrapper.addView(bubble, bLp);
+                contentCol.addView(bubble, bLp);
 
                 TextView bodyTv = new TextView(ctx);
                 bodyTv.setTextSize(15);
                 bodyTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
                 bodyTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
                 bodyTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
-                MarkdownRenderer.renderChatBubble(bodyTv, textBody, theme, mine);
+                MarkdownRenderer.renderChatBubble(
+                        bodyTv,
+                        textBody,
+                        theme,
+                        mine,
+                        owner.knownMentionNames,
+                        owner.selfMentionNames
+                );
                 bodyTv.setOnLongClickListener(new CopyTextLongClickListener(ctx, textBody));
                 bubble.addView(bodyTv, new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
 
-            // Attachment rendering: clean rounded image thumbnail (NO outer green bubble, NO duplicate [附件] card) OR clean file card
+            // Attachment rendering: clean rounded image thumbnail (NO outer green bubble) OR clean file card
             if (hasAtt) {
                 String attUrl = msg.resolvedAttachmentUrl(owner.roomToken);
                 OnClickListener openListener = new AttachmentClickListener(owner.callback, msg);
 
                 if (isImageAtt && !attUrl.isEmpty()) {
                     Bitmap cached = owner.thumbCache.get(attUrl);
-                    int maxW = UiTheme.dp(ctx, 210);
-                    int maxH = UiTheme.dp(ctx, 260);
+                    int maxW = UiTheme.dp(ctx, 200);
+                    int maxH = UiTheme.dp(ctx, 250);
                     int minDim = UiTheme.dp(ctx, 96);
                     int[] dims = (cached != null && !cached.isRecycled())
                             ? Models.computeThumbnailSize(cached.getWidth(), cached.getHeight(), maxW, maxH, minDim)
-                            : new int[]{UiTheme.dp(ctx, 170), UiTheme.dp(ctx, 130)};
+                            : new int[]{UiTheme.dp(ctx, 165), UiTheme.dp(ctx, 126)};
 
                     FrameLayout imgCard = new FrameLayout(ctx);
                     int radius = UiTheme.dp(ctx, 10);
@@ -1066,7 +1439,7 @@ public final class ChatView extends LinearLayout {
 
                     LayoutParams icLp = new LayoutParams(dims[0], dims[1]);
                     if (hasText) icLp.topMargin = UiTheme.dp(ctx, 6);
-                    wrapper.addView(imgCard, icLp);
+                    contentCol.addView(imgCard, icLp);
                 } else {
                     // Clean non-image file / video card
                     LinearLayout fileCard = new LinearLayout(ctx);
@@ -1106,7 +1479,7 @@ public final class ChatView extends LinearLayout {
                     fnTv.setTextSize(14);
                     fnTv.setTypeface(Typeface.DEFAULT_BOLD);
                     fnTv.setTextColor(theme.textPrimary);
-                    fnTv.setMaxWidth(UiTheme.dp(ctx, 180));
+                    fnTv.setMaxWidth(UiTheme.dp(ctx, 170));
                     fnTv.setSingleLine(true);
                     fnTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
                     infoCol.addView(fnTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1122,22 +1495,22 @@ public final class ChatView extends LinearLayout {
 
                     LayoutParams fcLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     if (hasText) fcLp.topMargin = UiTheme.dp(ctx, 6);
-                    if (mine) fcLp.leftMargin = UiTheme.dp(ctx, 52);
-                    else fcLp.rightMargin = UiTheme.dp(ctx, 52);
-                    wrapper.addView(fileCard, fcLp);
+                    if (mine) fcLp.leftMargin = UiTheme.dp(ctx, 28);
+                    else fcLp.rightMargin = UiTheme.dp(ctx, 28);
+                    contentCol.addView(fileCard, fcLp);
                 }
             }
 
-            // Subtle "引用回复" action below message matching web_ref_1.png
+            // Subtle "引用回复" action below message
             TextView quoteBtn = new TextView(ctx);
             quoteBtn.setText("引用回复");
             quoteBtn.setTextSize(12);
             quoteBtn.setTextColor(theme.textMuted);
             quoteBtn.setPadding(UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2));
             quoteBtn.setOnClickListener(new QuoteClickListener(owner, msg));
-            wrapper.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            contentCol.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            return wrapper;
+            return row;
         }
     }
 }

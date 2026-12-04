@@ -4,8 +4,12 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.View;
@@ -89,6 +93,7 @@ public final class RoomListView extends LinearLayout {
     private final List<Models.RoomInfo> allRooms = new ArrayList<>();
     private final Set<String> pinnedTokens = new HashSet<>();
     private final List<Models.RoomInfo> visibleRooms = new ArrayList<>();
+    private final List<String> selfMentionNames = new ArrayList<>();
     private int activeTab = Models.TAB_ALL;
     private String searchQuery = "";
     private boolean searchVisible = false;
@@ -376,6 +381,13 @@ public final class RoomListView extends LinearLayout {
         return false;
     }
 
+    public void setSelfMentionNames(List<String> names) {
+        selfMentionNames.clear();
+        if (names != null) {
+            selfMentionNames.addAll(names);
+        }
+    }
+
     public void updateRooms(List<Models.RoomInfo> rooms, Set<String> localPinned) {
         allRooms.clear();
         if (rooms != null) {
@@ -531,7 +543,19 @@ public final class RoomListView extends LinearLayout {
             topLine.addView(timeTv, timeLp);
 
             TextView previewTv = new TextView(ctx);
-            previewTv.setText(r.displayPreview());
+            boolean hasUnreadMention = r.unreadCount > 0
+                    && ChatMentionHelper.mentionsCurrentUser(r.lastPreview, owner.selfMentionNames, null);
+            if (hasUnreadMention) {
+                SpannableStringBuilder ssb = new SpannableStringBuilder();
+                String tag = "[有人@我] ";
+                ssb.append(tag);
+                ssb.setSpan(new ForegroundColorSpan(theme.badgeRed), 0, tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.setSpan(new StyleSpan(Typeface.BOLD), 0, tag.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ssb.append(r.displayPreview());
+                previewTv.setText(ssb);
+            } else {
+                previewTv.setText(r.displayPreview());
+            }
             previewTv.setTextSize(13);
             previewTv.setTextColor(theme.textSecondary);
             previewTv.setSingleLine(true);
