@@ -10,7 +10,8 @@ import {
   findActiveMentionQuery,
   mentionsCurrentUser
 } from '../utils/mentions.js';
-import { formatFileSize, formatMessageTime, getRoomDisplayName } from '../utils/rooms.js';
+import { getComposerActionMode } from '../utils/navigation.js';
+import { formatFileSize, formatMessageTime, formatUnreadBadge, getRoomDisplayName } from '../utils/rooms.js';
 import { isNearBottom, shouldAutoScrollOnIncoming } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
 import ImageLightbox from './ImageLightbox.vue';
@@ -24,23 +25,11 @@ const props = defineProps({
   loadingMore: { type: Boolean, default: false },
   sending: { type: Boolean, default: false },
   selfMentionNames: { type: Array, default: () => [] },
-  showBackButton: { type: Boolean, default: false },
-  showStandaloneControls: { type: Boolean, default: false },
-  themeMode: { type: String, default: 'light' },
-  sseStatus: { type: String, default: 'connected' },
-  notificationPermission: { type: String, default: 'default' }
+  otherRoomsUnread: { type: Number, default: 0 },
+  sseStatus: { type: String, default: 'connected' }
 });
 
-const emit = defineEmits([
-  'back',
-  'refresh',
-  'load-more',
-  'send-text',
-  'upload-file',
-  'toggle-theme',
-  'request-notification',
-  'logout'
-]);
+const emit = defineEmits(['back', 'load-more', 'send-text', 'upload-file', 'open-settings']);
 
 const listRef = ref(null);
 const textareaRef = ref(null);
@@ -50,7 +39,7 @@ const videoInputRef = ref(null);
 
 const draft = ref('');
 const quoteMsg = ref(null);
-const plusMenuOpen = ref(false);
+const attachPanelOpen = ref(false);
 const dragActive = ref(false);
 const pinnedToBottom = ref(true);
 const expandedNoticeKeys = ref(new Set());
@@ -60,8 +49,9 @@ const lightboxState = ref(null);
 const activeMention = ref(null);
 const mentionActiveIndex = ref(0);
 
-const roomTitle = computed(() => getRoomDisplayName(props.room));
+const roomTitle = computed(() => (props.room ? getRoomDisplayName(props.room) : '舰桥'));
 const roomBotName = computed(() => String(props.room?.bot_name || '').trim() || '项目助手');
+const composerMode = computed(() => getComposerActionMode(draft.value));
 
 const mentionPool = computed(() => buildMentionPool(roomBotName.value, props.messages));
 const knownMentionNames = computed(() => mentionPool.value.map((c) => c.name));
@@ -70,11 +60,6 @@ const filteredMentions = computed(() => {
   return filterMentionCandidates(mentionPool.value, activeMention.value.query);
 });
 const mentionPickerVisible = computed(() => activeMention.value !== null && filteredMentions.value.length > 0);
-
-const identityBadge = computed(() => {
-  if (props.auth.isAdmin) return props.auth.staffName || '管理员';
-  return props.auth.nickname || props.auth.phoneMasked || '客户';
-});
 
 function isMineMessage(msg) {
   if (!msg || isSystemNotice(msg)) return false;
@@ -86,14 +71,20 @@ function isMineMessage(msg) {
   return role === 'customer' || role === 'user';
 }
 
+function isStaffOtherMessage(msg) {
+  if (!msg || isMineMessage(msg) || isSystemNotice(msg)) return false;
+  const role = String(msg.sender_role || '').trim().toLowerCase();
+  return role === 'staff' || role === 'admin';
+}
+
 function getRoleBadge(msg) {
   const role = String(msg?.sender_role || '').trim().toLowerCase();
   const name = String(msg?.sender_name || '').trim();
   if (role === 'ai' || role === 'assistant' || role === 'bot' || name.includes('助手')) {
-    return { label: '项目助手', kind: 'ai' };
+    return { label: '项目助手', cls: 'ai' };
   }
   if (role === 'staff' || role === 'admin') {
-    return { label: '官方', kind: 'official' };
+    return { label: '官方', cls: 'staff' };
   }
   return null;
 }
@@ -127,6 +118,17 @@ function getFileExt(name) {
   return s.slice(dot + 1, dot + 5).toUpperCase();
 }
 
+function getFileExtClass(name) {
+  const ext = getFileExt(name).toLowerCase();
+  if (ext === 'pdf') return 'pdf';
+  if (ext === 'doc' || ext === 'docx') return 'doc';
+  if (ext === 'xls' || ext === 'xlsx' || ext === 'csv') return 'xls';
+  if (ext === 'ppt' || ext === 'pptx') return 'ppt';
+  if (ext === 'zip' || ext === 'rar' || ext === '7z' || ext === 'tar' || ext === 'gz') return 'zip';
+  if (ext === 'txt' || ext === 'md' || ext === 'json' || ext === 'log') return 'txt';
+  return '';
+}
+
 function renderMessageHtml(msg) {
   return renderSafeMarkdown(msg?.content || '', {
     knownMentionNames: knownMentionNames.value,
@@ -157,6 +159,7 @@ function toggleSystemNotice(key, isLast) {
 
 function setQuote(msg) {
   quoteMsg.value = msg;
+  attachPanelOpen.value = false;
   nextTick(() => textareaRef.value?.focus());
 }
 
@@ -212,12 +215,23 @@ function autoGrowTextarea() {
   const el = textareaRef.value;
   if (!el) return;
   el.style.height = 'auto';
-  el.style.height = `${Math.min(120, Math.max(40, el.scrollHeight))}px`;
+  el.style.height = `${Math.min(132, Math.max(36, el.scrollHeight))}px`;
 }
 
 function handleDraftInput() {
+  if (composerMode.value === 'send' && attachPanelOpen.value) {
+    attachPanelOpen.value = false;
+  }
   autoGrowTextarea();
   updateMentionState();
+}
+
+function handleComposerAction() {
+  if (composerMode.value === 'send') {
+    submitDraft();
+  } else {
+    attachPanelOpen.value = !attachPanelOpen.value;
+  }
 }
 
 function handleTextareaKeydown(ev) {
@@ -258,6 +272,7 @@ function submitDraft() {
   draft.value = '';
   quoteMsg.value = null;
   activeMention.value = null;
+  attachPanelOpen.value = false;
   nextTick(autoGrowTextarea);
   pinnedToBottom.value = true;
   emit('send-text', { content, replyToId: replyId });
@@ -266,13 +281,14 @@ function submitDraft() {
 function handleFileChosen(ev) {
   const files = ev.target?.files;
   if (!files || files.length === 0) return;
-  plusMenuOpen.value = false;
-  for (const f of Array.from(files)) {
+  const picked = Array.from(files);
+  attachPanelOpen.value = false;
+  ev.target.value = '';
+  for (const f of picked) {
     pinnedToBottom.value = true;
     emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0 });
   }
   quoteMsg.value = null;
-  ev.target.value = '';
 }
 
 function handlePaste(ev) {
@@ -317,6 +333,7 @@ function scrollToBottom() {
   const el = listRef.value;
   if (!el) return;
   el.scrollTop = el.scrollHeight;
+  pinnedToBottom.value = true;
   requestAnimationFrame(() => {
     if (listRef.value) {
       listRef.value.scrollTop = listRef.value.scrollHeight;
@@ -352,7 +369,7 @@ watch(
     expandedNoticeKeys.value = new Set();
     quoteMsg.value = null;
     activeMention.value = null;
-    plusMenuOpen.value = false;
+    attachPanelOpen.value = false;
     pinnedToBottom.value = true;
     nextTick(() => scrollToBottom());
   }
@@ -376,251 +393,432 @@ defineExpose({
 
 <template>
   <section
-    class="chat-workspace"
+    id="chatMain"
+    class="chat-main"
+    aria-label="聊天详情"
     @dragover.prevent="dragActive = true"
     @dragleave.self="dragActive = false"
     @drop.prevent="handleDrop"
   >
-    <div v-if="!room" class="chat-empty-state">
-      <img src="/icon.svg" alt="舰桥" class="empty-logo" />
-      <p>从左侧选择一个会话开始实时沟通</p>
+    <header class="chat-header">
+      <div class="chat-header-left">
+        <button
+          id="backToListBtn"
+          type="button"
+          class="back-nav-btn mobile-only"
+          aria-label="返回会话列表"
+          title="返回会话列表"
+          @click="emit('back')"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          <span v-if="otherRoomsUnread > 0" id="backUnreadBadge" class="back-unread-pill">
+            {{ formatUnreadBadge(otherRoomsUnread) }}
+          </span>
+        </button>
+      </div>
+
+      <div class="chat-title-wrap">
+        <div class="chat-title-row">
+          <span
+            id="connDot"
+            class="status-dot"
+            :class="{ offline: sseStatus !== 'connected' }"
+            :title="sseStatus === 'connected' ? '实时连接正常' : '连接重连中…'"
+          />
+          <h1 id="roomTitle" class="chat-title">{{ roomTitle }}</h1>
+        </div>
+        <div v-if="sseStatus !== 'connected'" id="connOfflineLabel" class="chat-offline-tip">
+          连接重连中…
+        </div>
+      </div>
+
+      <div class="chat-header-right">
+        <button
+          id="openChatSettingsBtn"
+          type="button"
+          class="chrome-icon-btn"
+          aria-label="配置"
+          title="配置与设置"
+          @click="emit('open-settings')"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="1.75" />
+            <circle cx="12" cy="12" r="1.75" />
+            <circle cx="19" cy="12" r="1.75" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Desktop empty room selection state -->
+    <div v-if="!room" id="desktopEmptyChat" class="desktop-empty-chat">
+      <div class="desktop-empty-mark">舰桥</div>
+      <p>从左侧选择一个会话开始沟通，或点击左上角「＋」加入新聊天室</p>
     </div>
 
     <template v-else>
-      <header class="chat-header">
-        <div class="chat-header-left">
-          <button v-if="showBackButton" type="button" class="hdr-btn" @click="emit('back')">‹ 返回</button>
-          <span
-            class="hdr-dot"
-            :class="{ 'is-warn': sseStatus !== 'connected' }"
-            :title="sseStatus === 'connected' ? '实时同步中' : '重连中…'"
-          />
-          <h2 class="chat-title">{{ roomTitle }}</h2>
-        </div>
-
-        <div class="chat-header-right">
-          <span v-if="showStandaloneControls" class="hdr-identity">{{ identityBadge }}</span>
-          <button
-            v-if="showStandaloneControls && notificationPermission === 'default'"
-            type="button"
-            class="hdr-btn"
-            title="开启桌面新消息通知"
-            @click="emit('request-notification')"
-          >
-            🔔 通知
-          </button>
-          <button type="button" class="hdr-btn" title="刷新当前会话" @click="emit('refresh')">↻</button>
-          <button
-            v-if="showStandaloneControls"
-            type="button"
-            class="hdr-btn"
-            :title="themeMode === 'dark' ? '切换浅色主题' : '切换深色主题'"
-            @click="emit('toggle-theme')"
-          >
-            {{ themeMode === 'dark' ? '☀' : '☾' }}
-          </button>
-          <button
-            v-if="showStandaloneControls"
-            type="button"
-            class="hdr-btn"
-            @click="emit('logout')"
-          >
-            退出
-          </button>
-        </div>
-      </header>
-
-      <div ref="listRef" id="chatMessages" class="chat-messages" @scroll="handleListScroll" @click="plusMenuOpen = false">
-        <div v-if="hasMore" class="load-more-wrap">
-          <button type="button" class="load-more-btn" :disabled="loadingMore" @click="handleLoadMoreClick">
-            {{ loadingMore ? '正在加载…' : '加载更早消息' }}
-          </button>
-        </div>
-
-        <div v-if="messages.length === 0" class="chat-no-msg">暂无消息，发一条打个招呼吧</div>
-
-        <template v-for="(msg, idx) in messages" :key="msg.id || `tmp-${idx}`">
-          <SystemNoticeItem
-            v-if="isSystemNotice(msg)"
-            :message="msg"
-            :expanded="expandedNoticeKeys.has(getSystemNoticeKey(msg, idx))"
-            @toggle="toggleSystemNotice(getSystemNoticeKey(msg, idx), idx === messages.length - 1)"
-          />
-
-          <div
-            v-else
-            class="msg-row"
-            :class="{ 'is-mine': isMineMessage(msg) }"
-          >
-            <div
-              class="msg-avatar"
-              :style="{ background: resolveSenderAvatar(msg.sender_name, msg.sender_role, isMineMessage(msg)).color }"
+      <div id="chatMessagesWrap" class="chat-messages-wrap">
+        <main
+          id="msgList"
+          ref="listRef"
+          class="chat-messages"
+          @scroll="handleListScroll"
+          @click="attachPanelOpen = false"
+        >
+          <div v-if="hasMore" id="loadMoreWrap" class="load-more-wrap">
+            <button
+              id="loadMoreBtn"
+              type="button"
+              class="pill-btn"
+              :disabled="loadingMore"
+              @click="handleLoadMoreClick"
             >
-              {{ resolveSenderAvatar(msg.sender_name, msg.sender_role, isMineMessage(msg)).label }}
-            </div>
+              {{ loadingMore ? '正在加载…' : '加载更早消息' }}
+            </button>
+          </div>
 
-            <div class="msg-col">
-              <div class="msg-meta">
-                <span class="msg-sender">{{ msg.sender_name || (isMineMessage(msg) ? '我' : '对方') }}</span>
-                <span
-                  v-if="getRoleBadge(msg)"
-                  class="role-badge"
-                  :class="getRoleBadge(msg).kind === 'ai' ? 'badge-ai' : 'badge-official'"
-                >
-                  {{ getRoleBadge(msg).label }}
-                </span>
-                <span v-if="msg.created_at" class="msg-time">{{ formatMessageTime(msg.created_at) }}</span>
-                <span v-if="isMessageMentioningMe(msg)" class="at-me-badge">@提到了你</span>
-              </div>
+          <div v-if="messages.length === 0" id="emptyState" class="empty-state">
+            <strong>欢迎来到舰桥</strong>
+            在这里可以直接发文字、粘贴截图或上传需求文档，项目团队会第一时间响应。
+          </div>
 
+          <template v-for="(msg, idx) in messages" :key="msg.id || `tmp-${idx}`">
+            <SystemNoticeItem
+              v-if="isSystemNotice(msg)"
+              :message="msg"
+              :expanded="expandedNoticeKeys.has(getSystemNoticeKey(msg, idx))"
+              @toggle="toggleSystemNotice(getSystemNoticeKey(msg, idx), idx === messages.length - 1)"
+            />
+
+            <div
+              v-else
+              class="msg-row"
+              :class="{
+                mine: isMineMessage(msg),
+                other: !isMineMessage(msg),
+                'staff-row': isStaffOtherMessage(msg)
+              }"
+            >
               <div
-                v-if="String(msg.content || '').trim() || !msg.attachment_id"
-                class="msg-bubble"
-                :class="{
-                  'bubble-mine': isMineMessage(msg),
-                  'bubble-other': !isMineMessage(msg),
-                  'bubble-mention-me': isMessageMentioningMe(msg)
-                }"
+                class="msg-avatar"
+                :style="{ background: resolveSenderAvatar(msg.sender_name, msg.sender_role, isMineMessage(msg)).color }"
               >
-                <div class="md-body" v-html="renderMessageHtml(msg)" />
+                {{ resolveSenderAvatar(msg.sender_name, msg.sender_role, isMineMessage(msg)).label }}
               </div>
 
-              <div v-if="msg.attachment_id" class="msg-attachment">
-                <img
-                  v-if="isImageAttachment(msg)"
-                  :src="attachmentSrc(msg, false)"
-                  :alt="msg.attachment_name || '图片'"
-                  class="att-image"
-                  loading="lazy"
-                  @load="onImageLoaded"
-                  @click="
-                    lightboxState = {
-                      src: attachmentSrc(msg, false),
-                      downloadUrl: attachmentSrc(msg, true),
-                      fileName: msg.attachment_name || 'image.png'
-                    }
-                  "
-                />
+              <div class="msg-col">
+                <div class="msg-meta">
+                  <span>{{ msg.sender_name || (isMineMessage(msg) ? '我' : '对方') }}</span>
+                  <span v-if="getRoleBadge(msg)" class="role-badge" :class="getRoleBadge(msg).cls">
+                    {{ getRoleBadge(msg).label }}
+                  </span>
+                  <span v-if="msg.created_at">{{ formatMessageTime(msg.created_at) }}</span>
+                  <span v-if="isMessageMentioningMe(msg)" class="at-me-badge">@提到了你</span>
+                </div>
 
-                <video
-                  v-else-if="isVideoAttachment(msg)"
-                  :src="attachmentSrc(msg, false)"
-                  class="att-video"
-                  controls
-                  preload="metadata"
-                />
-
-                <a
-                  v-else
-                  :href="attachmentSrc(msg, true)"
-                  :download="msg.attachment_name || 'file'"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="att-file-card"
+                <div
+                  v-if="String(msg.content || '').trim() || !msg.attachment_id"
+                  class="msg-bubble"
+                  :class="{
+                    'bubble-mine': isMineMessage(msg),
+                    'bubble-other': !isMineMessage(msg),
+                    'bubble-mention-me': isMessageMentioningMe(msg)
+                  }"
                 >
-                  <div class="att-file-ext">{{ getFileExt(msg.attachment_name) }}</div>
-                  <div class="att-file-info">
-                    <div class="att-file-name">{{ msg.attachment_name || '附件文件' }}</div>
-                    <div class="att-file-sub">
-                      {{ formatFileSize(msg.attachment_size) ? `${formatFileSize(msg.attachment_size)} · ` : '' }}点击下载
+                  <div class="md-body" v-html="renderMessageHtml(msg)" />
+                </div>
+
+                <template v-if="msg.attachment_id">
+                  <img
+                    v-if="isImageAttachment(msg)"
+                    :src="attachmentSrc(msg, false)"
+                    :alt="msg.attachment_name || '图片'"
+                    class="msg-img"
+                    loading="lazy"
+                    @load="onImageLoaded"
+                    @click="
+                      lightboxState = {
+                        src: attachmentSrc(msg, false),
+                        downloadUrl: attachmentSrc(msg, true),
+                        fileName: msg.attachment_name || 'image.png'
+                      }
+                    "
+                  />
+
+                  <video
+                    v-else-if="isVideoAttachment(msg)"
+                    :src="attachmentSrc(msg, false)"
+                    class="msg-video"
+                    controls
+                    preload="metadata"
+                  />
+
+                  <div v-else class="msg-file-card-rich">
+                    <div class="file-card-head">
+                      <div class="file-ext-badge" :class="getFileExtClass(msg.attachment_name)">
+                        {{ getFileExt(msg.attachment_name) }}
+                      </div>
+                      <div class="file-card-meta">
+                        <div class="file-card-name">{{ msg.attachment_name || '附件文件' }}</div>
+                        <div class="file-card-size">
+                          {{ formatFileSize(msg.attachment_size) || '文件附件' }}
+                        </div>
+                      </div>
+                    </div>
+                    <div class="file-card-actions">
+                      <a
+                        :href="attachmentSrc(msg, false)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="file-action-btn"
+                      >
+                        预览
+                      </a>
+                      <a
+                        :href="attachmentSrc(msg, true)"
+                        :download="msg.attachment_name || 'file'"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="file-action-btn primary"
+                      >
+                        下载
+                      </a>
                     </div>
                   </div>
-                </a>
-              </div>
+                </template>
 
-              <button type="button" class="quote-action-btn" @click="setQuote(msg)">引用回复</button>
+                <div class="msg-actions">
+                  <button type="button" class="mini-link" @click="setQuote(msg)">引用回复</button>
+                </div>
+              </div>
             </div>
-          </div>
-        </template>
+          </template>
+        </main>
+
+        <button
+          v-if="!pinnedToBottom && messages.length > 0"
+          id="scrollBottomBtn"
+          type="button"
+          class="scroll-bottom-btn"
+          aria-label="回到底部"
+          @click="scrollToBottom"
+        >
+          ↓ 回到底部
+        </button>
       </div>
 
-      <!-- Floating @ mention picker directly above composer -->
-      <div v-if="mentionPickerVisible" class="mention-popover">
-        <div class="mention-popover-hdr">选择要 @ 的成员（↑↓ 选择，Enter 插入）</div>
-        <div class="mention-popover-list">
+      <footer id="composerWrap" class="composer-wrap">
+        <div v-if="mentionPickerVisible" id="mentionMenu" class="mention-menu">
           <button
             v-for="(cand, idx) in filteredMentions"
             :key="cand.name"
             type="button"
-            class="mention-option"
+            class="mention-item"
             :class="{ active: idx === mentionActiveIndex }"
             @mousedown.prevent="selectMentionCandidate(cand)"
           >
-            <span
-              class="mention-opt-avatar"
-              :style="{ background: resolveSenderAvatar(cand.name, cand.senderRoleRaw).color }"
-            >
-              {{ resolveSenderAvatar(cand.name, cand.senderRoleRaw).label }}
+            <span class="mention-item-left">
+              <span
+                class="mention-item-avatar"
+                :style="{ background: resolveSenderAvatar(cand.name, cand.senderRoleRaw).color }"
+              >
+                {{ resolveSenderAvatar(cand.name, cand.senderRoleRaw).label }}
+              </span>
+              <span class="mention-item-name">{{ cand.name }}</span>
             </span>
-            <span class="mention-opt-name">{{ cand.name }}</span>
             <span
               class="role-badge"
-              :class="
-                cand.role === 'AI'
-                  ? 'badge-ai'
-                  : cand.role === '官方'
-                    ? 'badge-official'
-                    : 'badge-member'
-              "
+              :class="cand.role === 'AI' ? 'ai' : cand.role === '官方' ? 'staff' : 'member'"
             >
               {{ cand.role }}
             </span>
           </button>
         </div>
-      </div>
 
-      <!-- Quote preview bar -->
-      <div v-if="quoteMsg" class="quote-bar">
-        <span class="quote-bar-accent" />
-        <span class="quote-bar-text">{{ buildQuoteSummary(quoteMsg) }}</span>
-        <button type="button" class="quote-bar-close" @click="quoteMsg = null">✕</button>
-      </div>
-
-      <!-- WeChat minimalist composer -->
-      <div class="composer-wrap">
-        <div v-if="plusMenuOpen" class="plus-popover">
-          <button type="button" class="plus-item" @click="imageInputRef?.click()">🖼 图片</button>
-          <button type="button" class="plus-item" @click="videoInputRef?.click()">🎬 视频</button>
-          <button type="button" class="plus-item" @click="fileInputRef?.click()">📎 文件</button>
+        <div v-if="quoteMsg" id="replyBanner" class="reply-banner">
+          <span id="replyText" class="reply-banner-text">{{ buildQuoteSummary(quoteMsg) }}</span>
+          <button id="clearReplyBtn" type="button" class="mini-link" @click="quoteMsg = null">
+            取消引用
+          </button>
         </div>
 
-        <input ref="imageInputRef" type="file" accept="image/*" multiple class="hidden" @change="handleFileChosen" />
-        <input ref="videoInputRef" type="file" accept="video/*" class="hidden" @change="handleFileChosen" />
-        <input ref="fileInputRef" type="file" multiple class="hidden" @change="handleFileChosen" />
+        <div class="composer-row">
+          <input
+            id="imageFileInput"
+            ref="imageInputRef"
+            type="file"
+            accept="image/*"
+            multiple
+            class="hidden"
+            @change="handleFileChosen"
+          />
+          <input
+            id="videoFileInput"
+            ref="videoInputRef"
+            type="file"
+            accept="video/*"
+            class="hidden"
+            @change="handleFileChosen"
+          />
+          <input
+            id="fileInput"
+            ref="fileInputRef"
+            type="file"
+            multiple
+            class="hidden"
+            @change="handleFileChosen"
+          />
+          <textarea
+            id="msgInput"
+            ref="textareaRef"
+            v-model="draft"
+            class="composer-input"
+            rows="1"
+            placeholder="发消息…"
+            @input="handleDraftInput"
+            @focus="attachPanelOpen = false"
+            @click="updateMentionState"
+            @keyup="updateMentionState"
+            @keydown="handleTextareaKeydown"
+            @paste="handlePaste"
+          />
+          <button
+            id="composerActionBtn"
+            type="button"
+            class="composer-action-btn"
+            :data-mode="composerMode"
+            :class="{ 'is-panel-open': attachPanelOpen && composerMode === 'plus' }"
+            :aria-label="composerMode === 'send' ? '发送消息' : '更多功能'"
+            :aria-expanded="composerMode === 'plus' ? String(attachPanelOpen) : 'false'"
+            :title="composerMode === 'send' ? '发送消息' : '发送图片、视频或文件'"
+            :disabled="sending"
+            @click="handleComposerAction"
+          >
+            <svg
+              v-if="composerMode === 'plus'"
+              id="composerPlusIcon"
+              class="composer-plus-icon"
+              viewBox="0 0 24 24"
+              width="26"
+              height="26"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9.5" />
+              <line x1="12" y1="8" x2="12" y2="16" />
+              <line x1="8" y1="12" x2="16" y2="12" />
+            </svg>
+            <span v-else id="composerSendLabel" class="composer-send-label">
+              {{ sending ? '发送中' : '发送' }}
+            </span>
+          </button>
+        </div>
 
-        <button
-          type="button"
-          class="composer-plus-btn"
-          title="发送图片、视频或文件"
-          :disabled="sending"
-          @click.stop="plusMenuOpen = !plusMenuOpen"
+        <div
+          id="attachPanel"
+          class="attach-panel"
+          :class="{ open: attachPanelOpen && composerMode === 'plus' }"
+          aria-label="发送附件"
+          :aria-hidden="String(!(attachPanelOpen && composerMode === 'plus'))"
         >
-          +
-        </button>
+          <div class="attach-panel-inner">
+            <div class="attach-grid">
+              <button
+                id="attachImageBtn"
+                type="button"
+                class="attach-tile"
+                data-attach="image"
+                @click="imageInputRef?.click()"
+              >
+                <span class="attach-tile-icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="26"
+                    height="26"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.75"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                    <circle cx="8.5" cy="9.5" r="1.5" />
+                    <path d="M21 15.5l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L6 19.5" />
+                  </svg>
+                </span>
+                <span class="attach-tile-label">图片</span>
+              </button>
 
-        <textarea
-          ref="textareaRef"
-          v-model="draft"
-          rows="1"
-          class="composer-input"
-          placeholder="发消息…（输入 @ 提及成员，Enter 发送，Shift+Enter 换行）"
-          @input="handleDraftInput"
-          @click="updateMentionState"
-          @keyup="updateMentionState"
-          @keydown="handleTextareaKeydown"
-          @paste="handlePaste"
-        />
+              <button
+                id="attachVideoBtn"
+                type="button"
+                class="attach-tile"
+                data-attach="video"
+                @click="videoInputRef?.click()"
+              >
+                <span class="attach-tile-icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="26"
+                    height="26"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.75"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <rect x="2.5" y="5.5" width="14" height="13" rx="2.5" />
+                    <polygon points="16.5 10 21.5 7 21.5 17 16.5 14" />
+                  </svg>
+                </span>
+                <span class="attach-tile-label">视频</span>
+              </button>
 
-        <button
-          v-if="draft.trim().length > 0"
-          type="button"
-          class="btn btn-primary composer-send-btn"
-          :disabled="sending"
-          @click="submitDraft"
-        >
-          {{ sending ? '发送中' : '发送' }}
-        </button>
-      </div>
+              <button
+                id="attachFileBtn"
+                type="button"
+                class="attach-tile"
+                data-attach="file"
+                @click="fileInputRef?.click()"
+              >
+                <span class="attach-tile-icon" aria-hidden="true">
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="26"
+                    height="26"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.75"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path
+                      d="M3 7.5A2.5 2.5 0 0 1 5.5 5h4.2l2 2.2H18.5A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"
+                    />
+                  </svg>
+                </span>
+                <span class="attach-tile-label">文件</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </footer>
 
       <div v-if="dragActive" class="drag-overlay">
         <div class="drag-overlay-box">松开鼠标即可上传附件到当前聊天室</div>
@@ -636,539 +834,3 @@ defineExpose({
     </template>
   </section>
 </template>
-
-<style scoped>
-.chat-workspace {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-chat);
-  position: relative;
-}
-
-.chat-empty-state {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  color: var(--text-muted);
-  font-size: 14px;
-}
-
-.empty-logo {
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
-  opacity: 0.8;
-}
-
-.chat-header {
-  height: 56px;
-  padding: 0 16px;
-  background: var(--bg-header);
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.chat-header-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.hdr-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  flex-shrink: 0;
-}
-
-.hdr-dot.is-warn {
-  background: #f59e0b;
-}
-
-.chat-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat-header-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.hdr-identity {
-  font-size: 12.5px;
-  color: var(--text-muted);
-  margin-right: 4px;
-}
-
-.hdr-btn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-secondary);
-  border-radius: 8px;
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hdr-btn:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.chat-messages {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 16px 18px;
-}
-
-.load-more-wrap {
-  display: flex;
-  justify-content: center;
-  margin-bottom: 12px;
-}
-
-.load-more-btn {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-secondary);
-  border-radius: 999px;
-  padding: 5px 14px;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.load-more-btn:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.chat-no-msg {
-  padding: 48px 16px;
-  text-align: center;
-  font-size: 13.5px;
-  color: var(--text-muted);
-}
-
-.msg-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.msg-row.is-mine {
-  flex-direction: row-reverse;
-}
-
-.msg-avatar {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  margin-top: 2px;
-}
-
-.msg-col {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-}
-
-.msg-row.is-mine .msg-col {
-  align-items: flex-end;
-}
-
-.msg-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 5px;
-}
-
-.msg-sender {
-  font-size: 12px;
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.msg-time {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.role-badge {
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 4px;
-}
-
-.badge-ai {
-  background: var(--badge-ai-bg);
-  color: var(--badge-ai-text);
-}
-
-.badge-official {
-  background: var(--badge-official-bg);
-  color: var(--badge-official-text);
-}
-
-.badge-member {
-  background: var(--badge-member-bg);
-  color: var(--badge-member-text);
-}
-
-.at-me-badge {
-  font-size: 10.5px;
-  font-weight: 700;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.msg-bubble {
-  max-width: min(78%, 680px);
-  padding: 10px 13px;
-  border-radius: 12px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
-}
-
-.bubble-mine {
-  background: var(--bubble-mine);
-  color: var(--bubble-mine-text);
-}
-
-.bubble-other {
-  background: var(--bubble-other);
-  color: var(--bubble-other-text);
-  border: 1px solid var(--border);
-}
-
-.bubble-mention-me {
-  border: 1.5px solid #f59e0b;
-}
-
-.msg-attachment {
-  margin-top: 6px;
-}
-
-.att-image {
-  display: block;
-  max-width: min(260px, 72vw);
-  max-height: 280px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  cursor: zoom-in;
-  object-fit: cover;
-  background: var(--surface);
-}
-
-.att-video {
-  display: block;
-  max-width: min(320px, 78vw);
-  max-height: 280px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: #000000;
-}
-
-.att-file-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  max-width: 280px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  text-decoration: none;
-}
-
-.att-file-card:hover {
-  border-color: var(--accent);
-}
-
-.att-file-ext {
-  width: 38px;
-  height: 38px;
-  border-radius: 8px;
-  background: #3b82f6;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.att-file-info {
-  min-width: 0;
-}
-
-.att-file-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.att-file-sub {
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.quote-action-btn {
-  margin-top: 3px;
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  padding: 2px 4px;
-  cursor: pointer;
-}
-
-.quote-action-btn:hover {
-  color: var(--accent);
-}
-
-/* Floating @ mention picker */
-.mention-popover {
-  border-top: 1px solid var(--border);
-  background: var(--surface);
-  box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);
-  flex-shrink: 0;
-}
-
-.mention-popover-hdr {
-  padding: 5px 14px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border);
-}
-
-.mention-popover-list {
-  max-height: 200px;
-  overflow-y: auto;
-}
-
-.mention-option {
-  width: 100%;
-  border: none;
-  background: transparent;
-  padding: 8px 14px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  color: var(--text);
-  text-align: left;
-}
-
-.mention-option:hover,
-.mention-option.active {
-  background: var(--surface-active);
-}
-
-.mention-opt-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.mention-opt-name {
-  flex: 1;
-  font-size: 13.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Quote bar */
-.quote-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
-  background: var(--bg-secondary);
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.quote-bar-accent {
-  width: 3px;
-  height: 16px;
-  border-radius: 2px;
-  background: var(--accent);
-}
-
-.quote-bar-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.quote-bar-close {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 14px;
-}
-
-/* Composer */
-.composer-wrap {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  padding: 10px 14px;
-  background: var(--bg-composer);
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.plus-popover {
-  position: absolute;
-  bottom: 62px;
-  left: 14px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 6px;
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  gap: 6px;
-  z-index: 20;
-}
-
-.plus-item {
-  border: 1px solid var(--border);
-  background: var(--surface-subtle);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 8px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.plus-item:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.composer-plus-btn {
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 22px;
-  line-height: 1;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-
-.composer-plus-btn:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.composer-input {
-  flex: 1;
-  min-width: 0;
-  min-height: 40px;
-  max-height: 120px;
-  resize: none;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 14.5px;
-  line-height: 1.45;
-  outline: none;
-}
-
-.composer-input:focus {
-  border-color: var(--accent);
-}
-
-.composer-send-btn {
-  height: 40px;
-  padding: 0 18px;
-  flex-shrink: 0;
-}
-
-.drag-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 50;
-  background: rgba(7, 193, 96, 0.14);
-  border: 2px dashed var(--accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-
-.drag-overlay-box {
-  background: var(--surface);
-  color: var(--accent);
-  font-size: 15px;
-  font-weight: 700;
-  padding: 14px 24px;
-  border-radius: 12px;
-  box-shadow: var(--shadow);
-}
-</style>

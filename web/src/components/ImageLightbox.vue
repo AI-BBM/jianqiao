@@ -1,7 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 
-const props = defineProps({
+defineProps({
   src: { type: String, required: true },
   downloadUrl: { type: String, default: '' },
   fileName: { type: String, default: 'image' }
@@ -32,91 +32,58 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown));
 </script>
 
 <template>
-  <div class="lightbox-backdrop" @click.self="emit('close')">
-    <div class="lightbox-toolbar">
-      <button type="button" class="lb-btn" @click="zoomOut">−</button>
-      <span class="lb-zoom">{{ Math.round(scale * 100) }}%</span>
-      <button type="button" class="lb-btn" @click="zoomIn">+</button>
-      <button type="button" class="lb-btn" @click="resetZoom">1:1</button>
+  <div id="lightbox" class="modal-backdrop lightbox" role="dialog" aria-modal="true" aria-label="图片预览">
+    <div class="lightbox-topbar">
+      <button
+        id="lightboxScaleBadge"
+        type="button"
+        class="lightbox-pill"
+        title="点击复位 100%"
+        @click="resetZoom"
+      >
+        {{ Math.round(scale * 100) }}%
+      </button>
+      <button
+        id="lightboxCloseBtn"
+        type="button"
+        class="lightbox-icon-btn"
+        aria-label="关闭预览"
+        title="关闭预览"
+        @click="emit('close')"
+      >
+        ✕
+      </button>
+    </div>
+    <div id="lightboxStage" class="lightbox-stage" @click.self="emit('close')">
+      <img
+        id="lightboxImg"
+        :src="src"
+        :alt="fileName"
+        draggable="false"
+        :style="{ transform: `scale(${scale})` }"
+      />
+    </div>
+    <div class="lightbox-bottombar">
+      <button id="lightboxZoomOutBtn" type="button" class="lightbox-bar-btn" title="缩小" @click="zoomOut">
+        －
+      </button>
+      <button id="lightboxResetBtn" type="button" class="lightbox-bar-btn" title="复位 1:1" @click="resetZoom">
+        1:1
+      </button>
+      <button id="lightboxZoomInBtn" type="button" class="lightbox-bar-btn" title="放大" @click="zoomIn">
+        ＋
+      </button>
       <a
-        v-if="downloadUrl || src"
+        id="lightboxDownloadBtn"
+        class="lightbox-bar-btn primary"
         :href="downloadUrl || src"
         :download="fileName"
         target="_blank"
         rel="noopener noreferrer"
-        class="lb-btn lb-link"
+        title="保存或下载原图"
       >
         下载原图
       </a>
-      <button type="button" class="lb-btn lb-close" @click="emit('close')">✕</button>
-    </div>
-    <div class="lightbox-stage" @click.self="emit('close')">
-      <img
-        :src="src"
-        :alt="fileName"
-        class="lightbox-img"
-        :style="{ transform: `scale(${scale})` }"
-      />
     </div>
   </div>
 </template>
-
-<style scoped>
-.lightbox-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  background: rgba(0, 0, 0, 0.86);
-  display: flex;
-  flex-direction: column;
-}
-
-.lightbox-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 12px 16px;
-  background: rgba(15, 23, 42, 0.7);
-}
-
-.lb-btn {
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
-  border-radius: 8px;
-  padding: 6px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  text-decoration: none;
-}
-
-.lb-btn:hover {
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.lb-zoom {
-  color: #e2e8f0;
-  font-size: 12.5px;
-  min-width: 44px;
-  text-align: center;
-}
-
-.lightbox-stage {
-  flex: 1;
-  overflow: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.lightbox-img {
-  max-width: 92vw;
-  max-height: 82vh;
-  border-radius: 8px;
-  transition: transform 0.15s ease;
-  transform-origin: center center;
-}
-</style>

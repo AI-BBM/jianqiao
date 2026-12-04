@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
         <img src="/icon.svg" alt="舰桥" />
         <div>
           <h1>舰桥</h1>
-          <p>实时沟通 · 跨端同步 · 极速协作</p>
+          <p>实时沟通 · 跨端同步 · 后台消息提醒</p>
         </div>
       </div>
 
@@ -294,9 +294,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <form v-if="activeTab === 'phone'" id="phonePanel" class="phone-form" @submit.prevent="handleSmsLogin">
+      <form v-if="activeTab === 'phone'" id="phonePanel" @submit.prevent="handleSmsLogin">
         <div class="field">
-          <label for="cPhone">手机号</label>
+          <label for="cPhone">手机号（自动识别身份并同步全部聊天室）</label>
           <input
             id="cPhone"
             v-model="phone"
@@ -304,12 +304,12 @@ onBeforeUnmount(() => {
             inputmode="numeric"
             maxlength="18"
             autocomplete="tel"
-            placeholder="请输入 11 位中国大陆手机号"
+            placeholder="请输入 11 位手机号"
           />
         </div>
 
         <div class="field">
-          <label for="cCode">短信验证码</label>
+          <label for="cCode">短信验证码（6 位数字）</label>
           <div class="sms-code-row">
             <input
               id="cCode"
@@ -341,23 +341,33 @@ onBeforeUnmount(() => {
 
         <div v-if="errorMsg" id="cErr" class="error-text">{{ errorMsg }}</div>
 
-        <button id="cSubmit" type="submit" class="btn btn-primary submit-btn" :disabled="loggingIn">
-          {{ loggingIn ? '正在登录…' : '验证码登录并进入' }}
-        </button>
+        <div class="modal-actions">
+          <button id="cSubmit" type="submit" class="btn-primary submit-btn" :disabled="loggingIn">
+            {{ loggingIn ? '正在登录…' : '验证码登录并进入' }}
+          </button>
+        </div>
       </form>
 
       <div v-else id="qrPanel" class="qr-panel">
         <div class="qr-stage">
-          <img v-if="qrImageUrl && !qrLoading" id="qrImg" :src="qrImageUrl" class="qr-img" alt="舰桥扫码登录二维码" />
+          <img
+            v-if="qrImageUrl && !qrLoading"
+            id="qrImg"
+            :src="qrImageUrl"
+            class="qr-img"
+            alt="舰桥扫码登录二维码"
+          />
           <div v-if="qrLoading" id="qrLoading" class="qr-loading">正在获取登录二维码…</div>
           <div v-if="qrExpired" id="qrOverlay" class="qr-overlay">
-            <div class="qr-overlay-text">{{ qrStatusText }}</div>
-            <button type="button" class="qr-refresh-btn" @click="startQrSession">点击刷新二维码</button>
+            <div id="qrOverlayText" class="qr-overlay-text">{{ qrStatusText }}</div>
+            <button id="qrRefreshBtn" type="button" class="qr-refresh-btn" @click="startQrSession">
+              点击刷新二维码
+            </button>
           </div>
         </div>
-        <div class="qr-status-box" :class="{ 'is-highlight': qrHighlight }">
-          <div class="qr-status-text">{{ qrStatusText }}</div>
-          <div v-if="qrCountdownSec > 0 && !qrExpired" class="qr-countdown">
+        <div id="qrStatusBox" class="qr-status-box" :class="{ 'is-highlight': qrHighlight }">
+          <div id="qrStatusText" class="qr-status-text">{{ qrStatusText }}</div>
+          <div v-if="qrCountdownSec > 0 && !qrExpired" id="qrCountdown" class="qr-countdown">
             有效期剩余 {{ qrCountdownSec }} 秒
           </div>
         </div>
@@ -383,17 +393,19 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px 16px;
-  background: var(--bg-page);
+  gap: 14px;
+  padding: calc(20px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right))
+    calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+  background: var(--bg);
 }
 
 .app-entry-card {
   width: 100%;
-  max-width: 396px;
+  max-width: 400px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 20px;
-  padding: 28px 24px 24px;
+  padding: 26px 22px;
   box-shadow: var(--shadow);
 }
 
@@ -401,48 +413,48 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .app-brand img {
-  width: 44px;
-  height: 44px;
+  width: 46px;
+  height: 46px;
   border-radius: 12px;
 }
 
 .app-brand h1 {
-  margin: 0;
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   color: var(--text);
 }
 
 .app-brand p {
-  margin: 3px 0 0;
   font-size: 12px;
   color: var(--text-muted);
+  margin-top: 2px;
 }
 
 .entry-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, 1fr);
   gap: 4px;
   padding: 4px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
   border-radius: 11px;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .entry-tab {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 8px 6px;
+  padding: 8px 4px;
   border-radius: 8px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background 0.15s ease, color 0.15s ease;
 }
 
@@ -452,77 +464,8 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
 }
 
-.phone-form .field {
-  margin-bottom: 14px;
-}
-
-.phone-form label {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.phone-form input {
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-subtle);
-  color: var(--text);
-  font-size: 14.5px;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.phone-form input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
-}
-
-.sms-code-row {
-  display: flex;
-  gap: 8px;
-}
-
-.sms-code-row input {
-  flex: 1;
-  min-width: 0;
-}
-
-.sms-send-btn {
-  flex-shrink: 0;
-  min-width: 104px;
-  border: none;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid rgba(7, 193, 96, 0.35);
-  font-size: 12.5px;
-  font-weight: 700;
-  padding: 0 12px;
-  cursor: pointer;
-  transition: background 0.15s ease, opacity 0.15s ease;
-}
-
-.sms-send-btn:hover:not(:disabled) {
-  background: rgba(7, 193, 96, 0.2);
-}
-
-.sms-send-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.sms-hint-text {
-  margin-top: 7px;
-  font-size: 12px;
-  color: var(--accent);
-}
-
 .invite-badge {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   padding: 8px 10px;
   border-radius: 9px;
   font-size: 12px;
@@ -531,18 +474,9 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(7, 193, 96, 0.3);
 }
 
-.error-text {
-  margin-bottom: 12px;
-  font-size: 12.5px;
-  color: var(--danger);
-  line-height: 1.45;
-}
-
 .submit-btn {
   width: 100%;
-  padding: 11px 16px;
-  margin-top: 4px;
-  font-size: 14.5px;
+  padding: 11px;
 }
 
 .qr-panel {
@@ -553,9 +487,9 @@ onBeforeUnmount(() => {
 }
 
 .qr-stage {
-  width: 212px;
-  height: 212px;
-  margin: 2px auto 14px;
+  width: 216px;
+  height: 216px;
+  margin: 4px auto 14px;
   position: relative;
   border-radius: 14px;
   background: #ffffff;
@@ -565,35 +499,40 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
 
 .qr-img {
   width: 100%;
   height: 100%;
+  display: block;
   object-fit: contain;
 }
 
 .qr-loading {
   font-size: 13px;
   color: #64748b;
+  font-weight: 500;
 }
 
 .qr-overlay {
   position: absolute;
   inset: 0;
   background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(2px);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 14px;
+  padding: 16px;
   color: #ffffff;
 }
 
 .qr-overlay-text {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.45;
 }
 
 .qr-refresh-btn {
@@ -601,10 +540,14 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: var(--accent);
   color: #ffffff;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  padding: 7px 14px;
+  padding: 8px 16px;
   cursor: pointer;
+}
+
+.qr-refresh-btn:hover {
+  background: var(--accent-hover);
 }
 
 .qr-status-box {
@@ -613,17 +556,19 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid var(--border);
+  transition: background 0.18s ease, border-color 0.18s ease;
 }
 
 .qr-status-box.is-highlight {
   background: var(--accent-soft);
-  border-color: rgba(7, 193, 96, 0.4);
+  border-color: rgba(7, 193, 96, 0.42);
 }
 
 .qr-status-text {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text);
+  line-height: 1.45;
 }
 
 .qr-status-box.is-highlight .qr-status-text {
@@ -640,5 +585,6 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   font-size: 12px;
   color: var(--text-muted);
+  line-height: 1.5;
 }
 </style>
