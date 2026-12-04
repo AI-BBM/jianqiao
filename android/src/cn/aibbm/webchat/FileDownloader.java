@@ -26,10 +26,124 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class FileDownloader {
+    public interface CacheCallback {
+        void onSuccess(File file, String resolvedName, String resolvedMime, boolean fromCache);
+        void onError(String message);
+    }
+
     private static final ExecutorService POOL = Executors.newFixedThreadPool(2);
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private FileDownloader() {}
+
+    public static File getCachedAttachmentFile(Context appCtx, String rawUrl, String suggestedName) {
+        if (appCtx == null || rawUrl == null || rawUrl.trim().isEmpty()) return null;
+        String hintName = pickFileName(suggestedName, null, rawUrl);
+        File root = AttachmentContentProvider.downloadsRoot(appCtx);
+        File exact = new File(root, DocFormat.cacheFileName(rawUrl, hintName));
+        if (exact.isFile() && exact.length() > 0) {
+            return exact;
+        }
+        String prefix = DocFormat.cacheFilePrefix(rawUrl);
+        File[] files = root.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                String n = f.getName();
+                if (f.isFile() && f.length() > 0 && n.startsWith(prefix) && !n.endsWith(".part")) {
+                    return f;
+                }
+            }
+        }
+        return exact;
+    }
+
+    public static void downloadToCache(
+            final Context appCtx,
+            final String rawUrl,
+            final String suggestedName,
+            final String fallbackMime,
+            final CacheCallback callback
+    ) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) {
+            if (callback != null) callback.onError("附件链接不可用");
+            return;
+        }
+        File cached = getCachedAttachmentFile(appCtx, rawUrl, suggestedName);
+        String hintName = pickFileName(suggestedName, null, rawUrl);
+        String hintMime = AppState.resolveMimeType(hintName, fallbackMime);
+        if (cached != null && cached.isFile() && cached.length() > 0) {
+            if (callback != null) callback.onSuccess(cached, hintName, hintMime, true);
+            return;
+        }
+
+        POOL.execute(() -> {
+            HttpURLConnection conn = null;
+            File partFile = null;
+            try {
+                URL url = new URL(rawUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(60000);
+                conn.setInstanceFollowRedirects(true);
+                ApiClient.applyAuthHeaders(appCtx, conn);
+                conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
+
+                int code = conn.getResponseCode();
+                if (code < 200 || code >= 300) {
+                    if (callback != null) callback.onError("文件下载失败（HTTP " + code + "）");
+                    return;
+                }
+
+                String fileName = pickFileName(suggestedName, conn.getHeaderField("Content-Disposition"), rawUrl);
+                String safeDisplay = sanitizeFileName(fileName);
+                String mime = AppState.resolveMimeType(safeDisplay, fallbackMime != null && !fallbackMime.isEmpty() ? fallbackMime : conn.getContentType());
+
+                File root = AttachmentContentProvider.downloadsRoot(appCtx);
+                String cacheName = DocFormat.cacheFileName(rawUrl, safeDisplay);
+                File outFile = new File(root, cacheName);
+                partFile = new File(root, cacheName + ".part");
+
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(partFile)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                    }
+                    out.flush();
+                }
+
+                if (outFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    outFile.delete();
+                }
+                if (!partFile.renameTo(outFile)) {
+                    throw new java.io.IOException("保存缓存文件失败");
+                }
+                partFile = null;
+
+                // Mirror to public Downloads/舰桥 on Android 10+
+                saveToPublicDownloads(appCtx, outFile, safeDisplay, mime);
+
+                if (callback != null) callback.onSuccess(outFile, safeDisplay, mime, false);
+            } catch (Exception e) {
+                if (partFile != null && partFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                }
+                if (callback != null) {
+                    callback.onError("下载失败：" + (e.getMessage() != null ? e.getMessage() : "网络异常"));
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    public static void openLocalFileWithSystemApp(Context appCtx, String safeName, String mime) {
+        openWithSystemApp(appCtx, safeName, mime);
+    }
 
     public static void downloadAndOpen(final Context appCtx, final String rawUrl, final String suggestedName, final String fallbackMime, final boolean openAfter) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return;

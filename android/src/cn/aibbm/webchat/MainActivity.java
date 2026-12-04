@@ -156,7 +156,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 Toast.makeText(act, "附件链接不可用", Toast.LENGTH_SHORT).show();
                 return;
             }
-            FileDownloader.downloadAndOpen(act.getApplicationContext(), url, msg.attachmentName, msg.attachmentMime, true);
+            DocumentViewerActivity.openAttachment(act, url, msg.attachmentName, msg.attachmentMime);
         }
     }
 

@@ -1,0 +1,933 @@
+package cn.aibbm.webchat;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ImageDecoder;
+import android.graphics.Typeface;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.pdf.PdfRenderer;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.text.TextUtils;
+import android.util.LruCache;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TableLayout;
+import android.widget.TableRow;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class DocumentViewerActivity extends Activity {
+    public static final String EXTRA_URL = "doc_extra_url";
+    public static final String EXTRA_NAME = "doc_extra_name";
+    public static final String EXTRA_MIME = "doc_extra_mime";
+    public static final String EXTRA_LOCAL_PATH = "doc_extra_local_path";
+
+    private static final int MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+
+    public static void openAttachment(Context ctx, String url, String fileName, String mimeType) {
+        Intent i = new Intent(ctx, DocumentViewerActivity.class);
+        i.putExtra(EXTRA_URL, url != null ? url : "");
+        i.putExtra(EXTRA_NAME, fileName != null ? fileName : "");
+        i.putExtra(EXTRA_MIME, mimeType != null ? mimeType : "");
+        if (!(ctx instanceof Activity)) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        ctx.startActivity(i);
+    }
+
+    public static void openLocalFile(Context ctx, File file, String displayName, String mimeType) {
+        Intent i = new Intent(ctx, DocumentViewerActivity.class);
+        i.putExtra(EXTRA_LOCAL_PATH, file != null ? file.getAbsolutePath() : "");
+        i.putExtra(EXTRA_NAME, displayName != null ? displayName : (file != null ? file.getName() : ""));
+        i.putExtra(EXTRA_MIME, mimeType != null ? mimeType : "");
+        if (!(ctx instanceof Activity)) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        ctx.startActivity(i);
+    }
+
+    private static final class DownloadCacheHandler implements FileDownloader.CacheCallback {
+        private final DocumentViewerActivity act;
+
+        DownloadCacheHandler(DocumentViewerActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onSuccess(File file, String resolvedName, String resolvedMime, boolean fromCache) {
+            act.uiHandler.post(() -> {
+                if (act.isFinishing() || act.isDestroyed()) return;
+                act.onFileReady(file, resolvedName, resolvedMime, fromCache);
+            });
+        }
+
+        @Override
+        public void onError(String message) {
+            act.uiHandler.post(() -> {
+                if (act.isFinishing() || act.isDestroyed()) return;
+                act.showErrorCard(message != null ? message : "附件下载失败");
+            });
+        }
+    }
+
+    private static final class PdfSwipeHandler implements ZoomableImageView.OnHorizontalSwipeListener {
+        private final DocumentViewerActivity act;
+
+        PdfSwipeHandler(DocumentViewerActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onSwipeNext() {
+            if (act.pdfPageIndex + 1 < act.pdfPageCount) act.showPdfPage(act.pdfPageIndex + 1);
+        }
+
+        @Override
+        public void onSwipePrev() {
+            if (act.pdfPageIndex > 0) act.showPdfPage(act.pdfPageIndex - 1);
+        }
+    }
+
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService ioPool = Executors.newSingleThreadExecutor();
+    private final Object pdfLock = new Object();
+
+    private UiTheme theme;
+    private TextView titleView;
+    private TextView subtitleView;
+    private Button openExternalBtn;
+    private FrameLayout contentContainer;
+    private LinearLayout loadingPanel;
+    private TextView loadingText;
+
+    private File currentFile;
+    private String currentDisplayName = "";
+    private String currentMime = "*/*";
+
+    // PDF state
+    private ParcelFileDescriptor pdfPfd;
+    private PdfRenderer pdfRenderer;
+    private int pdfPageIndex = 0;
+    private int pdfPageCount = 0;
+    private final LruCache<Integer, Bitmap> pdfCache = new LruCache<>(5);
+    private ZoomableImageView pdfImageView;
+    private TextView pdfPageIndicator;
+    private Button pdfPrevBtn;
+    private Button pdfNextBtn;
+
+    // Animated drawable ref for cleanup
+    private AnimatedImageDrawable activeAnimatedDrawable;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        boolean night = isSystemNightMode();
+        theme = new UiTheme(night);
+        applySystemBarTheme(night);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(theme.bgPrimary);
+
+        // Top toolbar
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(theme.bgHeader);
+        header.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 10), UiTheme.dp(this, 10), UiTheme.dp(this, 10));
+        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        Button backBtn = makeToolbarButton("← 返回", v -> finish());
+        header.addView(backBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.setPadding(UiTheme.dp(this, 10), 0, UiTheme.dp(this, 10), 0);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        titleView = new TextView(this);
+        titleView.setText("文档预览");
+        titleView.setTextSize(15);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setTextColor(theme.textPrimary);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        titleCol.addView(titleView);
+
+        subtitleView = new TextView(this);
+        subtitleView.setTextSize(11);
+        subtitleView.setTextColor(theme.textSecondary);
+        subtitleView.setSingleLine(true);
+        titleCol.addView(subtitleView);
+
+        openExternalBtn = makeToolbarButton("其他应用打开", v -> openExternally());
+        openExternalBtn.setEnabled(false);
+        openExternalBtn.setAlpha(0.5f);
+        header.addView(openExternalBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
+
+        View div = new View(this);
+        div.setBackgroundColor(theme.divider);
+        root.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 1)));
+
+        contentContainer = new FrameLayout(this);
+        contentContainer.setBackgroundColor(theme.bgPrimary);
+        root.addView(contentContainer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        loadingPanel = new LinearLayout(this);
+        loadingPanel.setOrientation(LinearLayout.VERTICAL);
+        loadingPanel.setGravity(Gravity.CENTER);
+        ProgressBar pb = new ProgressBar(this);
+        loadingPanel.addView(pb);
+        loadingText = new TextView(this);
+        loadingText.setText("正在准备文件...");
+        loadingText.setTextSize(13);
+        loadingText.setTextColor(theme.textSecondary);
+        loadingText.setPadding(0, UiTheme.dp(this, 10), 0, 0);
+        loadingPanel.addView(loadingText);
+        contentContainer.addView(loadingPanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        setContentView(root);
+        beginLoadFromIntent(getIntent());
+    }
+
+    private Button makeToolbarButton(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(12);
+        b.setAllCaps(false);
+        b.setTextColor(theme.textPrimary);
+        b.setBackground(UiTheme.rounded(theme.bgInput, UiTheme.dp(this, 8)));
+        b.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 4), UiTheme.dp(this, 10), UiTheme.dp(this, 4));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void beginLoadFromIntent(Intent intent) {
+        if (intent == null) {
+            showErrorCard("参数缺失，无法打开文件");
+            return;
+        }
+        String localPath = intent.getStringExtra(EXTRA_LOCAL_PATH);
+        String url = intent.getStringExtra(EXTRA_URL);
+        String name = intent.getStringExtra(EXTRA_NAME);
+        String mime = intent.getStringExtra(EXTRA_MIME);
+
+        currentDisplayName = (name != null && !name.trim().isEmpty()) ? name.trim() : "附件";
+        currentMime = AppState.resolveMimeType(currentDisplayName, mime);
+        titleView.setText(currentDisplayName);
+        subtitleView.setText("加载中...");
+
+        if (localPath != null && !localPath.trim().isEmpty()) {
+            File f = new File(localPath);
+            if (f.isFile()) {
+                onFileReady(f, currentDisplayName, currentMime, true);
+                return;
+            }
+        }
+
+        if (url == null || url.trim().isEmpty()) {
+            showErrorCard("附件链接为空");
+            return;
+        }
+
+        File existingCache = FileDownloader.getCachedAttachmentFile(getApplicationContext(), url, currentDisplayName);
+        if (existingCache != null && existingCache.isFile() && existingCache.length() > 0) {
+            loadingText.setText("命中本地缓存，正在打开...");
+            onFileReady(existingCache, currentDisplayName, currentMime, true);
+            return;
+        }
+
+        loadingText.setText("正在下载附件...");
+        FileDownloader.downloadToCache(getApplicationContext(), url, currentDisplayName, currentMime, new DownloadCacheHandler(this));
+    }
+
+    private void onFileReady(File file, String resolvedName, String resolvedMime, boolean fromCache) {
+        currentFile = file;
+        if (resolvedName != null && !resolvedName.trim().isEmpty()) {
+            currentDisplayName = resolvedName.trim();
+        }
+        currentMime = AppState.resolveMimeType(currentDisplayName, resolvedMime);
+        titleView.setText(currentDisplayName);
+        String sizeStr = Models.formatFileSize(file.length());
+        subtitleView.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + (fromCache ? "本地缓存" : "已下载"));
+
+        openExternalBtn.setEnabled(true);
+        openExternalBtn.setAlpha(1.0f);
+
+        int kind = DocFormat.detect(currentDisplayName, currentMime);
+        switch (kind) {
+            case DocFormat.KIND_PDF:
+                renderPdf(file);
+                break;
+            case DocFormat.KIND_DOCX:
+                renderDocx(file);
+                break;
+            case DocFormat.KIND_IMAGE:
+                renderImage(file);
+                break;
+            case DocFormat.KIND_TEXT:
+                renderText(file);
+                break;
+            default:
+                renderUnsupportedFallback(file, "暂不支持应用内预览此文件格式");
+                break;
+        }
+    }
+
+    // ==================== PDF Viewer (PdfRenderer) ====================
+
+    private void renderPdf(File file) {
+        loadingText.setText("正在渲染 PDF...");
+        ioPool.execute(() -> {
+            try {
+                ParcelFileDescriptor pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
+                PdfRenderer renderer = new PdfRenderer(pfd);
+                int count = renderer.getPageCount();
+                if (count <= 0) {
+                    renderer.close();
+                    pfd.close();
+                    throw new IllegalStateException("PDF 文件没有可显示的页面");
+                }
+                synchronized (pdfLock) {
+                    pdfPfd = pfd;
+                    pdfRenderer = renderer;
+                    pdfPageCount = count;
+                    pdfPageIndex = 0;
+                }
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    setupPdfUi();
+                    showPdfPage(0);
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    renderUnsupportedFallback(file, "无法在应用内解析该 PDF 文件（" + safeErr(e) + "）");
+                });
+            }
+        });
+    }
+
+    private void setupPdfUi() {
+        contentContainer.removeAllViews();
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(theme.night ? Color.parseColor("#0B0B0B") : Color.parseColor("#D8DEE6"));
+
+        pdfImageView = new ZoomableImageView(this);
+        pdfImageView.setBackgroundColor(Color.TRANSPARENT);
+        pdfImageView.setOnHorizontalSwipeListener(new PdfSwipeHandler(this));
+        wrap.addView(pdfImageView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        View botDiv = new View(this);
+        botDiv.setBackgroundColor(theme.divider);
+        wrap.addView(botDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 1)));
+
+        LinearLayout navBar = new LinearLayout(this);
+        navBar.setOrientation(LinearLayout.HORIZONTAL);
+        navBar.setGravity(Gravity.CENTER_VERTICAL);
+        navBar.setBackgroundColor(theme.bgHeader);
+        navBar.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 8), UiTheme.dp(this, 12), UiTheme.dp(this, 8));
+        wrap.addView(navBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        pdfPrevBtn = makeToolbarButton("上一页", v -> {
+            if (pdfPageIndex > 0) showPdfPage(pdfPageIndex - 1);
+        });
+        navBar.addView(pdfPrevBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 36)));
+
+        pdfPageIndicator = new TextView(this);
+        pdfPageIndicator.setGravity(Gravity.CENTER);
+        pdfPageIndicator.setTextSize(14);
+        pdfPageIndicator.setTypeface(Typeface.DEFAULT_BOLD);
+        pdfPageIndicator.setTextColor(theme.textPrimary);
+        pdfPageIndicator.setText("1 / " + pdfPageCount);
+        pdfPageIndicator.setOnClickListener(v -> showPdfPageJumpDialog());
+        navBar.addView(pdfPageIndicator, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button zoomOutBtn = makeToolbarButton("－", v -> pdfImageView.zoomByStep(Math.max(1.0f, pdfImageView.getCurrentZoom() - 0.5f)));
+        LinearLayout.LayoutParams zoLp = new LinearLayout.LayoutParams(UiTheme.dp(this, 36), UiTheme.dp(this, 36));
+        zoLp.rightMargin = UiTheme.dp(this, 6);
+        navBar.addView(zoomOutBtn, zoLp);
+
+        Button zoomInBtn = makeToolbarButton("＋", v -> pdfImageView.zoomByStep(Math.min(5.0f, pdfImageView.getCurrentZoom() + 0.5f)));
+        LinearLayout.LayoutParams ziLp = new LinearLayout.LayoutParams(UiTheme.dp(this, 36), UiTheme.dp(this, 36));
+        ziLp.rightMargin = UiTheme.dp(this, 8);
+        navBar.addView(zoomInBtn, ziLp);
+
+        pdfNextBtn = makeToolbarButton("下一页", v -> {
+            if (pdfPageIndex + 1 < pdfPageCount) showPdfPage(pdfPageIndex + 1);
+        });
+        navBar.addView(pdfNextBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 36)));
+
+        contentContainer.addView(wrap, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showPdfPage(int index) {
+        if (index < 0 || index >= pdfPageCount) return;
+        pdfPageIndex = index;
+        pdfPageIndicator.setText((index + 1) + " / " + pdfPageCount);
+        pdfPrevBtn.setEnabled(index > 0);
+        pdfPrevBtn.setAlpha(index > 0 ? 1.0f : 0.45f);
+        pdfNextBtn.setEnabled(index + 1 < pdfPageCount);
+        pdfNextBtn.setAlpha(index + 1 < pdfPageCount ? 1.0f : 0.45f);
+
+        Bitmap cached = pdfCache.get(index);
+        if (cached != null && !cached.isRecycled()) {
+            pdfImageView.setImageBitmap(cached);
+            return;
+        }
+
+        final int targetWidth = Math.min(2048, Math.max(1080, getResources().getDisplayMetrics().widthPixels * 2));
+        ioPool.execute(() -> {
+            Bitmap bmp = renderPdfPageBitmap(index, targetWidth);
+            if (bmp != null) {
+                pdfCache.put(index, bmp);
+                uiHandler.post(() -> {
+                    if (!isFinishing() && !isDestroyed() && pdfPageIndex == index && pdfImageView != null) {
+                        pdfImageView.setImageBitmap(bmp);
+                    }
+                });
+            }
+        });
+    }
+
+    private Bitmap renderPdfPageBitmap(int index, int targetWidth) {
+        synchronized (pdfLock) {
+            if (pdfRenderer == null || index < 0 || index >= pdfPageCount) return null;
+            PdfRenderer.Page page = null;
+            try {
+                page = pdfRenderer.openPage(index);
+                int pw = Math.max(1, page.getWidth());
+                int ph = Math.max(1, page.getHeight());
+                int bmpW = targetWidth;
+                int bmpH = Math.max(1, Math.round((float) targetWidth * ph / pw));
+                if (bmpH > 4096) {
+                    bmpH = 4096;
+                    bmpW = Math.max(1, Math.round((float) bmpH * pw / ph));
+                }
+                Bitmap bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bitmap);
+                canvas.drawColor(Color.WHITE);
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                return bitmap;
+            } catch (Exception e) {
+                return null;
+            } finally {
+                if (page != null) {
+                    try {
+                        page.close();
+                    } catch (Exception ignored) {}
+                }
+            }
+        }
+    }
+
+    private void showPdfPageJumpDialog() {
+        if (pdfPageCount <= 1) return;
+        String[] items = new String[pdfPageCount];
+        for (int i = 0; i < pdfPageCount; i++) {
+            items[i] = "第 " + (i + 1) + " 页";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("跳转到页面（共 " + pdfPageCount + " 页）")
+                .setItems(items, (d, which) -> showPdfPage(which))
+                .show();
+    }
+
+    // ==================== Word DOCX Viewer (ZipInputStream + XmlPullParser) ====================
+
+    private void renderDocx(File file) {
+        loadingText.setText("正在解析 Word 文档...");
+        ioPool.execute(() -> {
+            try {
+                DocxParser.DocxDocument doc = DocxParser.parse(file);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (doc.blocks.isEmpty()) {
+                        renderUnsupportedFallback(file, "文档内容为空或使用了暂不支持的 Word 排版元素");
+                    } else {
+                        showDocxDocument(doc);
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    renderUnsupportedFallback(file, "无法在应用内解析该 DOCX 文档（" + safeErr(e) + "）");
+                });
+            }
+        });
+    }
+
+    private void showDocxDocument(DocxParser.DocxDocument doc) {
+        contentContainer.removeAllViews();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(theme.bgPrimary);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiTheme.dp(this, 16);
+        page.setPadding(pad, pad, pad, UiTheme.dp(this, 28));
+        page.setBackgroundColor(theme.bgCard);
+        scroll.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        for (DocxParser.Block b : doc.blocks) {
+            switch (b.type) {
+                case DocxParser.TYPE_HEADING: {
+                    TextView tv = new TextView(this);
+                    tv.setText(b.text);
+                    float sp = b.headingLevel <= 1 ? 21f : (b.headingLevel == 2 ? 18f : 16f);
+                    tv.setTextSize(sp);
+                    tv.setTypeface(Typeface.DEFAULT_BOLD);
+                    tv.setTextColor(theme.textPrimary);
+                    tv.setTextIsSelectable(true);
+                    tv.setLineSpacing(UiTheme.dp(this, 3), 1.15f);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = UiTheme.dp(this, 14);
+                    lp.bottomMargin = UiTheme.dp(this, 6);
+                    page.addView(tv, lp);
+                    break;
+                }
+                case DocxParser.TYPE_LIST_ITEM: {
+                    TextView tv = new TextView(this);
+                    tv.setText("•  " + b.text);
+                    tv.setTextSize(15f);
+                    if (b.bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+                    tv.setTextColor(theme.textPrimary);
+                    tv.setTextIsSelectable(true);
+                    tv.setLineSpacing(UiTheme.dp(this, 3), 1.2f);
+                    int indent = UiTheme.dp(this, 12 + Math.min(4, b.listLevel) * 14);
+                    tv.setPadding(indent, UiTheme.dp(this, 3), 0, UiTheme.dp(this, 3));
+                    page.addView(tv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    break;
+                }
+                case DocxParser.TYPE_PARAGRAPH: {
+                    TextView tv = new TextView(this);
+                    tv.setText(b.text);
+                    tv.setTextSize(15f);
+                    if (b.bold) tv.setTypeface(Typeface.DEFAULT_BOLD);
+                    tv.setTextColor(theme.textPrimary);
+                    tv.setTextIsSelectable(true);
+                    tv.setLineSpacing(UiTheme.dp(this, 4), 1.25f);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = UiTheme.dp(this, 4);
+                    lp.bottomMargin = UiTheme.dp(this, 6);
+                    page.addView(tv, lp);
+                    break;
+                }
+                case DocxParser.TYPE_TABLE: {
+                    HorizontalScrollView hsv = new HorizontalScrollView(this);
+                    TableLayout table = new TableLayout(this);
+                    table.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, UiTheme.dp(this, 1), UiTheme.dp(this, 6)));
+                    for (int rIdx = 0; rIdx < b.tableRows.size(); rIdx++) {
+                        List<String> rowCells = b.tableRows.get(rIdx);
+                        TableRow tr = new TableRow(this);
+                        if (rIdx == 0) {
+                            tr.setBackgroundColor(theme.bgSection);
+                        }
+                        for (String cell : rowCells) {
+                            TextView cellTv = new TextView(this);
+                            cellTv.setText(cell);
+                            cellTv.setTextSize(13f);
+                            if (rIdx == 0) cellTv.setTypeface(Typeface.DEFAULT_BOLD);
+                            cellTv.setTextColor(theme.textPrimary);
+                            cellTv.setTextIsSelectable(true);
+                            cellTv.setBackground(UiTheme.roundedBordered(
+                                    rIdx == 0 ? theme.bgSection : theme.bgCard,
+                                    theme.divider,
+                                    UiTheme.dp(this, 1),
+                                    0));
+                            cellTv.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 7), UiTheme.dp(this, 10), UiTheme.dp(this, 7));
+                            cellTv.setMaxWidth(UiTheme.dp(this, 240));
+                            tr.addView(cellTv);
+                        }
+                        table.addView(tr);
+                    }
+                    hsv.addView(table);
+                    LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    tLp.topMargin = UiTheme.dp(this, 10);
+                    tLp.bottomMargin = UiTheme.dp(this, 10);
+                    page.addView(hsv, tLp);
+                    break;
+                }
+                case DocxParser.TYPE_IMAGE: {
+                    if (b.imageBytes != null && b.imageBytes.length > 0) {
+                        Bitmap bmp = decodeSampledBitmap(b.imageBytes, 1440);
+                        if (bmp != null) {
+                            ImageView iv = new ImageView(this);
+                            iv.setAdjustViewBounds(true);
+                            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                            iv.setImageBitmap(bmp);
+                            iv.setOnClickListener(v -> showInlineBitmapZoomDialog(bmp));
+                            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            iLp.topMargin = UiTheme.dp(this, 10);
+                            iLp.bottomMargin = UiTheme.dp(this, 10);
+                            page.addView(iv, iLp);
+                        }
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        contentContainer.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showInlineBitmapZoomDialog(Bitmap bmp) {
+        ZoomableImageView ziv = new ZoomableImageView(this);
+        ziv.setBackgroundColor(Color.BLACK);
+        ziv.setImageBitmap(bmp);
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setView(ziv)
+                .setPositiveButton("关闭", null)
+                .create();
+        dlg.show();
+    }
+
+    // ==================== Image Viewer (Pinch-to-Zoom & Pan + GIF) ====================
+
+    private void renderImage(File file) {
+        loadingText.setText("正在加载图片...");
+        ioPool.execute(() -> {
+            try {
+                boolean isGif = "gif".equals(DocFormat.extractExtension(currentDisplayName))
+                        || "image/gif".equalsIgnoreCase(currentMime);
+                if (isGif && Build.VERSION.SDK_INT >= 28) {
+                    ImageDecoder.Source src = ImageDecoder.createSource(file);
+                    Drawable drawable = ImageDecoder.decodeDrawable(src);
+                    uiHandler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        showImageDrawable(drawable);
+                    });
+                    return;
+                }
+
+                Bitmap bmp = decodeSampledBitmapFile(file, 2048);
+                if (bmp == null) {
+                    throw new IllegalStateException("图片解码失败");
+                }
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    showImageBitmap(bmp);
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    renderUnsupportedFallback(file, "图片加载失败（" + safeErr(e) + "）");
+                });
+            }
+        });
+    }
+
+    private void showImageBitmap(Bitmap bmp) {
+        contentContainer.removeAllViews();
+        ZoomableImageView ziv = new ZoomableImageView(this);
+        ziv.setBackgroundColor(Color.BLACK);
+        ziv.setImageBitmap(bmp);
+        contentContainer.addView(ziv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showImageDrawable(Drawable drawable) {
+        contentContainer.removeAllViews();
+        ZoomableImageView ziv = new ZoomableImageView(this);
+        ziv.setBackgroundColor(Color.BLACK);
+        ziv.setImageDrawable(drawable);
+        if (Build.VERSION.SDK_INT >= 28 && drawable instanceof AnimatedImageDrawable) {
+            activeAnimatedDrawable = (AnimatedImageDrawable) drawable;
+            activeAnimatedDrawable.start();
+        }
+        contentContainer.addView(ziv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // ==================== Text / Code Reader ====================
+
+    private void renderText(File file) {
+        loadingText.setText("正在读取文本...");
+        ioPool.execute(() -> {
+            try {
+                boolean truncated = file.length() > MAX_TEXT_PREVIEW_BYTES;
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (FileInputStream fis = new FileInputStream(file)) {
+                    byte[] buf = new byte[16384];
+                    int total = 0;
+                    int n;
+                    while ((n = fis.read(buf)) > 0) {
+                        int take = Math.min(n, MAX_TEXT_PREVIEW_BYTES - total);
+                        if (take > 0) {
+                            bos.write(buf, 0, take);
+                            total += take;
+                        }
+                        if (total >= MAX_TEXT_PREVIEW_BYTES) break;
+                    }
+                }
+                String text = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                if (text.startsWith("\uFEFF")) {
+                    text = text.substring(1);
+                }
+                if (truncated) {
+                    text = text + "\n\n--- [文件超过 2 MB，已截断显示；如需查看完整文件请点击右上角「其他应用打开」] ---";
+                }
+                final String finalText = text;
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    showTextReader(finalText);
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    renderUnsupportedFallback(file, "文本读取失败（" + safeErr(e) + "）");
+                });
+            }
+        });
+    }
+
+    private void showTextReader(String content) {
+        contentContainer.removeAllViews();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(theme.bgCard);
+
+        TextView tv = new TextView(this);
+        tv.setText(content);
+        tv.setTextSize(DocFormat.isCodeLikeText(currentDisplayName) ? 13f : 15f);
+        tv.setTypeface(DocFormat.isCodeLikeText(currentDisplayName) ? Typeface.MONOSPACE : Typeface.DEFAULT);
+        tv.setTextColor(theme.textPrimary);
+        tv.setTextIsSelectable(true);
+        tv.setLineSpacing(UiTheme.dp(this, 3), 1.2f);
+        int pad = UiTheme.dp(this, 16);
+        tv.setPadding(pad, pad, pad, UiTheme.dp(this, 28));
+
+        if (DocFormat.isCodeLikeText(currentDisplayName)) {
+            HorizontalScrollView hsv = new HorizontalScrollView(this);
+            hsv.setFillViewport(true);
+            hsv.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            scroll.addView(hsv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            scroll.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        contentContainer.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    // ==================== Unsupported / Legacy Fallback ====================
+
+    private void renderUnsupportedFallback(File file, String reason) {
+        contentContainer.removeAllViews();
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setGravity(Gravity.CENTER);
+        int p = UiTheme.dp(this, 24);
+        outer.setPadding(p, p, p, p);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, UiTheme.dp(this, 1), UiTheme.dp(this, 14)));
+        card.setPadding(UiTheme.dp(this, 22), UiTheme.dp(this, 24), UiTheme.dp(this, 22), UiTheme.dp(this, 24));
+        outer.addView(card, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String ext = DocFormat.extractExtension(currentDisplayName).toUpperCase(java.util.Locale.ROOT);
+        TextView badge = new TextView(this);
+        badge.setText(ext.isEmpty() ? "FILE" : ext);
+        badge.setTextSize(16);
+        badge.setTypeface(Typeface.DEFAULT_BOLD);
+        badge.setTextColor(Color.WHITE);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(this, 12)));
+        badge.setPadding(UiTheme.dp(this, 18), UiTheme.dp(this, 10), UiTheme.dp(this, 18), UiTheme.dp(this, 10));
+        card.addView(badge);
+
+        TextView nameTv = new TextView(this);
+        nameTv.setText(currentDisplayName);
+        nameTv.setTextSize(16);
+        nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+        nameTv.setTextColor(theme.textPrimary);
+        nameTv.setGravity(Gravity.CENTER);
+        nameTv.setPadding(0, UiTheme.dp(this, 14), 0, UiTheme.dp(this, 6));
+        card.addView(nameTv);
+
+        TextView hintTv = new TextView(this);
+        String sizeStr = file != null ? Models.formatFileSize(file.length()) : "";
+        hintTv.setText((sizeStr.isEmpty() ? "" : (sizeStr + "\n")) + reason);
+        hintTv.setTextSize(13);
+        hintTv.setTextColor(theme.textSecondary);
+        hintTv.setGravity(Gravity.CENTER);
+        hintTv.setPadding(0, 0, 0, UiTheme.dp(this, 18));
+        card.addView(hintTv);
+
+        Button openBtn = new Button(this);
+        openBtn.setText("用其他应用打开");
+        openBtn.setTextSize(15);
+        openBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        openBtn.setAllCaps(false);
+        openBtn.setTextColor(Color.WHITE);
+        openBtn.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(this, 10)));
+        openBtn.setOnClickListener(v -> openExternally());
+        card.addView(openBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 44)));
+
+        contentContainer.addView(outer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void showErrorCard(String message) {
+        contentContainer.removeAllViews();
+        TextView tv = new TextView(this);
+        tv.setText(message);
+        tv.setTextSize(14);
+        tv.setTextColor(theme.badgeRed);
+        tv.setGravity(Gravity.CENTER);
+        int p = UiTheme.dp(this, 24);
+        tv.setPadding(p, p, p, p);
+        contentContainer.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void openExternally() {
+        if (currentFile == null || !currentFile.isFile()) {
+            Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        FileDownloader.openLocalFileWithSystemApp(getApplicationContext(), currentFile.getName(), currentMime);
+    }
+
+    private static Bitmap decodeSampledBitmap(byte[] bytes, int maxDim) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        int sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+    }
+
+    private static Bitmap decodeSampledBitmapFile(File file, int maxDim) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+        int sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim);
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+    }
+
+    private static int computeSampleSize(int w, int h, int maxDim) {
+        int sample = 1;
+        int longest = Math.max(w, h);
+        while (longest / sample > maxDim) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
+    private static String safeErr(Exception e) {
+        String m = e != null ? e.getMessage() : "";
+        return (m != null && !m.trim().isEmpty()) ? m.trim() : "格式异常";
+    }
+
+    private boolean isSystemNightMode() {
+        int uiMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        return uiMode == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applySystemBarTheme(boolean isDark) {
+        int bgColor = Color.parseColor(isDark ? "#111111" : "#EDEDED");
+        int navColor = Color.parseColor(isDark ? "#191919" : "#F7F7F7");
+        Window w = getWindow();
+        if (w == null) return;
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.setStatusBarColor(bgColor);
+        w.setNavigationBarColor(navColor);
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = w.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+            }
+        } else {
+            View decor = w.getDecorView();
+            if (decor != null) {
+                int flags = decor.getSystemUiVisibility();
+                if (isDark) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                } else {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null);
+        if (Build.VERSION.SDK_INT >= 28 && activeAnimatedDrawable != null) {
+            try {
+                activeAnimatedDrawable.stop();
+            } catch (Exception ignored) {}
+            activeAnimatedDrawable = null;
+        }
+        ioPool.shutdownNow();
+        synchronized (pdfLock) {
+            pdfCache.evictAll();
+            if (pdfRenderer != null) {
+                try {
+                    pdfRenderer.close();
+                } catch (Exception ignored) {}
+                pdfRenderer = null;
+            }
+            if (pdfPfd != null) {
+                try {
+                    pdfPfd.close();
+                } catch (Exception ignored) {}
+                pdfPfd = null;
+            }
+        }
+        super.onDestroy();
+    }
+}
