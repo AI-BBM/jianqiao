@@ -709,7 +709,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     chatView.setSending(false);
                     chatView.clearInput();
                     if (sent != null) {
-                        chatView.appendOrUpdateMessage(sent);
+                        chatView.appendOrUpdateMessage(sent, true);
                         markRoomReadAsync(roomToken, sent.id);
                     } else {
                         loadRoomMessages(roomToken, 0L, false);
@@ -770,7 +770,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 uiHandler.post(() -> {
                     chatView.setSending(false);
                     if (sent != null) {
-                        chatView.appendOrUpdateMessage(sent);
+                        chatView.appendOrUpdateMessage(sent, true);
                         markRoomReadAsync(roomToken, sent.id);
                     } else {
                         loadRoomMessages(roomToken, 0L, false);
@@ -815,7 +815,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
         boolean viewingThisRoom = inChatScreen && roomToken.equals(chatView.getRoomToken());
         if (viewingThisRoom) {
-            chatView.appendOrUpdateMessage(message);
+            chatView.appendOrUpdateMessage(message, false);
             markRoomReadAsync(roomToken, message.id);
         }
 
