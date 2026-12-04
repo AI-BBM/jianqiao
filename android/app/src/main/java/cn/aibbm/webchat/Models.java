@@ -22,6 +22,7 @@ public final class Models {
     public static final class AuthState {
         public boolean authenticated;
         public boolean isAdmin;
+        public boolean needNickname;
         public String staffName = "";
         public String userId = "";
         public String phone = "";
@@ -165,6 +166,8 @@ public final class Models {
         public int expiresIn;
         public int retryAfter;
         public String phoneMasked = "";
+        public String code = "";
+        public String reason = "";
         public String errorCode = "";
         public String errorMessage = "";
 
@@ -193,6 +196,14 @@ public final class Models {
         public boolean isAdminRole() {
             return "admin".equalsIgnoreCase(role);
         }
+    }
+
+    public static final class NicknameUpdateResult {
+        public boolean ok;
+        public int httpStatus;
+        public boolean needNickname;
+        public String nickname = "";
+        public String errorMessage = "";
     }
 
     public static boolean isValidChinaMobile(String rawPhone) {
@@ -230,7 +241,9 @@ public final class Models {
             out.expiresIn = obj.optInt("expires_in", 300);
             out.retryAfter = obj.optInt("retry_after", 0);
             out.phoneMasked = obj.optString("phone_masked", "");
-            out.errorCode = obj.optString("code", "");
+            out.code = obj.optString("code", "").trim();
+            out.reason = obj.optString("reason", "").trim();
+            out.errorCode = out.code;
             out.errorMessage = obj.optString("error", obj.optString("message", ""));
         } catch (Exception ignored) {
             out.ok = httpOk;
@@ -259,10 +272,12 @@ public final class Models {
                 out.authState.authenticated = true;
                 if (out.isAdminRole()) {
                     out.authState.isAdmin = true;
+                    out.authState.needNickname = false;
                     out.authState.staffName = obj.optString("staff_name", "");
                     out.authState.phoneMasked = obj.optString("phone_masked", "");
                 } else {
                     out.authState.isAdmin = false;
+                    out.authState.needNickname = obj.optBoolean("need_nickname", false);
                     JSONObject user = obj.optJSONObject("user");
                     if (user != null) {
                         out.authState.userId = user.optString("user_id", "");
@@ -284,6 +299,31 @@ public final class Models {
         }
         if (!out.ok && out.errorMessage.isEmpty()) {
             out.errorMessage = httpStatus > 0 ? ("登录失败 (HTTP " + httpStatus + ")") : "网络异常，登录失败";
+        }
+        return out;
+    }
+
+    public static NicknameUpdateResult parseNicknameUpdateResult(int httpStatus, String rawBody) {
+        NicknameUpdateResult out = new NicknameUpdateResult();
+        out.httpStatus = httpStatus;
+        boolean httpOk = httpStatus >= 200 && httpStatus < 300;
+        try {
+            JSONObject obj = new JSONObject(rawBody != null ? rawBody : "");
+            out.ok = httpOk && obj.optBoolean("ok", true);
+            out.needNickname = obj.optBoolean("need_nickname", !out.ok);
+            JSONObject user = obj.optJSONObject("user");
+            if (user != null) {
+                out.nickname = user.optString("nickname", "").trim();
+            }
+            if (out.nickname.isEmpty()) {
+                out.nickname = obj.optString("nickname", "").trim();
+            }
+            out.errorMessage = obj.optString("error", obj.optString("message", ""));
+        } catch (Exception ignored) {
+            out.ok = httpOk;
+        }
+        if (!out.ok && out.errorMessage.isEmpty()) {
+            out.errorMessage = httpStatus > 0 ? ("保存昵称失败 (HTTP " + httpStatus + ")") : "网络异常，保存昵称失败";
         }
         return out;
     }

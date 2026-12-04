@@ -15,12 +15,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -81,6 +85,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         @Override
         public void onSubmitSmsLogin(String phone, String code) {
             act.performUnifiedSmsLogin(phone, code);
+        }
+
+        @Override
+        public void onPhoneChanged(String phone) {
+            act.onLoginPhoneChanged(phone);
         }
     }
 
@@ -229,6 +238,10 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private Models.AuthState authState = new Models.AuthState();
     private final List<Models.RoomInfo> cachedRooms = new ArrayList<>();
     private String pendingRoomToken = "";
+    private String pendingInvitePhone = "";
+    private String pendingInviteInput = "";
+    private boolean autoLandedSingleRoom = false;
+    private boolean nicknameDialogShowing = false;
     private boolean inChatScreen = false;
 
     @Override
@@ -418,11 +431,22 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void showLoginScreen() {
         inChatScreen = false;
+        autoLandedSingleRoom = false;
+        pendingInvitePhone = "";
+        pendingInviteInput = "";
         AppState.activeRoomToken = "";
         sseClient.stop();
         loginView.setVisibility(View.VISIBLE);
         mainShell.setVisibility(View.GONE);
         chatView.setVisibility(View.GONE);
+    }
+
+    private void onLoginPhoneChanged(String phone) {
+        String clean = phone != null ? phone.trim() : "";
+        if (!pendingInvitePhone.isEmpty() && !pendingInvitePhone.equals(clean)) {
+            pendingInvitePhone = "";
+            pendingInviteInput = "";
+        }
     }
 
     private void enterAuthenticatedApp(Models.AuthState st) {
@@ -440,20 +464,264 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             cachedRooms.addAll(st.userRooms);
             renderRoomList();
         }
-        refreshRooms(false);
 
         if (pendingRoomToken != null && !pendingRoomToken.isEmpty()) {
             String tok = pendingRoomToken;
             pendingRoomToken = "";
+            autoLandedSingleRoom = true;
             openRoom(tok, "", "");
+            if (!st.isAdmin && st.needNickname) {
+                showNicknameOnboardingDialog();
+            }
+            refreshRooms(false);
+            return;
+        }
+
+        LoginOnboardingPolicy.PostLoginLanding initialLanding =
+                LoginOnboardingPolicy.resolvePostLoginLanding(st.isAdmin, st.needNickname, cachedRooms);
+        if (initialLanding.getAction() == LoginOnboardingPolicy.LandingAction.PROMPT_NICKNAME) {
+            showNicknameOnboardingDialog();
+        } else if (initialLanding.getAction() == LoginOnboardingPolicy.LandingAction.OPEN_SINGLE_ROOM
+                && initialLanding.getSingleRoom() != null
+                && !autoLandedSingleRoom) {
+            autoLandedSingleRoom = true;
+            Models.RoomInfo target = initialLanding.getSingleRoom();
+            openRoom(target.token, target.displayName(), target.customerPhone);
+        }
+
+        refreshRooms(false);
+    }
+
+    private void tryApplySingleRoomLanding() {
+        if (isFinishing() || isDestroyed()) return;
+        if (!authState.authenticated || inChatScreen || autoLandedSingleRoom || nicknameDialogShowing) {
+            return;
+        }
+        LoginOnboardingPolicy.PostLoginLanding landing =
+                LoginOnboardingPolicy.resolvePostLoginLanding(authState.isAdmin, authState.needNickname, cachedRooms);
+        if (landing.getAction() == LoginOnboardingPolicy.LandingAction.PROMPT_NICKNAME) {
+            showNicknameOnboardingDialog();
+        } else if (landing.getAction() == LoginOnboardingPolicy.LandingAction.OPEN_SINGLE_ROOM
+                && landing.getSingleRoom() != null) {
+            autoLandedSingleRoom = true;
+            Models.RoomInfo target = landing.getSingleRoom();
+            openRoom(target.token, target.displayName(), target.customerPhone);
         }
     }
 
+    private void showInviteRoomUrlDialog(String phone, String initialError) {
+        if (isFinishing() || isDestroyed()) return;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiTheme.dp(this, 20);
+        container.setPadding(pad, UiTheme.dp(this, 12), pad, UiTheme.dp(this, 4));
+
+        TextView desc = new TextView(this);
+        desc.setText("该手机号尚未绑定项目，请粘贴收到的专属项目/房间链接后获取验证码：");
+        desc.setTextSize(13);
+        desc.setTextColor(theme.textSecondary);
+        container.addView(desc);
+
+        EditText urlInput = new EditText(this);
+        urlInput.setHint("https://chat.aibbm.cn/r/xxxx");
+        urlInput.setTextSize(14);
+        urlInput.setSingleLine(true);
+        urlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlInput.setTextColor(theme.textPrimary);
+        urlInput.setHintTextColor(theme.textMuted);
+        urlInput.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(this, 8)));
+        urlInput.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 10), UiTheme.dp(this, 12), UiTheme.dp(this, 10));
+        if (phone.equals(pendingInvitePhone) && !pendingInviteInput.isEmpty()) {
+            urlInput.setText(pendingInviteInput);
+            urlInput.setSelection(pendingInviteInput.length());
+        }
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inputLp.topMargin = UiTheme.dp(this, 12);
+        container.addView(urlInput, inputLp);
+
+        TextView errTv = new TextView(this);
+        errTv.setTextSize(12);
+        errTv.setTextColor(theme.badgeRed);
+        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        errLp.topMargin = UiTheme.dp(this, 8);
+        if (initialError != null && !initialError.trim().isEmpty()) {
+            errTv.setText(initialError.trim());
+            errTv.setVisibility(View.VISIBLE);
+        } else {
+            errTv.setVisibility(View.GONE);
+        }
+        container.addView(errTv, errLp);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("绑定专属项目链接")
+                .setView(container)
+                .setPositiveButton("确认并发送验证码", null)
+                .setNegativeButton("取消", null)
+                .create();
+
+        dialog.setOnShowListener(d -> {
+            Button okBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (okBtn == null) return;
+            okBtn.setOnClickListener(v -> {
+                String rawUrl = urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
+                String token = LoginOnboardingPolicy.extractRoomTokenFromInput(rawUrl);
+                if (rawUrl.isEmpty() || token.isEmpty()) {
+                    errTv.setText("请粘贴有效的专属房间链接（如 https://chat.aibbm.cn/r/xxxx）");
+                    errTv.setVisibility(View.VISIBLE);
+                    return;
+                }
+                errTv.setVisibility(View.GONE);
+                okBtn.setEnabled(false);
+                okBtn.setText("发送中...");
+                loginView.setSmsSending(true);
+                ioPool.execute(() -> {
+                    try {
+                        Models.SmsSendResult res = ApiClient.sendUserSmsCode(MainActivity.this, phone, rawUrl);
+                        uiHandler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            loginView.setSmsSending(false);
+                            int cd = res.effectiveCooldownSeconds();
+                            if (cd > 0) {
+                                loginView.startSmsCooldown(cd);
+                            }
+                            if (res.ok) {
+                                pendingInvitePhone = phone;
+                                pendingInviteInput = rawUrl;
+                                dialog.dismiss();
+                                String masked = !res.phoneMasked.isEmpty() ? res.phoneMasked : phone;
+                                int mins = Math.max(1, res.expiresIn / 60);
+                                loginView.showInfo("已关联项目，验证码已发送至 " + masked + "，" + mins + " 分钟内有效");
+                            } else {
+                                okBtn.setEnabled(true);
+                                okBtn.setText("确认并发送验证码");
+                                errTv.setText(res.errorMessage != null && !res.errorMessage.isEmpty()
+                                        ? res.errorMessage
+                                        : "项目链接无效或已归档，请核对后重新输入");
+                                errTv.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    } catch (Exception e) {
+                        uiHandler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            loginView.setSmsSending(false);
+                            okBtn.setEnabled(true);
+                            okBtn.setText("确认并发送验证码");
+                            errTv.setText("网络异常：" + e.getMessage());
+                            errTv.setVisibility(View.VISIBLE);
+                        });
+                    }
+                });
+            });
+        });
+        dialog.show();
+    }
+
+    private void showNicknameOnboardingDialog() {
+        if (isFinishing() || isDestroyed() || nicknameDialogShowing) return;
+        nicknameDialogShowing = true;
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiTheme.dp(this, 20);
+        container.setPadding(pad, UiTheme.dp(this, 12), pad, UiTheme.dp(this, 4));
+
+        TextView desc = new TextView(this);
+        desc.setText("首次登录请设置您的称呼或昵称，方便项目成员识别您（1~32 字符，不可含完整手机号）：");
+        desc.setTextSize(13);
+        desc.setTextColor(theme.textSecondary);
+        container.addView(desc);
+
+        EditText nickInput = new EditText(this);
+        nickInput.setHint("例如：王总 / 李老师");
+        nickInput.setTextSize(15);
+        nickInput.setSingleLine(true);
+        nickInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(LoginOnboardingPolicy.MAX_NICKNAME_LENGTH)});
+        nickInput.setTextColor(theme.textPrimary);
+        nickInput.setHintTextColor(theme.textMuted);
+        nickInput.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(this, 8)));
+        nickInput.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 10), UiTheme.dp(this, 12), UiTheme.dp(this, 10));
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        inputLp.topMargin = UiTheme.dp(this, 12);
+        container.addView(nickInput, inputLp);
+
+        TextView errTv = new TextView(this);
+        errTv.setTextSize(12);
+        errTv.setTextColor(theme.badgeRed);
+        errTv.setVisibility(View.GONE);
+        LinearLayout.LayoutParams errLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        errLp.topMargin = UiTheme.dp(this, 8);
+        container.addView(errTv, errLp);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("设置您的称呼 / 昵称")
+                .setView(container)
+                .setCancelable(false)
+                .setPositiveButton("保存并进入", null)
+                .create();
+        dialog.setCanceledOnTouchOutside(false);
+
+        dialog.setOnDismissListener(d -> nicknameDialogShowing = false);
+        dialog.setOnShowListener(d -> {
+            Button okBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (okBtn == null) return;
+            okBtn.setOnClickListener(v -> {
+                String raw = nickInput.getText() != null ? nickInput.getText().toString() : "";
+                LoginOnboardingPolicy.NicknameValidationResult vr = LoginOnboardingPolicy.validateNicknameInput(raw);
+                if (!vr.getValid()) {
+                    errTv.setText(vr.getErrorMessage());
+                    errTv.setVisibility(View.VISIBLE);
+                    return;
+                }
+                errTv.setVisibility(View.GONE);
+                okBtn.setEnabled(false);
+                okBtn.setText("保存中...");
+                ioPool.execute(() -> {
+                    try {
+                        Models.NicknameUpdateResult res = ApiClient.updateUserNickname(MainActivity.this, vr.getNormalized());
+                        uiHandler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (res.ok) {
+                                authState.nickname = res.nickname;
+                                authState.needNickname = false;
+                                configView.bind(authState);
+                                roomListView.setSelfMentionNames(authState.selfMentionNames());
+                                chatView.setSelfMentionNames(authState.selfMentionNames());
+                                dialog.dismiss();
+                                Toast.makeText(MainActivity.this, "称呼已保存：" + res.nickname, Toast.LENGTH_SHORT).show();
+                                tryApplySingleRoomLanding();
+                            } else {
+                                okBtn.setEnabled(true);
+                                okBtn.setText("保存并进入");
+                                errTv.setText(res.errorMessage);
+                                errTv.setVisibility(View.VISIBLE);
+                            }
+                        });
+                    } catch (Exception e) {
+                        uiHandler.post(() -> {
+                            if (isFinishing() || isDestroyed()) return;
+                            okBtn.setEnabled(true);
+                            okBtn.setText("保存并进入");
+                            errTv.setText("网络异常：" + e.getMessage());
+                            errTv.setVisibility(View.VISIBLE);
+                        });
+                    }
+                });
+            });
+        });
+        dialog.show();
+    }
+
     private void performRequestSmsCode(String phone) {
+        String inviteToUse = phone.equals(pendingInvitePhone) ? pendingInviteInput : "";
         loginView.setSmsSending(true);
         ioPool.execute(() -> {
             try {
-                Models.SmsSendResult res = ApiClient.sendUserSmsCode(MainActivity.this, phone);
+                Models.SmsSendResult res = ApiClient.sendUserSmsCode(MainActivity.this, phone, inviteToUse);
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     loginView.setSmsSending(false);
@@ -466,7 +734,15 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                         int mins = Math.max(1, res.expiresIn / 60);
                         loginView.showInfo("验证码已发送至 " + masked + "，" + mins + " 分钟内有效");
                     } else {
-                        loginView.showError(res.errorMessage);
+                        LoginOnboardingPolicy.SmsSendErrorKind kind =
+                                LoginOnboardingPolicy.classifySmsSendError(res.httpStatus, res.code, res.reason);
+                        if (kind == LoginOnboardingPolicy.SmsSendErrorKind.NEED_INVITE_URL) {
+                            showInviteRoomUrlDialog(phone, "");
+                        } else if (kind == LoginOnboardingPolicy.SmsSendErrorKind.INVALID_INVITE_URL) {
+                            showInviteRoomUrlDialog(phone, res.errorMessage);
+                        } else {
+                            loginView.showError(res.errorMessage);
+                        }
                     }
                 });
             } catch (Exception e) {
@@ -480,10 +756,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     }
 
     private void performUnifiedSmsLogin(String phone, String code) {
+        String inviteToUse = phone.equals(pendingInvitePhone) ? pendingInviteInput : "";
         loginView.setLoading(true);
         ioPool.execute(() -> {
             try {
-                Models.SmsLoginResult res = ApiClient.userSmsLogin(MainActivity.this, phone, code, "");
+                Models.SmsLoginResult res = ApiClient.userSmsLogin(MainActivity.this, phone, code, "", inviteToUse);
                 if (!res.ok) {
                     uiHandler.post(() -> {
                         if (isFinishing() || isDestroyed()) return;
@@ -494,10 +771,16 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 }
                 Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
                 final Models.AuthState finalState = st.authenticated ? st : res.authState;
+                if (st.authenticated && res.authState.needNickname && !st.needNickname) {
+                    finalState.needNickname = true;
+                }
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     loginView.setLoading(false);
                     if (finalState.authenticated) {
+                        pendingInvitePhone = "";
+                        pendingInviteInput = "";
+                        autoLandedSingleRoom = false;
                         authState = finalState;
                         enterAuthenticatedApp(finalState);
                     } else {
@@ -573,6 +856,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     cachedRooms.clear();
                     cachedRooms.addAll(rooms);
                     renderRoomList();
+                    tryApplySingleRoomLanding();
                     if (showToast) {
                         Toast.makeText(MainActivity.this, "会话列表已刷新", Toast.LENGTH_SHORT).show();
                     }
