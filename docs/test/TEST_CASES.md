@@ -2,11 +2,11 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）
-> - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)），以及 **`v2.4.0` 全新 Electron 独立桌面应用迁移**（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48) / [PR #50](https://github.com/AI-BBM/jianqiao/pull/50)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）
+> - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
-> - Desktop：Windows Electron 独立桌面客户端（`desktop/`，Electron 45 + `electron-builder` portable x64，`v2.4.0` 起取代历史 Go 托盘 + 外置浏览器架构），须通过 `cd desktop && npm ci && npm test` 与 `desktop/build.ps1` 构建验证（含 `assets/jianqiao.ico` 与 PE VersionInfo）；历史 `v1.x~v2.3.1` Go 托盘能力归档于 `TC-DESK-01~10`。
+> - Desktop：Windows Electron 独立桌面客户端（`desktop/`，Electron 45 + `electron-builder` NSIS 一键安装器 x64，附带 `build/installer.nsh` 沙箱 ACL 授权与 `scripts/patch-pe-metadata.js`），须通过 `cd desktop && npm ci && npm test` 与 `desktop/build.ps1` 构建验证（含 `assets/jianqiao.ico` 与完整 PE VersionInfo）；历史 `v1.x~v2.3.1` Go 托盘能力归档于 `TC-DESK-01~10`。
 > - 安全基线：开源客户端源码严禁包含任何阿里云短信密钥或直连阿里云短信 API，所有验证码发送与校验一律走服务端 `https://chat.aibbm.cn`。
 
 ---
@@ -40,6 +40,9 @@
 | TC-CHAT-09 | `+` 面板线性图标与居中排布 | #29 | 自绘/矢量线性图标（相册/摄像机/文件夹）替代汉字，三列均分且文字严格居中对齐 | P0 |
 | TC-CHAT-10 | Markwon 原生 Markdown 渲染与长按防误触 | #37 | 聊天气泡与 `.md` 阅读器使用 `Markwon` 渲染标题/加粗（CJK 括号边界）/代码/表格/链接，长按复制不误触链接 | P0 |
 | TC-CHAT-11 | 聊天页自动滚至真实底部与贴底保护 | #41 | 己方发送（含 SSE 竞态）强滚真底、贴底收新消息追底、上翻不抢滚、键盘/`+`/图扩贴底与翻页保位 | P0 |
+| TC-CHAT-12 | 聊天气泡双侧确定性圆角头像与角色配色 | #48 | `ChatAvatarHelper` 区分 AI（翠绿）/官方（琥珀橙）/成员（7 色哈希）双侧头像，图片消息同步显示 | P0 |
+| TC-CHAT-13 | `@` 选人浮层、气泡 `@` 胶囊高亮与 `[有人@我]` | #48 / #52 | 输入 `@`/`＠` 弹出可过滤成员浮层（排除 `system`/邮箱/URL），补全 `@成员 `，气泡胶囊高亮与列表提醒 | P0 |
+| TC-CHAT-14 | 微信风格居中灰色 3 行可折叠系统通知 | #52 | `sender_role=="system" \|\| msg_type=="system"` 居中无头像无气泡渲染，3 行内直出、超 3 行折叠支持展开/收起 | P0 |
 | TC-DOC-01 | 文档浏览器（PDF） | #3 | `PdfRenderer` 原生渲染、翻页/缩放与页码指示（`1 / N`） | P0 |
 | TC-DOC-02 | 文档浏览器（DOCX） | #3 | `ZipInputStream` + `XmlPullParser` 解析段落/标题/列表/表格/内嵌图 | P0 |
 | TC-DOC-03 | 媒体浏览器（图片） | #3 | `.png/.jpg/.jpeg/.gif/.webp` 全屏原生看图、双指缩放与平移 | P1 |
@@ -48,7 +51,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
@@ -65,7 +68,9 @@
 | TC-DESK-14 | Electron 原生托盘、关闭驻留与自启动持久化 | #44 | 中文托盘菜单（打开/检查更新/开机自启动/退出）、关闭窗口隐藏驻留、`config.json` 原子写入与 `PORTABLE_EXECUTABLE_FILE` 自启联动 | P0 |
 | TC-DESK-15 | Electron 窗口几何记忆与断屏居中回落 | #44 | 防抖保存 `window-state.json`（含最大化还原尺寸）、最小尺寸钳制 `420×560`、副屏拔除/JSON 损坏自动居中回落主屏 | P0 |
 | TC-DESK-16 | Electron 会话持久化与离线兜底重试页 | #44 | 默认 `userData` 分区持久化登录态免重登；主框架断网加载内置 `offline.html` 展示中文故障详情与「重新连接」恢复 | P0 |
-| TC-DESK-17 | Electron 自动更新（256MB 限额+SHA-256）、CLI 与构建验签 | #44 | SemVer 检查、`https`/本机 URL 校验、`256MB` 上限 + SHA-256 校验与 `.old` 原子替换回滚、`--version` 退出 `0`、`npm test` 与 `build.ps1` | P0 |
+| TC-DESK-17 | Electron 自动更新（256MB+SHA-256）、CLI 与构建验签 | #44 / #49 | SemVer 检查、`256MB` + SHA-256 校验后 `/S --force-run` 静默调起 NSIS 安装器升级与清理、`--version`、`build.ps1` | P0 |
+| TC-DESK-18 | Windows NSIS 安装器沙箱 ACL 授权与二次启动秒退 | #49 | `installer.nsh` 授予 `$INSTDIR` `*S-1-15-2-1:(OI)(CI)(RX)` 根治 `0x80000003`、默认 `%TEMP%` 零崩溃、双开秒退与 `OriginalFilename` | P0 |
+| TC-DESK-19 | Electron 微信 PC 风 `430×590` 紧凑登录窗与平滑扩窗 | #49 | 未登录隐藏 iOS 引导卡与留白以 `430×590` 居中（不覆盖 `window-state.json`），登录后扩至宽屏主窗、登出回缩 | P0 |
 
 ---
 
@@ -341,6 +346,39 @@
   3. 处于底部或容差（`28dp`）内时收到新消息自动平滑追至真实底部；**上翻浏览历史消息时绝不被新消息、键盘弹出或视口变化强行拽回底部**。
   4. 贴底态下弹出软键盘、展开 `+` 面板（视口高度缩小时经 `shouldSyncPinnedOnScroll` 防误清状态再触发 `shouldAutoScrollOnViewportChange`）或底部图片异步解码展高时，自动重贴真实底部；`prependMessages` 加载更早消息后保留当前阅读偏移不跳底。
 
+#### TC-CHAT-12：聊天气泡双侧确定性圆角头像与角色配色（#48 / PR #50）
+- **前置条件**：进入包含 AI 助手（`项目助手` / 房间 `bot_name`）、官方人员（`小旭` / `staff`/`admin`）及普通客户成员多方发言与图片消息的聊天室。
+- **操作步骤**：
+  1. 在聊天流中核对对方消息（左对齐）与己方消息（右对齐）的圆角头像展示（含文字消息与图片消息）。
+  2. 运行 `./gradlew testDebugUnitTest` 核验 `ChatAvatarHelperTest`（`avatarHelperReturnsDeterministicLabelsAndDistinctRoleTones`）。
+- **预期结果**：
+  1. 对方消息顶部左侧、己方消息顶部右侧均显示圆角头像徽标（含图片消息）；系统通知消息不显示头像。
+  2. `ChatAvatarHelper.resolve` 按角色稳定配色：AI 助手使用翠绿（`COLOR_AI_ACCENT = 0xFF059669`，默认文案 `AI`）、官方人员使用琥珀橙（`COLOR_OFFICIAL_ACCENT = 0xFFD97706`，双字缩写如 `小旭`）、普通成员按发送人名字确定性哈希映射到 7 色成员色板（`MEMBER_PALETTE`），与会话列表头像风格一致且不漂移。
+
+#### TC-CHAT-13：`@` 选人浮层触发/过滤/补全、气泡 `@` 胶囊高亮与 `[有人@我]` 提醒（#48 / #52）
+- **前置条件**：已进入包含历史发言与系统通知的聊天室；另准备含 `@当前用户` 未读消息的会话列表条目。
+- **操作步骤**：
+  1. 在聊天输入框输入 `@` 及中文全角 `＠`（以及局部关键词如 `＠小`、`@ali`），观察浮层候选列表与排序；随后输入邮箱（`user@example.com`）、URL（`https://example.com/@abc`）或超过 24 字符的文本。
+  2. 点击浮层中某一候选人（如 `小旭`），检查输入框文本与光标位置及浮层收起状态。
+  3. 查看聊天气泡（亮色/暗色主题）中对 `@成员名`、`@自己`、行内代码 `` `@小旭` ``、围栏代码块及 URL 中 `@` 的渲染效果；在会话列表检查未读含 `@自己` 摘要行。
+  4. 运行 `./gradlew testDebugUnitTest` 核验 `ChatMentionHelperTest` 与 `SystemNoticeHelperTest`。
+- **预期结果**：
+  1. 输入有效触发字符后弹出「选择要 @ 的成员」浮层，候选顺序对齐网页端 `getMentionPool()`：房间 `botName`（默认 `项目助手 [AI]`）置顶第一、`小旭 [官方]` 第二，其后按时间倒序去重普通成员，**且严格排除 `系统通知`（`sender_role=="system"`/`msg_type=="system"`）**；邮箱、URL、空白后及超 24 字符不误触发。
+  2. 点击候选人后自动替换为标准半角 `@成员名 `（含尾随空格）并将光标置后，浮层自动关闭。
+  3. 气泡内已知成员 `@` 渲染为高对比度圆角胶囊（`@自己` 突出区分色），行内代码/代码块/URL/邮箱内的 `@` 不被误染；存在未读 `@自己` 消息时会话列表摘要前置加粗红色 `[有人@我] `。
+
+#### TC-CHAT-14：微信风格居中灰色 3 行可折叠「系统通知」渲染（#52 / PR #54）
+- **前置条件**：聊天室及会话列表中存在 `sender_role == "system"` 或 `msg_type == "system"` 的消息（涵盖 3 行以内短通知及超 3 行带 Markdown 链接的长通知）。
+- **操作步骤**：
+  1. 在聊天流中查看 3 行以内与超 3 行的系统通知卡片布局、字体与居中对齐情况。
+  2. 对超 3 行系统通知点击「展开全文 ▾」，检查全文与蓝链渲染并点击链接；随后点击「收起 ▴」。
+  3. 在会话列表页检查最后一条为系统通知时的单行摘要展示（含 `last_sender_name="系统通知"` 去重）。
+  4. 运行 `./gradlew testDebugUnitTest` 核验 `SystemNoticeHelperTest`。
+- **预期结果**：
+  1. 系统通知以微信风格居中浅灰小字胶囊展示，**无头像、无左右气泡框、无「引用回复」按钮**。
+  2. `<= 3` 行文本直接完整展示且不显示多余折叠按钮；`> 3` 行文本默认折叠为 3 行并居中显示 `展开全文 ▾`，点击后无闪烁展开完整 Markwon 内容与可点击蓝链并切换为 `收起 ▴`，再点即恢复折叠。
+  3. 会话列表摘要按 `系统通知: <纯文本摘要>` 展示，剥离标准 Markdown 语法符且不重复拼接发送人前缀。
+
 ---
 
 ### 5. 应用内原生文档与媒体浏览器（Issue #3）
@@ -609,13 +647,36 @@
   2. 主框架网络加载失败（非 `errorCode === -3` 主动中止、非子框架、非 `file://`）自动加载内置 `src/offline.html`，通过 query 展示目标地址与失败原因并显示「重新连接」按钮。
   3. 点击「重新连接」通过受控桥接 `window.jianqiaoDesktop.retryConnect()` 触发主进程重新加载 `https://chat.aibbm.cn/app` 恢复使用。
 
-#### TC-DESK-17：桌面端自动更新（256 MB 限额 + SHA-256 校验）、CLI 与构建验签（#44）
-- **前置条件**：核验 `updater.js`、`updater.test.js`、`build.ps1` 及发布产物 `jianqiao-desktop.exe`。
+#### TC-DESK-17：桌面端自动更新（256 MB 限额 + SHA-256 校验）、CLI 与 NSIS 构建验签（#44 / #49）
+- **前置条件**：核验 `updater.js`、`updater.test.js`、`build.ps1`、`scripts/patch-pe-metadata.js` 及发布产物 `jianqiao-desktop.exe`。
 - **操作步骤**：
-  1. 运行 `cd desktop && npm ci && npm test`，核验 SemVer 比较、URL 白名单（仅允许 `https:` 或 `127.0.0.1`/`localhost`）、64 位 `sha256` 格式校验、`256 MB` 下载上限、篡改包拦截、原子替换与 `.old`/`.tmp` 清理全部单测。
-  2. 执行 `.\desktop\build.ps1 -Version "2.4.0"` 与 GitHub Release 发布流水线，检查生成的 `jianqiao-desktop.exe`、`webchat-desktop.exe` 与 `desktop-version.json`。
-  3. 在 Windows 环境对正式发布的 `jianqiao-desktop.exe` 执行 `--version` 检查与启动冒烟测试，并审计仓库零秘密红线。
+  1. 运行 `cd desktop && npm ci && npm test`，核验 SemVer 比较、URL 白名单（仅允许 `https:` 或 `127.0.0.1`/`localhost`）、64 位 `sha256` 格式校验、`256 MB` 下载上限、篡改包拦截、`prepareInstallerFile` / `launchInstallerUpdate`（`/S --force-run`）与 `cleanupOldInstallers` 清理全部单测。
+  2. 执行 `.\desktop\build.ps1 -Version "2.4.1"` 与 GitHub Release 发布流水线，检查生成的 `jianqiao-desktop.exe`、`webchat-desktop.exe` 与 `desktop-version.json`。
+  3. 验证安装后主程序 `jianqiao-desktop.exe --version` 输出与仓库零秘密红线。
 - **预期结果**：
-  1. `npm test` 全部单元测试通过（含 `config-and-tray`、`navigation-policy`、`updater`、`window-state` 13 项用例）；`downloadAndVerify` 拒绝超 `256 MB`、空包或 SHA-256 不匹配文件并清理临时文件；`atomicReplaceExecutable` 替换失败自动从 `.old` 回滚，重启 3 秒后自动清理 `.old` 与残留 `.tmp`。
-  2. `jianqiao-desktop.exe` 与 `webchat-desktop.exe` SHA-256 完全一致，内嵌 `jianqiao.ico` 与 PE VersionInfo（`ProductName=舰桥 (Jianqiao Desktop)`、`FileVersion=2.4.0`、`ProductVersion=2.4.0`、`OriginalFilename=jianqiao-desktop.exe`）；`desktop-version.json` 字段完整且 `sha256` 匹配。
-  3. `jianqiao-desktop.exe --version` 返回退出码 `0` 且输出 `2.4.0`；正式安装包冷启动正常、无缺 DLL/弹窗报错；仓库零签名密钥/阿里云密钥泄漏。
+  1. `npm test` 全部单元测试通过（17 项用例全部绿灯）；`downloadAndVerify` 拒绝超 `256 MB`、空包或 SHA-256 不匹配文件并清理临时文件；校验通过后以 `/S --force-run` 静默调起 NSIS 安装器完成原地覆盖并重启，下次启动 3 秒后清理 `updatesDir` 残留安装包。
+  2. `jianqiao-desktop.exe` 与 `webchat-desktop.exe` SHA-256 完全一致，内嵌 `jianqiao.ico` 与完整 PE VersionInfo（`ProductName=舰桥 (Jianqiao Desktop)`、`FileDescription=Jianqiao Desktop Client`、`FileVersion=2.4.1`、`ProductVersion=2.4.1`、`OriginalFilename=jianqiao-desktop.exe`）；`desktop-version.json` 字段完整且 `sha256` 匹配。
+  3. 已安装 `jianqiao-desktop.exe --version` 返回退出码 `0` 且输出 `2.4.1`；仓库零签名密钥/阿里云密钥泄漏。
+
+#### TC-DESK-18：Windows NSIS 一键安装器沙箱 ACL 授权、默认 `%TEMP%` 零崩溃与双开秒退（#49 / PR #53）
+- **前置条件**：在存在常规 Windows AppContainer 包 SID（`S-1-15-2-...`）的宿主机默认 `%TEMP%` / `%LOCALAPPDATA%` 环境下测试官方 `jianqiao-desktop.exe`（严禁任何 `TEMP` 路径绕过）。
+- **操作步骤**：
+  1. 执行 `jianqiao-desktop.exe /S` 静默一键安装至 `%LOCALAPPDATA%\Programs\jianqiao-desktop`。
+  2. 通过 `icacls` 检查安装目录 ACL，并检查安装目录内主程序 `jianqiao-desktop.exe` 的 PE `OriginalFilename`。
+  3. 直接启动已安装的 `jianqiao-desktop.exe`，观察是否发生 `0x80000003`（`install_dir_access.cc:52`）崩溃，核查 Windows `Application` 事件日志与运行进程树。
+  4. 首实例运行期间再次执行已安装的 `jianqiao-desktop.exe`，观测退出码与耗时；测完静默卸载清理。
+- **预期结果**：
+  1. `installer.nsh`（`!macro customInstall`）在安装阶段成功授予 `$INSTDIR` `APPLICATION PACKAGE AUTHORITY\ALL APPLICATION PACKAGES:(OI)(CI)(RX)`，安装退出码 `0`，主程序 PE `OriginalFilename=jianqiao-desktop.exe`。
+  2. 默认 `%TEMP%` / `%LOCALAPPDATA%` 下主进程、`gpu-process`、`network.mojom.NetworkService` 与沙箱 `renderer` 全部正常启动，`Application` 事件日志 **0 条崩溃**，零 `APPCRASH` 弹窗。
+  3. 二次启动直接命中 `app.requestSingleInstanceLock()` 唤醒前置既有窗口并以 `ExitCode=0` 毫秒级秒退（无外壳文件锁挂起）；静默卸载 `/S` 完整清除安装目录与桌面/开始菜单快捷方式。
+
+#### TC-DESK-19：Electron 微信 PC 风格 `430×590` 紧凑登录窗、样式净化与登录后平滑扩窗（#49 / PR #53）
+- **前置条件**：核验 `window-mode.js`、`desktop-styles.js`、`window-mode.test.js` 及安装版 `jianqiao-desktop.exe` 运行态。
+- **操作步骤**：
+  1. 未登录状态下启动桌面客户端（可预先在 `window-state.json` 保留宽屏主窗几何如 `1180×780`），观测初始窗口显隐时机、宽高、居中位置与页面样式。
+  2. 核查登录页 DOM 样式注入（`desktopStyles.LOGIN_DESKTOP_CSS`）及切换「手机号登录 / 扫码登录」Tab 排版。
+  3. 登录成功进入聊天工作区（或访问 `/r/<token>` / `/admin`）及退出登录返回 `/app` 登录页，核查窗口尺寸切换与 `window-state.json` 持久化状态。
+- **预期结果**：
+  1. 启动等待首次模式探测后再 `show()`，无大窗闪烁缩小的视觉跳变；未登录态严格以居中 **`430×590`** 紧凑登录小窗呈现，且绝不覆盖 `window-state.json` 中既有的宽屏主窗尺寸。
+  2. 仅在 `https://chat.aibbm.cn` 同源注入桌面端 CSS，隐藏 `#iosGuideCard`、`.ios-guide-card`、`#otherClientsRow` 与边缘灰白留白，双登录 Tab 完整居中无横向滚动条。
+  3. 登录成功自动平滑切换至宽屏主窗（恢复 `window-state.json` 或默认 `1180×780`，`minWidth=880`/`minHeight=600`）；退出登录先快照主窗几何再收敛回 `430×590` 紧凑登录窗。
