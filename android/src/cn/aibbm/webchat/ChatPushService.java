@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
-import android.webkit.CookieManager;
 
 import org.json.JSONObject;
 
@@ -145,9 +144,10 @@ public final class ChatPushService extends Service {
         long backoffMs = 2000;
         while (running) {
             try {
-                String cookies = ApiClient.getCookieHeader(this);
-                boolean isAdmin = cookies != null && cookies.contains("webchat_admin_session=");
-                boolean isUser = !isAdmin && cookies != null && cookies.contains("webchat_user_session=");
+                String adminToken = ApiClient.getAdminSessionToken(this);
+                String userToken = ApiClient.getUserSessionToken(this);
+                boolean isAdmin = !adminToken.isEmpty();
+                boolean isUser = !isAdmin && !userToken.isEmpty();
 
                 if (!isAdmin && !isUser) {
                     // Not logged in yet; sleep quietly until onAuthChanged wakes us
@@ -159,7 +159,7 @@ public final class ChatPushService extends Service {
                 String myUserID = "";
                 String sseUrl;
                 if (isAdmin) {
-                    JSONObject me = fetchJSON(AppState.BASE_URL + "/api/admin/me", cookies);
+                    JSONObject me = fetchJSON(AppState.BASE_URL + "/api/admin/me");
                     if (me == null || !me.optBoolean("authenticated", false)) {
                         sleepInterruptible(10000);
                         continue;
@@ -167,7 +167,7 @@ public final class ChatPushService extends Service {
                     myStaffName = me.optString("staff_name", "");
                     sseUrl = AppState.BASE_URL + "/api/admin/events";
                 } else {
-                    JSONObject me = fetchJSON(AppState.BASE_URL + "/api/users/me", cookies);
+                    JSONObject me = fetchJSON(AppState.BASE_URL + "/api/users/me");
                     if (me == null || !me.optBoolean("authenticated", false)) {
                         sleepInterruptible(10000);
                         continue;
@@ -178,7 +178,7 @@ public final class ChatPushService extends Service {
                 }
 
                 backoffMs = 2000;
-                streamSSE(sseUrl, cookies, isAdmin, myStaffName, myUserID);
+                streamSSE(sseUrl, isAdmin, myStaffName, myUserID);
             } catch (Exception ignored) {
                 // Reconnect with exponential backoff
             }
@@ -189,7 +189,7 @@ public final class ChatPushService extends Service {
         }
     }
 
-    private void streamSSE(String sseUrl, String cookies, boolean isAdmin, String myStaffName, String myUserID) throws Exception {
+    private void streamSSE(String sseUrl, boolean isAdmin, String myStaffName, String myUserID) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(sseUrl).openConnection();
         activeConn = conn;
         try {
@@ -198,8 +198,8 @@ public final class ChatPushService extends Service {
             conn.setReadTimeout(70000); // Server pings every 20s
             conn.setRequestProperty("Accept", "text/event-stream");
             conn.setRequestProperty("Cache-Control", "no-cache");
-            conn.setRequestProperty("Cookie", cookies);
-            conn.setRequestProperty("User-Agent", "WebChatAndroid/1.0");
+            ApiClient.applyAuthHeaders(this, conn);
+            conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
 
             int code = conn.getResponseCode();
             if (code != 200) {
@@ -294,15 +294,15 @@ public final class ChatPushService extends Service {
         nm.notify(notifId, notif);
     }
 
-    private JSONObject fetchJSON(String urlStr, String cookies) {
+    private JSONObject fetchJSON(String urlStr) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(10000);
-            conn.setRequestProperty("Cookie", cookies);
-            conn.setRequestProperty("User-Agent", "WebChatAndroid/1.0");
+            ApiClient.applyAuthHeaders(this, conn);
+            conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
             if (conn.getResponseCode() != 200) return null;
             StringBuilder sb = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {

@@ -27,8 +27,15 @@ import java.util.Set;
 import java.util.UUID;
 
 public final class ApiClient {
+    public static final String COOKIE_ADMIN_SESSION = "webchat_admin_session";
+    public static final String COOKIE_USER_SESSION = "webchat_user_session";
+    public static final String HEADER_ADMIN_SESSION = "X-Admin-Session";
+    public static final String HEADER_USER_SESSION = "X-User-Session";
+
     private static final String PREFS_NAME = "jianqiao_native_prefs";
     private static final String KEY_COOKIE_HEADER = "cookie_header";
+    private static final String KEY_ADMIN_SESSION = "admin_session_token";
+    private static final String KEY_USER_SESSION = "user_session_token";
     private static final String KEY_PINNED_ROOMS = "pinned_rooms";
     private static final String USER_AGENT = "WebChatAndroid/2.0";
 
@@ -57,18 +64,112 @@ public final class ApiClient {
         }
     }
 
+    public static String extractCookieValue(String rawHeader, String cookieName) {
+        if (rawHeader == null || cookieName == null || cookieName.isEmpty()) return "";
+        String[] parts = rawHeader.split(";");
+        for (String part : parts) {
+            String trimmed = part.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) continue;
+            String k = trimmed.substring(0, eq).trim();
+            if (cookieName.equals(k)) {
+                return trimmed.substring(eq + 1).trim();
+            }
+        }
+        return "";
+    }
+
+    public static boolean isCookieExpiredOrDeleted(String setCookieHeader, String cookieName) {
+        if (setCookieHeader == null || cookieName == null || cookieName.isEmpty()) return false;
+        String[] parts = setCookieHeader.split(";");
+        if (parts.length == 0) return false;
+        String first = parts[0].trim();
+        int eq = first.indexOf('=');
+        if (eq <= 0) return false;
+        String name = first.substring(0, eq).trim();
+        if (!cookieName.equals(name)) return false;
+        String val = first.substring(eq + 1).trim();
+        if (val.isEmpty()) return true;
+        for (int i = 1; i < parts.length; i++) {
+            String attr = parts[i].trim().toLowerCase(java.util.Locale.ROOT);
+            if (attr.startsWith("max-age=")) {
+                String num = attr.substring(8).trim();
+                try {
+                    if (Long.parseLong(num) <= 0L) return true;
+                } catch (Exception ignored) {}
+            }
+        }
+        return false;
+    }
+
+    public static String buildCookieHeader(String existingCookies, String adminToken, String userToken) {
+        List<String> pairs = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (adminToken != null && !adminToken.trim().isEmpty()) {
+            pairs.add(COOKIE_ADMIN_SESSION + "=" + adminToken.trim());
+            seen.add(COOKIE_ADMIN_SESSION);
+        }
+        if (userToken != null && !userToken.trim().isEmpty()) {
+            pairs.add(COOKIE_USER_SESSION + "=" + userToken.trim());
+            seen.add(COOKIE_USER_SESSION);
+        }
+        if (existingCookies != null && !existingCookies.trim().isEmpty()) {
+            for (String part : existingCookies.split(";")) {
+                String trimmed = part.trim();
+                int eq = trimmed.indexOf('=');
+                if (eq <= 0) continue;
+                String k = trimmed.substring(0, eq).trim();
+                if ((COOKIE_ADMIN_SESSION.equals(k) || COOKIE_USER_SESSION.equals(k)) && seen.contains(k)) {
+                    continue;
+                }
+                if (!seen.contains(k)) {
+                    pairs.add(trimmed);
+                    seen.add(k);
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < pairs.size(); i++) {
+            if (i > 0) sb.append("; ");
+            sb.append(pairs.get(i));
+        }
+        return sb.toString();
+    }
+
     public static void restoreCookiesFromPrefs(Context ctx) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String savedAdmin = sp.getString(KEY_ADMIN_SESSION, "");
+        String savedUser = sp.getString(KEY_USER_SESSION, "");
+        String savedHeader = sp.getString(KEY_COOKIE_HEADER, "");
+
         try {
             CookieManager cm = CookieManager.getInstance();
             cm.setAcceptCookie(true);
             String current = cm.getCookie(AppState.BASE_URL);
+            // Migrate session tokens from legacy CookieManager if prefs do not have them yet
             if (current != null && !current.trim().isEmpty()) {
+                SharedPreferences.Editor ed = null;
+                if (savedAdmin.isEmpty()) {
+                    String fromCm = extractCookieValue(current, COOKIE_ADMIN_SESSION);
+                    if (!fromCm.isEmpty()) {
+                        savedAdmin = fromCm;
+                        ed = sp.edit().putString(KEY_ADMIN_SESSION, savedAdmin);
+                    }
+                }
+                if (savedUser.isEmpty()) {
+                    String fromCm = extractCookieValue(current, COOKIE_USER_SESSION);
+                    if (!fromCm.isEmpty()) {
+                        savedUser = fromCm;
+                        if (ed == null) ed = sp.edit();
+                        ed.putString(KEY_USER_SESSION, savedUser);
+                    }
+                }
+                if (ed != null) ed.apply();
                 return;
             }
-            SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String saved = sp.getString(KEY_COOKIE_HEADER, "");
-            if (saved != null && !saved.trim().isEmpty()) {
-                for (String part : saved.split(";")) {
+            String toRestore = buildCookieHeader(savedHeader, savedAdmin, savedUser);
+            if (!toRestore.isEmpty()) {
+                for (String part : toRestore.split(";")) {
                     String trimmed = part.trim();
                     if (!trimmed.isEmpty()) {
                         cm.setCookie(AppState.BASE_URL, trimmed + "; Path=/");
@@ -79,28 +180,87 @@ public final class ApiClient {
         } catch (Exception ignored) {}
     }
 
-    private static void syncCookiesFromConnection(Context ctx, HttpURLConnection conn) {
+    public static void flushCookies() {
         try {
-            CookieManager cm = CookieManager.getInstance();
-            cm.setAcceptCookie(true);
-            Map<String, List<String>> headers = conn.getHeaderFields();
-            if (headers != null) {
-                for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-                    if (entry.getKey() != null && "Set-Cookie".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
-                        for (String setCookie : entry.getValue()) {
-                            cm.setCookie(AppState.BASE_URL, setCookie);
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
+    }
+
+    private static void syncCookiesFromConnection(Context ctx, HttpURLConnection conn) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String adminToken = sp.getString(KEY_ADMIN_SESSION, "");
+        String userToken = sp.getString(KEY_USER_SESSION, "");
+        boolean tokenChanged = false;
+
+        Map<String, List<String>> headers = conn.getHeaderFields();
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                if (entry.getKey() != null && "Set-Cookie".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                    for (String setCookie : entry.getValue()) {
+                        if (isCookieExpiredOrDeleted(setCookie, COOKIE_ADMIN_SESSION)) {
+                            adminToken = "";
+                            tokenChanged = true;
+                        } else {
+                            String av = extractCookieValue(setCookie, COOKIE_ADMIN_SESSION);
+                            if (!av.isEmpty()) {
+                                adminToken = av;
+                                tokenChanged = true;
+                            }
                         }
+                        if (isCookieExpiredOrDeleted(setCookie, COOKIE_USER_SESSION)) {
+                            userToken = "";
+                            tokenChanged = true;
+                        } else {
+                            String uv = extractCookieValue(setCookie, COOKIE_USER_SESSION);
+                            if (!uv.isEmpty()) {
+                                userToken = uv;
+                                tokenChanged = true;
+                            }
+                        }
+                        try {
+                            CookieManager cm = CookieManager.getInstance();
+                            cm.setAcceptCookie(true);
+                            cm.setCookie(AppState.BASE_URL, setCookie);
+                        } catch (Exception ignored) {}
                     }
                 }
-                cm.flush();
             }
-            String merged = cm.getCookie(AppState.BASE_URL);
-            if (merged != null) {
-                ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                        .edit()
-                        .putString(KEY_COOKIE_HEADER, merged)
-                        .apply();
-            }
+        }
+
+        String merged = "";
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.flush();
+            String cmCookie = cm.getCookie(AppState.BASE_URL);
+            if (cmCookie != null) merged = cmCookie;
+        } catch (Exception ignored) {}
+
+        String finalHeader = buildCookieHeader(merged, adminToken, userToken);
+        SharedPreferences.Editor ed = sp.edit();
+        if (tokenChanged) {
+            ed.putString(KEY_ADMIN_SESSION, adminToken);
+            ed.putString(KEY_USER_SESSION, userToken);
+        }
+        if (!finalHeader.isEmpty() || tokenChanged) {
+            ed.putString(KEY_COOKIE_HEADER, finalHeader);
+        }
+        ed.apply();
+    }
+
+    private static void clearRoleSession(Context ctx, boolean clearAdmin) {
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String key = clearAdmin ? KEY_ADMIN_SESSION : KEY_USER_SESSION;
+        String cookieName = clearAdmin ? COOKIE_ADMIN_SESSION : COOKIE_USER_SESSION;
+        String adminTok = clearAdmin ? "" : sp.getString(KEY_ADMIN_SESSION, "");
+        String userTok = clearAdmin ? sp.getString(KEY_USER_SESSION, "") : "";
+        sp.edit()
+                .remove(key)
+                .putString(KEY_COOKIE_HEADER, buildCookieHeader("", adminTok, userTok))
+                .apply();
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setCookie(AppState.BASE_URL, cookieName + "=; Path=/; Max-Age=0");
+            cm.flush();
         } catch (Exception ignored) {}
     }
 
@@ -113,15 +273,73 @@ public final class ApiClient {
         ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .remove(KEY_COOKIE_HEADER)
+                .remove(KEY_ADMIN_SESSION)
+                .remove(KEY_USER_SESSION)
                 .apply();
+    }
+
+    public static String getAdminSessionToken(Context ctx) {
+        restoreCookiesFromPrefs(ctx);
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String tok = sp.getString(KEY_ADMIN_SESSION, "");
+        if (tok != null && !tok.trim().isEmpty()) return tok.trim();
+        try {
+            String cm = CookieManager.getInstance().getCookie(AppState.BASE_URL);
+            tok = extractCookieValue(cm, COOKIE_ADMIN_SESSION);
+            if (!tok.isEmpty()) return tok;
+        } catch (Exception ignored) {}
+        return extractCookieValue(sp.getString(KEY_COOKIE_HEADER, ""), COOKIE_ADMIN_SESSION);
+    }
+
+    public static String getUserSessionToken(Context ctx) {
+        restoreCookiesFromPrefs(ctx);
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String tok = sp.getString(KEY_USER_SESSION, "");
+        if (tok != null && !tok.trim().isEmpty()) return tok.trim();
+        try {
+            String cm = CookieManager.getInstance().getCookie(AppState.BASE_URL);
+            tok = extractCookieValue(cm, COOKIE_USER_SESSION);
+            if (!tok.isEmpty()) return tok;
+        } catch (Exception ignored) {}
+        return extractCookieValue(sp.getString(KEY_COOKIE_HEADER, ""), COOKIE_USER_SESSION);
+    }
+
+    public static boolean hasAnySession(Context ctx) {
+        if (!getAdminSessionToken(ctx).isEmpty() || !getUserSessionToken(ctx).isEmpty()) {
+            return true;
+        }
+        String c = getCookieHeader(ctx);
+        return c != null && !c.trim().isEmpty();
     }
 
     public static String getCookieHeader(Context ctx) {
         restoreCookiesFromPrefs(ctx);
-        String c = CookieManager.getInstance().getCookie(AppState.BASE_URL);
-        if (c != null && !c.trim().isEmpty()) return c;
-        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getString(KEY_COOKIE_HEADER, "");
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String adminTok = sp.getString(KEY_ADMIN_SESSION, "");
+        String userTok = sp.getString(KEY_USER_SESSION, "");
+        String cmCookie = "";
+        try {
+            String c = CookieManager.getInstance().getCookie(AppState.BASE_URL);
+            if (c != null) cmCookie = c;
+        } catch (Exception ignored) {}
+        String base = !cmCookie.trim().isEmpty() ? cmCookie : sp.getString(KEY_COOKIE_HEADER, "");
+        return buildCookieHeader(base, adminTok, userTok);
+    }
+
+    public static void applyAuthHeaders(Context ctx, HttpURLConnection conn) {
+        if (ctx == null || conn == null) return;
+        String cookies = getCookieHeader(ctx);
+        if (cookies != null && !cookies.isEmpty()) {
+            conn.setRequestProperty("Cookie", cookies);
+        }
+        String adminTok = getAdminSessionToken(ctx);
+        if (!adminTok.isEmpty()) {
+            conn.setRequestProperty(HEADER_ADMIN_SESSION, adminTok);
+        }
+        String userTok = getUserSessionToken(ctx);
+        if (!userTok.isEmpty()) {
+            conn.setRequestProperty(HEADER_USER_SESSION, userTok);
+        }
     }
 
     public static Set<String> getPinnedRoomTokens(Context ctx) {
@@ -150,12 +368,13 @@ public final class ApiClient {
 
     public static Models.AuthState fetchAuthState(Context ctx) {
         Models.AuthState state = new Models.AuthState();
-        String cookies = getCookieHeader(ctx);
-        if (cookies == null || cookies.trim().isEmpty()) {
+        String adminTok = getAdminSessionToken(ctx);
+        String userTok = getUserSessionToken(ctx);
+        if (adminTok.isEmpty() && userTok.isEmpty()) {
             return state;
         }
 
-        if (cookies.contains("webchat_admin_session=")) {
+        if (!adminTok.isEmpty()) {
             HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/admin/me", null);
             if (res.isOk()) {
                 try {
@@ -170,7 +389,7 @@ public final class ApiClient {
             }
         }
 
-        if (cookies.contains("webchat_user_session=")) {
+        if (!userTok.isEmpty()) {
             HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/users/me", null);
             if (res.isOk()) {
                 try {
@@ -201,7 +420,11 @@ public final class ApiClient {
         JSONObject payload = new JSONObject();
         payload.put("staff_name", staffName != null ? staffName.trim() : "");
         payload.put("password", password != null ? password : "");
-        return requestJson(ctx, "POST", AppState.BASE_URL + "/api/admin/login", payload.toString());
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/admin/login", payload.toString());
+        if (res.isOk()) {
+            clearRoleSession(ctx, false);
+        }
+        return res;
     }
 
     public static HttpResult userIdentify(Context ctx, String phone, String nickname) throws Exception {
@@ -210,7 +433,11 @@ public final class ApiClient {
         payload.put("nickname", nickname != null ? nickname.trim() : "");
         payload.put("current_room_token", "");
         payload.put("local_tokens", new JSONArray());
-        return requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/identify", payload.toString());
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/identify", payload.toString());
+        if (res.isOk()) {
+            clearRoleSession(ctx, true);
+        }
+        return res;
     }
 
     public static void logout(Context ctx, boolean isAdmin) {
@@ -245,17 +472,19 @@ public final class ApiClient {
         }
     }
 
-    public static void markRoomRead(Context ctx, boolean isAdmin, String roomToken, long lastReadMsgId) {
-        if (roomToken == null || roomToken.isEmpty()) return;
+    public static Models.ReadSyncResult markRoomRead(Context ctx, boolean isAdmin, String roomToken, long lastReadMsgId) {
+        if (roomToken == null || roomToken.isEmpty()) return null;
         try {
             JSONObject payload = new JSONObject();
             payload.put("room_token", roomToken);
-            if (lastReadMsgId > 0) {
-                payload.put("last_read_msg_id", lastReadMsgId);
-            }
+            payload.put("last_read_msg_id", Math.max(0L, lastReadMsgId));
             String path = isAdmin ? "/api/admin/rooms/read" : "/api/users/rooms/read";
-            requestJson(ctx, "POST", AppState.BASE_URL + path, payload.toString());
+            HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + path, payload.toString());
+            if (res.isOk()) {
+                return Models.parseReadSyncJson(new JSONObject(res.body));
+            }
         } catch (Exception ignored) {}
+        return null;
     }
 
     public static Models.RoomInfo fetchRoomInfo(Context ctx, String roomToken) throws Exception {
@@ -328,10 +557,7 @@ public final class ApiClient {
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
             conn.setRequestProperty("User-Agent", USER_AGENT);
-            String cookies = getCookieHeader(ctx);
-            if (cookies != null && !cookies.isEmpty()) {
-                conn.setRequestProperty("Cookie", cookies);
-            }
+            applyAuthHeaders(ctx, conn);
 
             try (DataOutputStream out = new DataOutputStream(conn.getOutputStream())) {
                 if (asStaff) {
@@ -372,10 +598,7 @@ public final class ApiClient {
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(20000);
             conn.setRequestProperty("User-Agent", USER_AGENT);
-            String cookies = getCookieHeader(ctx);
-            if (cookies != null && !cookies.isEmpty()) {
-                conn.setRequestProperty("Cookie", cookies);
-            }
+            applyAuthHeaders(ctx, conn);
             if (conn.getResponseCode() != 200) return null;
             try (InputStream in = conn.getInputStream();
                  ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
@@ -414,11 +637,7 @@ public final class ApiClient {
             conn.setReadTimeout(20000);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("User-Agent", USER_AGENT);
-
-            String cookies = getCookieHeader(ctx);
-            if (cookies != null && !cookies.isEmpty()) {
-                conn.setRequestProperty("Cookie", cookies);
-            }
+            applyAuthHeaders(ctx, conn);
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

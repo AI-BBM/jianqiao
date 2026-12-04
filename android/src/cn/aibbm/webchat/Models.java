@@ -43,6 +43,7 @@ public final class Models {
         public String lastMessageAt = "";
         public String lastSenderName = "";
         public String lastSenderRole = "";
+        public String lastSenderId = "";
         public long lastMessageId = 0L;
         public long lastReadMsgId = 0L;
         public int messageCount = 0;
@@ -72,6 +73,24 @@ public final class Models {
             if (hasIsFrequentField) return isFrequent;
             return isFrequent || messageCount > 0 || unreadCount > 0;
         }
+
+        public boolean applyReadMonotonic(long newLastReadMsgId, int newUnreadCount) {
+            if (newLastReadMsgId > 0L && newLastReadMsgId < lastReadMsgId) {
+                return false;
+            }
+            if (newLastReadMsgId > lastReadMsgId) {
+                lastReadMsgId = newLastReadMsgId;
+            }
+            unreadCount = Math.max(0, newUnreadCount);
+            return true;
+        }
+    }
+
+    public static final class ReadSyncResult {
+        public boolean ok;
+        public String roomToken = "";
+        public long lastReadMsgId = 0L;
+        public int unreadCount = 0;
     }
 
     public static final class PartitionedRooms {
@@ -161,6 +180,7 @@ public final class Models {
         r.lastMessageAt = obj.optString("last_message_at", obj.optString("updated_at", ""));
         r.lastSenderName = obj.optString("last_sender_name", "");
         r.lastSenderRole = obj.optString("last_sender_role", "");
+        r.lastSenderId = obj.optString("last_sender_id", "");
         r.lastMessageId = obj.optLong("last_message_id", 0L);
         r.lastReadMsgId = obj.optLong("last_read_msg_id", 0L);
         r.messageCount = obj.optInt("message_count", 0);
@@ -203,6 +223,16 @@ public final class Models {
         m.attachmentUrl = obj.optString("attachment_url", "");
         m.createdAt = obj.optString("created_at", "");
         return m;
+    }
+
+    public static ReadSyncResult parseReadSyncJson(JSONObject obj) {
+        ReadSyncResult res = new ReadSyncResult();
+        if (obj == null) return res;
+        res.ok = obj.optBoolean("ok", false);
+        res.roomToken = obj.optString("room_token", "");
+        res.lastReadMsgId = obj.optLong("last_read_msg_id", 0L);
+        res.unreadCount = Math.max(0, obj.optInt("unread_count", 0));
+        return res;
     }
 
     public static String formatTimestamp(String raw) {

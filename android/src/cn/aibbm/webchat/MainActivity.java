@@ -20,7 +20,6 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
@@ -455,18 +454,30 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void markRoomReadAsync(String roomToken, long lastReadMsgId) {
         if (roomToken == null || roomToken.isEmpty()) return;
-        // Optimistically clear local unread count
+        // Optimistically clear local unread count monotonically
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
-                r.unreadCount = 0;
-                if (lastReadMsgId > r.lastReadMsgId) {
-                    r.lastReadMsgId = lastReadMsgId;
-                }
+                r.applyReadMonotonic(lastReadMsgId, 0);
                 break;
             }
         }
         renderRoomList();
-        ioPool.execute(() -> ApiClient.markRoomRead(MainActivity.this, authState.isAdmin, roomToken, lastReadMsgId));
+        ioPool.execute(() -> {
+            Models.ReadSyncResult synced = ApiClient.markRoomRead(MainActivity.this, authState.isAdmin, roomToken, lastReadMsgId);
+            if (synced != null && synced.ok) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    for (Models.RoomInfo r : cachedRooms) {
+                        if (roomToken.equals(r.token)) {
+                            if (r.applyReadMonotonic(synced.lastReadMsgId, synced.unreadCount)) {
+                                renderRoomList();
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        });
     }
 
     private void sendText(String text) {
@@ -589,16 +600,18 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         target.lastPreview = preview;
         target.lastSenderName = message.senderName;
         target.lastSenderRole = message.senderRole;
+        target.lastSenderId = message.senderId;
         target.lastMessageAt = message.createdAt;
         target.lastMessageId = Math.max(target.lastMessageId, message.id);
         target.messageCount += 1;
 
-        boolean isSelf = (authState.isAdmin && "staff".equalsIgnoreCase(message.senderRole) && message.senderName.equals(authState.staffName))
+        boolean isSelfOrStaffOwn = (authState.isAdmin && "staff".equalsIgnoreCase(message.senderRole))
                 || (!authState.isAdmin && "customer".equalsIgnoreCase(message.senderRole) && !authState.userId.isEmpty() && message.senderId.equals(authState.userId));
-        if (!viewingThisRoom && !isSelf) {
+        boolean alreadyRead = message.id > 0L && message.id <= target.lastReadMsgId;
+        if (!viewingThisRoom && !isSelfOrStaffOwn && !alreadyRead) {
             target.unreadCount += 1;
         } else if (viewingThisRoom) {
-            target.unreadCount = 0;
+            target.applyReadMonotonic(message.id, 0);
         }
 
         // Move updated room to top of list
@@ -612,9 +625,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (isFinishing() || isDestroyed()) return;
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
-                r.lastReadMsgId = Math.max(r.lastReadMsgId, lastReadMsgId);
-                r.unreadCount = Math.max(0, unreadCount);
-                renderRoomList();
+                if (r.applyReadMonotonic(lastReadMsgId, unreadCount)) {
+                    renderRoomList();
+                }
                 return;
             }
         }
@@ -675,9 +688,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     protected void onPause() {
         AppState.isForeground = false;
         sseClient.stop();
-        try {
-            CookieManager.getInstance().flush();
-        } catch (Exception ignored) {}
+        ApiClient.flushCookies();
         super.onPause();
     }
 

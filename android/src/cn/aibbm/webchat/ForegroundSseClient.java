@@ -66,14 +66,13 @@ public final class ForegroundSseClient {
         long backoffMs = 2000L;
         while (started) {
             try {
-                String cookies = ApiClient.getCookieHeader(appCtx);
-                if (cookies == null || cookies.trim().isEmpty()) {
+                if (!ApiClient.hasAnySession(appCtx)) {
                     sleepQuiet(3000L);
                     continue;
                 }
                 String url = AppState.BASE_URL + (isAdmin ? "/api/admin/events" : "/api/users/events");
                 backoffMs = 2000L;
-                stream(url, cookies);
+                stream(url);
             } catch (Exception ignored) {}
 
             if (!started) break;
@@ -82,7 +81,7 @@ public final class ForegroundSseClient {
         }
     }
 
-    private void stream(String sseUrl, String cookies) throws Exception {
+    private void stream(String sseUrl) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(sseUrl).openConnection();
         activeConn = conn;
         try {
@@ -91,7 +90,7 @@ public final class ForegroundSseClient {
             conn.setReadTimeout(70000);
             conn.setRequestProperty("Accept", "text/event-stream");
             conn.setRequestProperty("Cache-Control", "no-cache");
-            conn.setRequestProperty("Cookie", cookies);
+            ApiClient.applyAuthHeaders(appCtx, conn);
             conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
 
             if (conn.getResponseCode() != 200) return;
