@@ -1,6 +1,6 @@
 # Build outputs & binaries
-build/
-dist/
+/build/
+/dist/
 desktop/node_modules/
 desktop/dist/
 desktop/build/*
