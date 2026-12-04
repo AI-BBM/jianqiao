@@ -68,8 +68,13 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
-        public void onSubmitUser(String phone, String nickname) {
-            act.performUserLogin(phone, nickname);
+        public void onRequestSmsCode(String phone) {
+            act.performRequestSmsCode(phone);
+        }
+
+        @Override
+        public void onSubmitUserSms(String phone, String code, String nickname) {
+            act.performUserSmsLogin(phone, code, nickname);
         }
 
         @Override
@@ -271,36 +276,79 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
     }
 
-    private void performUserLogin(String phone, String nickname) {
+    private void performRequestSmsCode(String phone) {
+        loginView.setSmsSending(true);
+        ioPool.execute(() -> {
+            try {
+                Models.SmsSendResult res = ApiClient.sendUserSmsCode(MainActivity.this, phone);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    loginView.setSmsSending(false);
+                    int cd = res.effectiveCooldownSeconds();
+                    if (cd > 0) {
+                        loginView.startSmsCooldown(cd);
+                    }
+                    if (res.ok) {
+                        String masked = !res.phoneMasked.isEmpty() ? res.phoneMasked : phone;
+                        int mins = Math.max(1, res.expiresIn / 60);
+                        loginView.showInfo("验证码已发送至 " + masked + "，" + mins + " 分钟内有效");
+                    } else {
+                        loginView.showError(res.errorMessage);
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    loginView.setSmsSending(false);
+                    loginView.showError("网络异常：" + e.getMessage());
+                });
+            }
+        });
+    }
+
+    private void performUserSmsLogin(String phone, String code, String nickname) {
         loginView.setLoading(true);
         ioPool.execute(() -> {
             try {
-                ApiClient.HttpResult res = ApiClient.userIdentify(MainActivity.this, phone, nickname);
-                if (!res.isOk()) {
-                    String err = res.optErrorMessage("登录失败");
+                Models.SmsLoginResult res = ApiClient.userSmsLogin(MainActivity.this, phone, code, nickname);
+                if (!res.ok) {
                     uiHandler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
                         loginView.setLoading(false);
-                        loginView.showError(err);
+                        loginView.showError(res.errorMessage);
                     });
                     return;
                 }
                 Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
+                final Models.AuthState finalState = st.authenticated ? st : res.authState;
                 uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     loginView.setLoading(false);
-                    if (st.authenticated) {
-                        authState = st;
-                        enterAuthenticatedApp(st);
+                    if (finalState.authenticated) {
+                        authState = finalState;
+                        enterAuthenticatedApp(finalState);
                     } else {
                         loginView.showError("登录凭证校验失败，请重试");
                     }
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     loginView.setLoading(false);
                     loginView.showError("网络异常：" + e.getMessage());
                 });
             }
         });
+    }
+
+    private void handleAuthExpired(String message) {
+        if (isFinishing() || isDestroyed()) return;
+        ApiClient.clearSession(this);
+        authState = new Models.AuthState();
+        cachedRooms.clear();
+        ChatPushService.startOrReconnect(getApplicationContext(), true);
+        showLoginScreen();
+        loginView.showError(message != null && !message.trim().isEmpty() ? message : "登录状态已过期，请重新登录");
     }
 
     private void performAdminLogin(String staffName, String password) {
@@ -369,6 +417,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                         Toast.makeText(MainActivity.this, "会话列表已刷新", Toast.LENGTH_SHORT).show();
                     }
                 });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> handleAuthExpired(e.getMessage()));
             } catch (Exception e) {
                 uiHandler.post(() -> {
                     if (showToast) {
@@ -446,6 +496,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                         markRoomReadAsync(roomToken, latestId);
                     }
                 });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> handleAuthExpired(e.getMessage()));
             } catch (Exception e) {
                 uiHandler.post(() -> Toast.makeText(MainActivity.this, "加载消息失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
             }
@@ -496,6 +548,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     } else {
                         loadRoomMessages(roomToken, 0L, false);
                     }
+                });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> {
+                    chatView.setSending(false);
+                    handleAuthExpired(e.getMessage());
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> {
@@ -549,6 +606,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     } else {
                         loadRoomMessages(roomToken, 0L, false);
                     }
+                });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> {
+                    chatView.setSending(false);
+                    handleAuthExpired(e.getMessage());
                 });
             } catch (Exception e) {
                 uiHandler.post(() -> {
@@ -631,6 +693,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 return;
             }
         }
+    }
+
+    @Override
+    public void onAuthExpired() {
+        handleAuthExpired("登录状态已过期，请重新登录");
     }
 
     @Override
@@ -761,6 +828,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        if (loginView != null) loginView.destroy();
         if (sseClient != null) sseClient.stop();
         if (chatView != null) chatView.destroy();
         ioPool.shutdownNow();
