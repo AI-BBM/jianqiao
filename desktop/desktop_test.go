@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -274,6 +275,9 @@ func TestDesktopBrandJianqiaoAndVersion(t *testing.T) {
 	}
 	if !strings.Contains(setupHTML, "客户手机验证码登录") {
 		t.Fatalf("setupHTML missing 客户手机验证码登录 tab")
+	}
+	if !strings.Contains(setupHTML, "手机扫码登录") {
+		t.Fatalf("setupHTML missing 手机扫码登录 tab")
 	}
 }
 
@@ -623,5 +627,259 @@ func TestListenerUserModeSSEAndAuthExpired(t *testing.T) {
 	case <-expiredCh:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected expired status detail on 401")
+	}
+}
+
+func TestSetupServerQrLoginAdminAndUser(t *testing.T) {
+	fakePNG := []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4}
+	statusStep := 0
+	currentRole := "admin"
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/qr/create":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":           true,
+				"qr_id":        "qr_test_12345678",
+				"poll_secret":  "sec_never_expose_to_browser",
+				"qr_content":   "jianqiao://qr-login?id=qr_test_12345678",
+				"qr_image_url": "/api/auth/qr/image?qr_id=qr_test_12345678&poll_secret=sec_never_expose_to_browser",
+				"expires_in":   120,
+			})
+		case "/api/auth/qr/image":
+			if r.URL.Query().Get("qr_id") != "qr_test_12345678" || r.URL.Query().Get("poll_secret") != "sec_never_expose_to_browser" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(fakePNG)
+		case "/api/auth/qr/status":
+			if r.URL.Query().Get("poll_secret") != "sec_never_expose_to_browser" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			statusStep++
+			switch statusStep {
+			case 1:
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": "pending", "expires_in": 115})
+			case 2:
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "status": "scanned", "expires_in": 110, "role": currentRole, "display_name": "小旭"})
+			default:
+				if currentRole == "admin" {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"ok":            true,
+						"status":        "confirmed",
+						"role":          "admin",
+						"session_token": "adm_qr_secret_token_999",
+						"staff_name":    "小旭",
+					})
+				} else {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"ok":            true,
+						"status":        "confirmed",
+						"role":          "user",
+						"session_token": "usr_qr_secret_token_888",
+						"user": map[string]any{
+							"user_id":      "u_qr_7",
+							"phone_masked": "138****8000",
+							"nickname":     "李四",
+						},
+					})
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	var applied Config
+	srv, err := StartSetupServer(DefaultConfig(), func(c Config) error {
+		applied = c
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StartSetupServer: %v", err)
+	}
+
+	// 1. Create QR
+	createResp, err := http.Post(srv.URL()+"/api/qr/create", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("qr create failed: %v", err)
+	}
+	createRaw, _ := io.ReadAll(createResp.Body)
+	_ = createResp.Body.Close()
+	if createResp.StatusCode != http.StatusOK {
+		t.Fatalf("qr create status=%d body=%s", createResp.StatusCode, string(createRaw))
+	}
+	if strings.Contains(string(createRaw), "sec_never_expose_to_browser") {
+		t.Fatalf("poll_secret must not be leaked to browser: %s", string(createRaw))
+	}
+	var createOut map[string]any
+	_ = json.Unmarshal(createRaw, &createOut)
+	qrID, _ := createOut["qr_id"].(string)
+	imgPath, _ := createOut["qr_image_url"].(string)
+	if qrID != "qr_test_12345678" || !strings.HasPrefix(imgPath, "/api/qr/image?") {
+		t.Fatalf("unexpected qr create out: %v", createOut)
+	}
+
+	// 2. Fetch QR image PNG via proxy
+	imgResp, err := http.Get(srv.URL() + imgPath)
+	if err != nil {
+		t.Fatalf("qr image proxy failed: %v", err)
+	}
+	imgBytes, _ := io.ReadAll(imgResp.Body)
+	_ = imgResp.Body.Close()
+	if imgResp.StatusCode != http.StatusOK || !strings.HasPrefix(imgResp.Header.Get("Content-Type"), "image/png") || len(imgBytes) != len(fakePNG) {
+		t.Fatalf("unexpected qr image response: status=%d ct=%q len=%d", imgResp.StatusCode, imgResp.Header.Get("Content-Type"), len(imgBytes))
+	}
+
+	// 3. Poll pending -> scanned -> confirmed (admin)
+	for _, wantStatus := range []string{"pending", "scanned", "confirmed"} {
+		stResp, err := http.Get(srv.URL() + "/api/qr/status?qr_id=" + qrID + "&sound_enabled=true&auto_start=false")
+		if err != nil {
+			t.Fatalf("qr status failed: %v", err)
+		}
+		stRaw, _ := io.ReadAll(stResp.Body)
+		_ = stResp.Body.Close()
+		if strings.Contains(string(stRaw), "adm_qr_secret_token_999") || strings.Contains(string(stRaw), "session_token") {
+			t.Fatalf("session_token must NEVER be leaked to browser: %s", string(stRaw))
+		}
+		var stOut map[string]any
+		_ = json.Unmarshal(stRaw, &stOut)
+		if stOut["status"] != wantStatus {
+			t.Fatalf("expected status %q, got %v", wantStatus, stOut)
+		}
+	}
+	if applied.Mode != ModeAdmin || applied.AdminSessionToken != "adm_qr_secret_token_999" || applied.AdminStaffName != "小旭" || !applied.IsReady() {
+		t.Fatalf("unexpected applied admin QR config: %+v", applied)
+	}
+
+	// 4. Repeat QR flow for role == "user"
+	currentRole = "user"
+	statusStep = 2 // next poll goes straight to confirmed
+	createResp2, err := http.Post(srv.URL()+"/api/qr/create", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("qr create user failed: %v", err)
+	}
+	_ = createResp2.Body.Close()
+	stResp2, err := http.Get(srv.URL() + "/api/qr/status?qr_id=" + qrID + "&sound_enabled=true&auto_start=true")
+	if err != nil {
+		t.Fatalf("qr status user failed: %v", err)
+	}
+	stRaw2, _ := io.ReadAll(stResp2.Body)
+	_ = stResp2.Body.Close()
+	if strings.Contains(string(stRaw2), "usr_qr_secret_token_888") || strings.Contains(string(stRaw2), "session_token") {
+		t.Fatalf("user session_token must NEVER be leaked to browser: %s", string(stRaw2))
+	}
+	if applied.Mode != ModeUser || applied.UserSessionToken != "usr_qr_secret_token_888" || applied.UserPhoneMasked != "138****8000" || applied.UserNickname != "李四" || applied.UserID != "u_qr_7" {
+		t.Fatalf("unexpected applied user QR config: %+v", applied)
+	}
+}
+
+func TestListenerAdminModeXAdminSessionAndExpired(t *testing.T) {
+	const (
+		adminToken = "adm_qr_sse_tok"
+		roomToken  = "aabbccddeeff001122334455"
+	)
+
+	adminEvents := make(chan string, 4)
+	connected := make(chan struct{}, 1)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/admin/events" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Admin-Session") != adminToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case payload := <-adminEvents:
+				_, _ = fmt.Fprint(w, payload)
+				flusher.Flush()
+			}
+		}
+	}))
+	defer ts.Close()
+
+	gotCh := make(chan Notification, 2)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	listener := NewListener(Config{}, func(n Notification) {
+		gotCh <- n
+	}, nil)
+	listener.Restart(ctx, Config{
+		Mode:              ModeAdmin,
+		ServerURL:         ts.URL,
+		AdminSessionToken: adminToken,
+		AdminStaffName:    "小旭",
+	})
+	defer listener.Stop()
+
+	select {
+	case <-connected:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for admin X-Admin-Session SSE connection")
+	}
+
+	ev, _ := json.Marshal(map[string]any{
+		"room_token": roomToken,
+		"room_name":  "扫码管理员测试群",
+		"message": map[string]any{
+			"id":          301,
+			"sender_role": "customer",
+			"sender_name": "客户甲",
+			"content":     "收到扫码登录测试消息",
+		},
+	})
+	adminEvents <- "event: message\ndata: " + string(ev) + "\n\n"
+
+	select {
+	case n := <-gotCh:
+		if n.MsgID != 301 || n.RoomName != "扫码管理员测试群" {
+			t.Fatalf("unexpected admin X-Admin-Session notification: %+v", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for admin X-Admin-Session notification")
+	}
+
+	// Verify 401 with expired AdminSessionToken triggers onAuthExpired
+	expiredCalled := make(chan struct{}, 1)
+	l2 := NewListener(Config{}, nil, nil)
+	l2.SetOnAuthExpired(func() {
+		select {
+		case expiredCalled <- struct{}{}:
+		default:
+		}
+	})
+	l2.Restart(ctx, Config{
+		Mode:              ModeAdmin,
+		ServerURL:         ts.URL,
+		AdminSessionToken: "expired_adm_tok",
+	})
+	defer l2.Stop()
+
+	select {
+	case <-expiredCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected onAuthExpired callback for expired admin session token")
 	}
 }

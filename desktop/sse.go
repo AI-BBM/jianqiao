@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
-var errUserAuthExpired = errors.New("HTTP 401 user session expired")
+var (
+	errUserAuthExpired  = errors.New("HTTP 401 user session expired")
+	errAdminAuthExpired = errors.New("HTTP 401 admin session expired")
+)
 
 type Notification struct {
 	MsgID      int64
@@ -104,9 +107,13 @@ func (l *Listener) runLoop(ctx context.Context, cfg Config) {
 		if ctx.Err() != nil {
 			return
 		}
-		if errors.Is(err, errUserAuthExpired) {
+		if errors.Is(err, errUserAuthExpired) || errors.Is(err, errAdminAuthExpired) {
 			if l.onStatus != nil {
-				l.onStatus(false, "登录已过期，请重新验证码登录")
+				if errors.Is(err, errAdminAuthExpired) {
+					l.onStatus(false, "管理员会话已过期，请重新扫码或密码登录")
+				} else {
+					l.onStatus(false, "登录已过期，请重新扫码或验证码登录")
+				}
 			}
 			l.mu.RLock()
 			cb := l.onAuthExpired
@@ -247,18 +254,24 @@ func (l *Listener) consumeAdminSSE(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(cfg.AdminPassword) != "" {
-		req.Header.Set("X-Admin-Password", cfg.AdminPassword)
+	hasAdminSession := strings.TrimSpace(cfg.AdminSessionToken) != ""
+	hasAdminPwd := strings.TrimSpace(cfg.AdminPassword) != ""
+	if hasAdminSession {
+		tok := strings.TrimSpace(cfg.AdminSessionToken)
+		req.Header.Set("X-Admin-Session", tok)
+		req.Header.Set("Cookie", "webchat_admin_session="+tok)
 	}
-	if strings.TrimSpace(cfg.AdminSessionToken) != "" {
-		req.Header.Set("X-Admin-Session", strings.TrimSpace(cfg.AdminSessionToken))
-		req.Header.Set("Cookie", "webchat_admin_session="+strings.TrimSpace(cfg.AdminSessionToken))
+	if hasAdminPwd {
+		req.Header.Set("X-Admin-Password", cfg.AdminPassword)
 	}
 	resp, err := l.client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized && hasAdminSession && !hasAdminPwd {
+		return errAdminAuthExpired
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -268,9 +281,21 @@ func (l *Listener) consumeAdminSSE(ctx context.Context, cfg Config) error {
 
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	eventType := "message"
 	for sc.Scan() {
 		line := sc.Text()
+		if line == "" {
+			eventType = "message"
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(line[6:])
+			continue
+		}
 		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		if strings.EqualFold(eventType, "read") {
 			continue
 		}
 		raw := strings.TrimSpace(line[5:])
@@ -291,8 +316,12 @@ func (l *Listener) consumeAdminSSE(ctx context.Context, cfg Config) error {
 			continue
 		}
 		// Optionally suppress self-sent staff notifications
-		if ev.Message.SenderRole == "staff" && strings.TrimSpace(cfg.IgnoreStaffName) != "" &&
-			strings.EqualFold(strings.TrimSpace(ev.Message.SenderName), strings.TrimSpace(cfg.IgnoreStaffName)) {
+		ignoreName := strings.TrimSpace(cfg.IgnoreStaffName)
+		if ignoreName == "" {
+			ignoreName = strings.TrimSpace(cfg.AdminStaffName)
+		}
+		if ev.Message.SenderRole == "staff" && ignoreName != "" &&
+			strings.EqualFold(strings.TrimSpace(ev.Message.SenderName), ignoreName) {
 			continue
 		}
 		target := strings.TrimSpace(ev.RoomURL)
