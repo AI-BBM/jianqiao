@@ -99,8 +99,8 @@
   2. 检查接口返回的 `last_read_msg_id`、`unread_count`、`is_frequent`、`last_sender_*`（如 `last_sender_name`、`last_sender_role`）字段，以及「常用」与「不常用」两个分区的会话归类和摘要信息（`last_preview`、`last_message_at`、最后发送人）。
 - **预期结果**：
   1. `GET /api/admin/rooms` 正确返回 `last_read_msg_id`、`unread_count`、`is_frequent`、`last_sender_*` 字段；归档会话（`archived == true`）不出现在默认列表中。
-  2. 满足 `is_frequent == true` 或 `message_count > 0 || unread_count > 0` 或本地置顶的会话归入「常用」分区，其余归入「不常用」分区。
-  3. 两个分区均能正常展开/滚动并展示最新消息预览、发送人及发送时间。
+  2. 满足 `is_frequent == true` 或 `message_count > 0 || unread_count > 0` 或本地置顶的会话归入「常用」分区，其余归入「不常用」分区；长按会话条目可切换本地常用置顶状态（提示「已置入常用会话」/「已取消常用置顶」）。
+  3. 两个分区均能正常展开/滚动并展示分区标题统计（如 `常用会话 (N)`、`未读 X`）及最新消息预览（`last_sender_name: last_preview`）与发送时间。
 
 #### TC-ROOM-02：常用 & 不常用两区未读小红点与 `99+` 条数展示
 - **前置条件**：构造或准备以下三类未读数会话，且分别出现在「常用」与「不常用」分区中：
@@ -239,8 +239,8 @@
 - **检查项**：
   1. 源码审查：`android/src/cn/aibbm/webchat/MainActivity.java` 及新增 `DocumentViewerActivity` 等代码中无任何 `WebView` 引用与第三方 JAR 依赖；不再通过 `POST /api/users/identify` 免验证码直登。
   2. 安全红线审查：仓库内无任何阿里云短信密钥（AccessKey / Secret）或直连阿里云 API 的代码，所有短信请求统一发往 `https://chat.aibbm.cn`。
-  3. 既有组件保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常（后台消息通知、开机自启接收、版本更新检查、附件 URI 共享）。
-  4. 本地与 CI 编译/测试：执行 `android/build.ps1` 与 GitHub Actions CI（`aapt2` + `javac`）均零错误通过（若仓库接入 Gradle 单元测试则同步执行 `./gradlew testDebugUnitTest assembleDebug`）。
+  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话。
+  4. 本地与 CI 编译/测试：执行 `android/build.ps1` 与 GitHub Actions CI（`aapt2` + `javac`）均零错误通过（若后续引入 Gradle 单元测试则同步执行 `./gradlew testDebugUnitTest assembleDebug`）。
   5. Release 发版包验证：下载 CI 产出的 Release APK 在真机（Android 8.0+ / SDK 26+）安装、覆盖安装及冷启动运行正常。
 
 ---
@@ -283,4 +283,4 @@
 - **检查项**：
   1. 向后兼容：原有「客户单群 URL 模式」与「团队全部项目模式（管理员密码）」100% 正常工作，管理员登录兼容 `X-Admin-Session` / `X-Admin-Password`。
   2. 安全红线审查：`desktop/` 代码库中严禁出现任何阿里云短信密钥或直连阿里云接口逻辑。
-  3. 自动化测试与打包：在 `desktop/` 目录执行 `go test ./...` 全部通过（覆盖配置读写、验证码转发代理与 SSE 鉴权头）；执行 Windows 打包脚本（`desktop/build.ps1`）成功产出可执行文件。
+  3. 自动化测试与打包：在 `desktop/` 目录执行 `go vet ./...` 与 `go test -v -count=1 ./...` 全部通过（覆盖配置读写、验证码转发代理与 SSE 鉴权头）；执行 Windows 打包脚本（`desktop/build.ps1`）成功产出带图标与 PE VersionInfo 的 `jianqiao-desktop.exe`。
