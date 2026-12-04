@@ -1,27 +1,86 @@
 import { stripMarkdownToPreview } from './markdown.js';
 import { mentionsCurrentUser } from './mentions.js';
 
-export const TAB_ALL = 'all';
-export const TAB_FREQUENT = 'frequent';
-export const TAB_INFREQUENT = 'infrequent';
+export const PINNED_STORAGE_KEY = 'jianqiao_pinned_rooms_v1';
 
-const PINNED_STORAGE_KEY = 'jianqiao_pinned_rooms_v1';
+function normalizeUniqueTokens(iterable) {
+  const seen = new Set();
+  const list = [];
+  if (!iterable) return list;
+  for (const item of iterable) {
+    const tok = String(item || '').trim();
+    if (!tok || seen.has(tok)) continue;
+    seen.add(tok);
+    list.push(tok);
+  }
+  return list;
+}
 
-export function loadPinnedRoomTokens(storage = globalThis.localStorage) {
+/**
+ * Loads pinned room tokens ordered newest-pinned-first (`index 0` = most recently pinned).
+ * Supports seamless lossless migration from legacy v1 plain JSON array format `["A", "B"]`
+ * (where later-pinned tokens were appended at the end) to v2 `{ version: 2, order: ["B", "A"] }`.
+ */
+export function loadPinnedRoomOrder(storage = globalThis.localStorage) {
   try {
     const raw = storage?.getItem(PINNED_STORAGE_KEY);
-    if (!raw) return new Set();
-    const arr = JSON.parse(raw);
-    return new Set(Array.isArray(arr) ? arr.map((x) => String(x || '').trim()).filter(Boolean) : []);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      // Legacy v1 Set serialization stored insertion order (oldest -> newest); reverse so newest pin is first
+      return normalizeUniqueTokens([...parsed].reverse());
+    }
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.order)) {
+      return normalizeUniqueTokens(parsed.order);
+    }
+    return [];
   } catch {
-    return new Set();
+    return [];
   }
 }
 
-export function savePinnedRoomTokens(tokenSet, storage = globalThis.localStorage) {
+export function savePinnedRoomOrder(order = [], storage = globalThis.localStorage) {
   try {
-    storage?.setItem(PINNED_STORAGE_KEY, JSON.stringify(Array.from(tokenSet)));
+    const clean = normalizeUniqueTokens(order);
+    storage?.setItem(
+      PINNED_STORAGE_KEY,
+      JSON.stringify({
+        version: 2,
+        order: clean
+      })
+    );
   } catch {}
+}
+
+export function isRoomPinned(pinnedOrder, token) {
+  const clean = String(token || '').trim();
+  if (!clean || !pinnedOrder) return false;
+  if (Array.isArray(pinnedOrder)) {
+    return pinnedOrder.includes(clean);
+  }
+  if (typeof pinnedOrder.has === 'function') {
+    return pinnedOrder.has(clean);
+  }
+  return false;
+}
+
+/**
+ * Toggles pin state for `token`.
+ * - Pinning prepends `token` to index 0 (strictly ahead of all earlier pins, even within the same millisecond).
+ * - Unpinning removes `token` cleanly so it returns to the normal recency zone.
+ */
+export function togglePinnedRoomOrder(pinnedOrder = [], token) {
+  const clean = String(token || '').trim();
+  const list = normalizeUniqueTokens(pinnedOrder);
+  if (!clean) {
+    return { pinned: false, order: list };
+  }
+  const idx = list.indexOf(clean);
+  if (idx >= 0) {
+    const next = list.filter((t) => t !== clean);
+    return { pinned: false, order: next };
+  }
+  return { pinned: true, order: [clean, ...list] };
 }
 
 export function getRoomDisplayName(room) {
@@ -33,13 +92,6 @@ export function getRoomDisplayName(room) {
   }
   const tok = String(room.token || '').trim();
   return tok ? `会话 ${tok.slice(0, 8)}` : '未命名会话';
-}
-
-export function isRoomFrequent(room, pinnedTokens = new Set()) {
-  if (!room) return false;
-  if (pinnedTokens && pinnedTokens.has(room.token)) return true;
-  if (typeof room.is_frequent === 'boolean') return room.is_frequent;
-  return Number(room.message_count || 0) > 0 || Number(room.unread_count || 0) > 0;
 }
 
 export function hasRoomPreview(room) {
@@ -122,52 +174,85 @@ export function formatMessageTime(raw) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function summarizeRoomTabs(rooms = [], pinnedTokens = new Set()) {
-  const summary = {
-    allCount: 0,
-    frequentCount: 0,
-    infrequentCount: 0,
-    allUnread: 0,
-    frequentUnread: 0,
-    infrequentUnread: 0
-  };
-  for (const r of rooms) {
-    if (!r || r.archived) continue;
-    const unread = Math.max(0, Number(r.unread_count || 0));
-    summary.allCount++;
-    summary.allUnread += unread;
-    if (isRoomFrequent(r, pinnedTokens)) {
-      summary.frequentCount++;
-      summary.frequentUnread += unread;
-    } else {
-      summary.infrequentCount++;
-      summary.infrequentUnread += unread;
-    }
-  }
-  return summary;
-}
-
-export function filterAndSortRooms(rooms = [], pinnedTokens = new Set(), tab = TAB_ALL, rawQuery = '') {
+/**
+ * WeChat two-zone sorting across all non-archived rooms:
+ * 1. Pinned zone (top): strictly ordered by reverse pin sequence (most recently pinned first).
+ * 2. Normal zone (below pinned): ordered by latest message timestamp descending.
+ */
+export function filterAndSortRooms(rooms = [], pinnedOrder = [], rawQuery = '') {
   const q = String(rawQuery || '').trim().toLowerCase();
+  const pinRankMap = new Map();
+  const normalizedPins = normalizeUniqueTokens(pinnedOrder);
+  normalizedPins.forEach((tok, idx) => {
+    pinRankMap.set(tok, idx);
+  });
+
   const filtered = [];
   for (const r of rooms) {
     if (!r || r.archived) continue;
-    const freq = isRoomFrequent(r, pinnedTokens);
-    if (tab === TAB_FREQUENT && !freq) continue;
-    if (tab === TAB_INFREQUENT && freq) continue;
     if (q) {
       const hay = `${getRoomDisplayName(r)} ${r.customer_name || ''} ${r.customer_phone || ''} ${formatRoomPreview(r)}`.toLowerCase();
       if (!hay.includes(q)) continue;
     }
     filtered.push(r);
   }
-  // Pinned rooms first, preserving recency order within each group
+
   return filtered.sort((a, b) => {
-    const pa = pinnedTokens.has(a.token) ? 1 : 0;
-    const pb = pinnedTokens.has(b.token) ? 1 : 0;
-    if (pa !== pb) return pb - pa;
-    return parseTimestampMs(b.last_message_at || b.updated_at) - parseTimestampMs(a.last_message_at || a.updated_at);
+    const rankA = pinRankMap.has(a.token) ? pinRankMap.get(a.token) : -1;
+    const rankB = pinRankMap.has(b.token) ? pinRankMap.get(b.token) : -1;
+    const aPinned = rankA >= 0;
+    const bPinned = rankB >= 0;
+    if (aPinned && bPinned) {
+      return rankA - rankB;
+    }
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+    const tsDiff =
+      parseTimestampMs(b.last_message_at || b.updated_at) -
+      parseTimestampMs(a.last_message_at || a.updated_at);
+    if (tsDiff !== 0) return tsDiff;
+    return Number(b.last_message_id || 0) - Number(a.last_message_id || 0);
   });
+}
+
+/**
+ * Updates a room's preview, timestamp, and unread count in-place (immutably)
+ * whenever a message is received via SSE or sent locally, ensuring the room
+ * immediately floats to the top of the normal zone.
+ */
+export function applyMessageToRoomList(
+  rooms = [],
+  roomToken,
+  msg,
+  { isViewingActive = false, isSelfSent = false, nowIso = new Date().toISOString() } = {}
+) {
+  const tok = String(roomToken || '').trim();
+  if (!tok || !msg || typeof msg !== 'object') return rooms;
+  const idx = rooms.findIndex((r) => r && r.token === tok);
+  if (idx < 0) return rooms;
+
+  const cur = rooms[idx];
+  const nextUnread = isViewingActive || isSelfSent ? 0 : Number(cur.unread_count || 0) + 1;
+  const preview =
+    String(msg.content || '').trim() ||
+    (msg.attachment_name ? `[附件] ${msg.attachment_name}` : cur.last_preview || '');
+  const timestamp = String(msg.created_at || '').trim() || nowIso;
+
+  const updated = {
+    ...cur,
+    last_preview: preview,
+    last_sender_name: msg.sender_name || cur.last_sender_name,
+    last_sender_role: msg.sender_role || cur.last_sender_role,
+    last_message_at: timestamp,
+    updated_at: timestamp,
+    last_message_id: Math.max(Number(cur.last_message_id || 0), Number(msg.id || 0)),
+    unread_count: nextUnread
+  };
+
+  const copy = [...rooms];
+  copy[idx] = updated;
+  return copy;
 }
 
 export function formatFileSize(bytes) {
