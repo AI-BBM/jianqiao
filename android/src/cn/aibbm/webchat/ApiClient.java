@@ -547,6 +547,24 @@ public final class ApiClient {
         return null;
     }
 
+    public static QrLoginContract.QrScanResult qrScan(Context ctx, String qrId, String asRole) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("qr_id", qrId != null ? qrId.trim() : "");
+        if (asRole != null && !asRole.trim().isEmpty()) {
+            payload.put("as_role", asRole.trim());
+        }
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/auth/qr/scan", payload.toString());
+        return QrLoginContract.parseScanResult(res.code, res.body);
+    }
+
+    public static QrLoginContract.QrConfirmResult qrConfirm(Context ctx, String qrId, boolean approve) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("qr_id", qrId != null ? qrId.trim() : "");
+        payload.put("approve", approve);
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/auth/qr/confirm", payload.toString());
+        return QrLoginContract.parseConfirmResult(res.code, res.body);
+    }
+
     public static Models.RoomInfo fetchRoomInfo(Context ctx, String roomToken) throws Exception {
         HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken), null);
         if (res.code == 401) {
