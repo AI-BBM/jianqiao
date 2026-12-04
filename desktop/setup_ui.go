@@ -7,19 +7,28 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
+type pendingQrSession struct {
+	qrID       string
+	pollSecret string
+	serverURL  string
+}
+
 // SetupServer exposes a tiny loopback-only HTML settings page so users can configure
-// customer SMS login / room URL / admin mode with zero CLI and no browser CORS issues.
+// QR login / customer SMS login / room URL / admin mode with zero CLI and no browser CORS issues.
 type SetupServer struct {
 	mu         sync.RWMutex
 	cfg        Config
 	url        string
 	onApply    func(Config) error
 	httpClient *http.Client
+	qrSessions map[string]pendingQrSession
 }
 
 func StartSetupServer(initial Config, onApply func(Config) error) (*SetupServer, error) {
@@ -32,6 +41,7 @@ func StartSetupServer(initial Config, onApply func(Config) error) (*SetupServer,
 		url:        "http://" + ln.Addr().String(),
 		onApply:    onApply,
 		httpClient: &http.Client{Timeout: 15 * time.Second},
+		qrSessions: make(map[string]pendingQrSession),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", s.handlePage)
@@ -40,6 +50,9 @@ func StartSetupServer(initial Config, onApply func(Config) error) (*SetupServer,
 	mux.HandleFunc("POST /api/sms/send", s.handleSmsSend)
 	mux.HandleFunc("POST /api/sms/login", s.handleSmsLogin)
 	mux.HandleFunc("POST /api/user/logout", s.handleUserLogout)
+	mux.HandleFunc("POST /api/qr/create", s.handleQrCreate)
+	mux.HandleFunc("GET /api/qr/image", s.handleQrImage)
+	mux.HandleFunc("GET /api/qr/status", s.handleQrStatus)
 	go func() { _ = http.Serve(ln, mux) }()
 	return s, nil
 }
@@ -81,12 +94,15 @@ func (s *SetupServer) handleGet(w http.ResponseWriter, _ *http.Request) {
 		"server_url":        c.ServerURL,
 		"room_url":          c.RoomURL,
 		"has_password":      c.AdminPassword != "" || c.AdminSessionToken != "",
+		"has_admin_session": c.AdminSessionToken != "",
+		"admin_staff_name":  c.AdminStaffName,
 		"ignore_staff_name": c.IgnoreStaffName,
 		"has_user_session":  c.UserSessionToken != "",
 		"user_phone_masked": c.UserPhoneMasked,
 		"user_nickname":     c.UserNickname,
 		"sound_enabled":     c.SoundEnabled,
 		"auto_start":        c.AutoStart,
+		"is_ready":          c.IsReady(),
 	})
 }
 
@@ -125,7 +141,7 @@ func (s *SetupServer) handlePost(w http.ResponseWriter, r *http.Request) {
 	if !next.IsReady() {
 		msg := "请填写完整的聊天室永久链接或管理密码"
 		if next.Mode == ModeUser {
-			msg = "请先通过手机号获取短信验证码完成登录"
+			msg = "请先通过手机号获取短信验证码或手机扫码完成登录"
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": msg})
 		return
@@ -136,6 +152,281 @@ func (s *SetupServer) handlePost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.UpdateConfig(next)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *SetupServer) handleQrCreate(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ServerURL  string `json:"server_url"`
+		DeviceName string `json:"device_name"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&in)
+
+	s.mu.RLock()
+	fallbackSrv := s.cfg.ServerURL
+	s.mu.RUnlock()
+	serverURL := normalizeServerURL(in.ServerURL, fallbackSrv)
+
+	devName := strings.TrimSpace(in.DeviceName)
+	if devName == "" {
+		host, _ := os.Hostname()
+		if strings.TrimSpace(host) != "" {
+			devName = "舰桥 Windows 桌面端 (" + strings.TrimSpace(host) + ")"
+		} else {
+			devName = "舰桥 Windows 桌面端"
+		}
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{
+		"client_type": "desktop",
+		"device_name": devName,
+	})
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, serverURL+"/api/auth/qr/create", bytes.NewReader(reqBody))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "构建扫码请求失败：" + err.Error()})
+		return
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "连接服务端失败：" + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(resp.StatusCode)
+		if len(raw) > 0 {
+			_, _ = w.Write(raw)
+		} else {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": fmt.Sprintf("创建二维码失败 (HTTP %d)", resp.StatusCode)})
+		}
+		return
+	}
+
+	var parsed struct {
+		OK         bool   `json:"ok"`
+		QrID       string `json:"qr_id"`
+		PollSecret string `json:"poll_secret"`
+		ExpiresIn  int    `json:"expires_in"`
+		Error      string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || !parsed.OK || strings.TrimSpace(parsed.QrID) == "" || strings.TrimSpace(parsed.PollSecret) == "" {
+		errMsg := parsed.Error
+		if errMsg == "" {
+			errMsg = "服务端二维码响应格式异常"
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": errMsg})
+		return
+	}
+
+	qrID := strings.TrimSpace(parsed.QrID)
+	s.mu.Lock()
+	if len(s.qrSessions) > 16 {
+		s.qrSessions = make(map[string]pendingQrSession)
+	}
+	s.qrSessions[qrID] = pendingQrSession{
+		qrID:       qrID,
+		pollSecret: strings.TrimSpace(parsed.PollSecret),
+		serverURL:  serverURL,
+	}
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"qr_id":        qrID,
+		"expires_in":   parsed.ExpiresIn,
+		"qr_image_url": "/api/qr/image?qr_id=" + url.QueryEscape(qrID),
+	})
+}
+
+func (s *SetupServer) handleQrImage(w http.ResponseWriter, r *http.Request) {
+	qrID := strings.TrimSpace(r.URL.Query().Get("qr_id"))
+	s.mu.RLock()
+	sess, ok := s.qrSessions[qrID]
+	s.mu.RUnlock()
+	if !ok || qrID == "" {
+		http.Error(w, "qr session not found", http.StatusNotFound)
+		return
+	}
+
+	target := sess.serverURL + "/api/auth/qr/image?qr_id=" + url.QueryEscape(sess.qrID) + "&poll_secret=" + url.QueryEscape(sess.pollSecret)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		http.Error(w, "request build failed", http.StatusBadGateway)
+		return
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		http.Error(w, "upstream image failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		http.Error(w, fmt.Sprintf("upstream HTTP %d", resp.StatusCode), resp.StatusCode)
+		return
+	}
+	ct := resp.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "image/png"
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 2<<20))
+}
+
+func (s *SetupServer) handleQrStatus(w http.ResponseWriter, r *http.Request) {
+	qrID := strings.TrimSpace(r.URL.Query().Get("qr_id"))
+	s.mu.RLock()
+	sess, ok := s.qrSessions[qrID]
+	prev := s.cfg
+	s.mu.RUnlock()
+	if !ok || qrID == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "expired"})
+		return
+	}
+
+	target := sess.serverURL + "/api/auth/qr/status?qr_id=" + url.QueryEscape(sess.qrID) + "&poll_secret=" + url.QueryEscape(sess.pollSecret)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "构建轮询请求失败"})
+		return
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "轮询服务端失败：" + err.Error()})
+		return
+	}
+	defer resp.Body.Close()
+
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode == http.StatusGone || resp.StatusCode == http.StatusNotFound {
+		s.mu.Lock()
+		delete(s.qrSessions, qrID)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "expired"})
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeJSON(w, resp.StatusCode, map[string]any{"ok": false, "error": fmt.Sprintf("查询扫码状态失败 (HTTP %d)", resp.StatusCode)})
+		return
+	}
+
+	var parsed struct {
+		OK           bool   `json:"ok"`
+		Status       string `json:"status"`
+		ExpiresIn    int    `json:"expires_in"`
+		Role         string `json:"role"`
+		DisplayName  string `json:"display_name"`
+		SessionToken string `json:"session_token"`
+		StaffName    string `json:"staff_name"`
+		Error        string `json:"error"`
+		User         struct {
+			UserID      string `json:"user_id"`
+			PhoneMasked string `json:"phone_masked"`
+			Nickname    string `json:"nickname"`
+		} `json:"user"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "扫码状态响应解析失败"})
+		return
+	}
+
+	status := strings.ToLower(strings.TrimSpace(parsed.Status))
+	switch status {
+	case "pending":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"status":     "pending",
+			"expires_in": parsed.ExpiresIn,
+		})
+	case "scanned":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"status":       "scanned",
+			"expires_in":   parsed.ExpiresIn,
+			"role":         parsed.Role,
+			"display_name": parsed.DisplayName,
+		})
+	case "cancelled", "expired":
+		s.mu.Lock()
+		delete(s.qrSessions, qrID)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"status": status,
+		})
+	case "confirmed":
+		s.mu.Lock()
+		delete(s.qrSessions, qrID)
+		s.mu.Unlock()
+
+		tok := strings.TrimSpace(parsed.SessionToken)
+		if tok == "" {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": "服务端未返回有效扫码会话凭证"})
+			return
+		}
+
+		next := prev
+		next.ServerURL = sess.serverURL
+		if qSound := strings.TrimSpace(r.URL.Query().Get("sound_enabled")); qSound != "" {
+			next.SoundEnabled = qSound == "true" || qSound == "1"
+		}
+		if qAuto := strings.TrimSpace(r.URL.Query().Get("auto_start")); qAuto != "" {
+			next.AutoStart = qAuto == "true" || qAuto == "1"
+		}
+
+		role := strings.ToLower(strings.TrimSpace(parsed.Role))
+		displayName := strings.TrimSpace(parsed.DisplayName)
+		if role == "admin" {
+			next.Mode = ModeAdmin
+			next.AdminSessionToken = tok
+			staff := strings.TrimSpace(parsed.StaffName)
+			if staff == "" {
+				staff = displayName
+			}
+			next.AdminStaffName = staff
+			if strings.TrimSpace(next.IgnoreStaffName) == "" && staff != "" {
+				next.IgnoreStaffName = staff
+			}
+			if displayName == "" {
+				displayName = next.DisplayAdminIdentity()
+			}
+		} else {
+			next.Mode = ModeUser
+			next.UserSessionToken = tok
+			next.UserID = strings.TrimSpace(parsed.User.UserID)
+			next.UserPhoneMasked = strings.TrimSpace(parsed.User.PhoneMasked)
+			next.UserNickname = strings.TrimSpace(parsed.User.Nickname)
+			if displayName == "" {
+				displayName = next.DisplayUserIdentity()
+			}
+		}
+
+		if err := s.onApply(next); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		s.UpdateConfig(next)
+
+		// Security: NEVER expose session_token in browser response!
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"status":       "confirmed",
+			"role":         role,
+			"display_name": displayName,
+		})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"status": status,
+		})
+	}
 }
 
 func (s *SetupServer) handleSmsSend(w http.ResponseWriter, r *http.Request) {
@@ -361,11 +652,11 @@ const setupHTML = `<!doctype html>
 <title>舰桥 · PC 托盘提醒设置</title>
 <style>
   body { margin:0; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:#f3f5f8; color:#0f172a; padding:24px; }
-  .card { max-width:500px; margin:0 auto; background:#fff; border:1px solid #e5e9f0; border-radius:16px; padding:24px; box-shadow:0 8px 24px rgba(15,23,42,.06); }
+  .card { max-width:540px; margin:0 auto; background:#fff; border:1px solid #e5e9f0; border-radius:16px; padding:24px; box-shadow:0 8px 24px rgba(15,23,42,.06); }
   h1 { font-size:18px; margin:0 0 6px; }
   .sub { font-size:13px; color:#64748b; margin:0 0 18px; line-height:1.5; }
-  .tabs { display:flex; gap:6px; margin-bottom:16px; }
-  .tab { flex:1; padding:9px 6px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc; cursor:pointer; font-weight:600; font-size:12px; color:#475569; }
+  .tabs { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:16px; }
+  .tab { padding:8px 4px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc; cursor:pointer; font-weight:600; font-size:12px; color:#475569; text-align:center; }
   .tab.active { background:#f0fdfa; border-color:#0f766e; color:#0f766e; }
   .field { margin-bottom:12px; }
   label { display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:5px; }
@@ -375,10 +666,16 @@ const setupHTML = `<!doctype html>
   .row input { flex:1; }
   .btn-sms { white-space:nowrap; padding:9px 14px; border:none; border-radius:10px; background:#0f766e; color:#fff; font-size:13px; font-weight:600; cursor:pointer; }
   .btn-sms:disabled { opacity:.55; cursor:not-allowed; }
+  .qr-wrap { text-align:center; padding:12px 0 6px; }
+  .qr-frame { width:220px; height:220px; margin:0 auto 12px; border:1px solid #e2e8f0; border-radius:12px; background:#fff; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative; }
+  .qr-frame img { width:212px; height:212px; display:block; }
+  .qr-state { font-size:13px; color:#334155; margin-bottom:10px; line-height:1.5; }
+  .qr-state.ok { color:#0f766e; font-weight:600; }
+  .qr-state.err { color:#dc2626; }
   .session-box { background:#f0fdfa; border:1px solid #99f6e4; border-radius:10px; padding:12px; margin-bottom:12px; font-size:13px; color:#115e59; }
   .session-actions { display:flex; gap:8px; margin-top:8px; }
-  .btn-ghost { padding:6px 10px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; color:#334155; font-size:12px; font-weight:600; cursor:pointer; }
-  .btn-danger { padding:6px 10px; border:1px solid #fecaca; border-radius:8px; background:#fef2f2; color:#dc2626; font-size:12px; font-weight:600; cursor:pointer; }
+  .btn-ghost { padding:6px 12px; border:1px solid #cbd5e1; border-radius:8px; background:#fff; color:#334155; font-size:12px; font-weight:600; cursor:pointer; }
+  .btn-danger { padding:6px 12px; border:1px solid #fecaca; border-radius:8px; background:#fef2f2; color:#dc2626; font-size:12px; font-weight:600; cursor:pointer; }
   .chk { display:flex; align-items:center; gap:8px; margin:10px 0; font-size:13px; }
   .btn { width:100%; margin-top:12px; padding:10px; border:none; border-radius:10px; background:#0f766e; color:#fff; font-size:14px; font-weight:600; cursor:pointer; }
   .btn:hover { background:#0d625b; }
@@ -393,12 +690,28 @@ const setupHTML = `<!doctype html>
   <h1>舰桥 · PC 托盘提醒设置</h1>
   <p class="sub">保存后程序将在右下角托盘安静运行，收到新消息自动弹 Windows 系统通知并响铃，点击通知直达聊天室。</p>
   <div class="tabs">
-    <button class="tab active" id="tabUser" type="button">客户手机验证码登录</button>
+    <button class="tab active" id="tabQr" type="button">手机扫码登录</button>
+    <button class="tab" id="tabUser" type="button">客户手机验证码登录</button>
     <button class="tab" id="tabRoom" type="button">客户单群模式</button>
     <button class="tab" id="tabAdmin" type="button">团队全部项目模式</button>
   </div>
 
-  <div id="userBox">
+  <div id="qrBox">
+    <div class="field">
+      <label>服务端地址</label>
+      <input id="qrServerURL" type="text" value="https://chat.aibbm.cn">
+    </div>
+    <div class="qr-wrap">
+      <div class="qr-frame">
+        <img id="qrImg" class="hidden" alt="舰桥扫码登录二维码">
+        <span id="qrPlaceholder" style="font-size:12px;color:#94a3b8;">正在生成二维码...</span>
+      </div>
+      <div id="qrStateText" class="qr-state">请打开手机「舰桥」App，点击右上角「扫一扫」扫描二维码一键登录</div>
+      <button class="btn-ghost" id="qrRefreshBtn" type="button">刷新二维码</button>
+    </div>
+  </div>
+
+  <div id="userBox" class="hidden">
     <div id="userSessionBox" class="session-box hidden">
       <div id="userSessionText">已登录客户账号</div>
       <div class="session-actions">
@@ -453,15 +766,17 @@ const setupHTML = `<!doctype html>
 
   <label class="chk"><input id="soundChk" type="checkbox" checked> 开启新消息提示音</label>
   <label class="chk"><input id="autoChk" type="checkbox" checked> 开机自动启动（托盘静默常驻）</label>
-  <button class="btn" id="saveBtn" type="button">登录并立即生效</button>
+  <button class="btn hidden" id="saveBtn" type="button">保存并立即生效</button>
   <div class="msg hidden" id="statusMsg"></div>
 </div>
 <script>
-let mode = 'user';
+let mode = 'qr';
 let hasUserSession = false;
 let reauthOpen = false;
 let cooldownSec = 0;
 let cooldownTimer = null;
+let activeQrId = '';
+let qrPollTimer = null;
 const $ = id => document.getElementById(id);
 
 function showMsg(text, isErr) {
@@ -471,26 +786,120 @@ function showMsg(text, isErr) {
   el.textContent = text;
 }
 
+function stopQrPoll() {
+  if (qrPollTimer) {
+    clearInterval(qrPollTimer);
+    qrPollTimer = null;
+  }
+}
+
+function setQrState(text, cls) {
+  const el = $('qrStateText');
+  el.className = 'qr-state' + (cls ? (' ' + cls) : '');
+  el.textContent = text;
+}
+
+async function createAndStartQr() {
+  stopQrPoll();
+  activeQrId = '';
+  $('qrImg').classList.add('hidden');
+  $('qrPlaceholder').classList.remove('hidden');
+  $('qrPlaceholder').textContent = '正在生成二维码...';
+  setQrState('正在向服务端申请登录二维码...', '');
+  try {
+    const res = await fetch('/api/qr/create', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ server_url: $('qrServerURL').value.trim() })
+    });
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      $('qrPlaceholder').textContent = '二维码生成失败';
+      setQrState(d.error || '生成二维码失败，请点击刷新重试', 'err');
+      return;
+    }
+    activeQrId = d.qr_id;
+    $('qrImg').src = d.qr_image_url + '&t=' + Date.now();
+    $('qrImg').classList.remove('hidden');
+    $('qrPlaceholder').classList.add('hidden');
+    setQrState('请使用手机「舰桥」App 扫一扫登录（有效时间 ' + (d.expires_in || 120) + ' 秒）', '');
+    qrPollTimer = setInterval(pollQrStatus, 2000);
+  } catch (e) {
+    $('qrPlaceholder').textContent = '网络异常';
+    setQrState('网络异常：' + e.message, 'err');
+  }
+}
+
+async function pollQrStatus() {
+  if (!activeQrId || mode !== 'qr') return;
+  try {
+    const qs = new URLSearchParams({
+      qr_id: activeQrId,
+      sound_enabled: $('soundChk').checked ? 'true' : 'false',
+      auto_start: $('autoChk').checked ? 'true' : 'false',
+    });
+    const res = await fetch('/api/qr/status?' + qs.toString());
+    const d = await res.json();
+    if (!res.ok || !d.ok) {
+      return;
+    }
+    if (d.status === 'pending') {
+      const rem = d.expires_in ? ('（剩余 ' + d.expires_in + ' 秒）') : '';
+      setQrState('等待手机「舰桥」App 扫码登录' + rem, '');
+    } else if (d.status === 'scanned') {
+      const who = d.display_name ? ('（' + d.display_name + '）') : '';
+      setQrState('✅ 手机已扫码' + who + '，请在手机端点击「确认登录」', 'ok');
+    } else if (d.status === 'confirmed') {
+      stopQrPoll();
+      activeQrId = '';
+      const roleLabel = d.role === 'admin' ? '管理员' : '客户';
+      const who = d.display_name ? (roleLabel + ' · ' + d.display_name) : roleLabel;
+      setQrState('🎉 扫码登录成功（' + who + '）！托盘提醒已生效，可以直接关闭此窗口。', 'ok');
+      showMsg('✅ 已通过手机扫码登录为 ' + who + '，托盘后台监听已立即生效！', false);
+    } else if (d.status === 'cancelled') {
+      stopQrPoll();
+      activeQrId = '';
+      setQrState('手机端已取消本次登录，请点击下方「刷新二维码」重新扫码', 'err');
+    } else if (d.status === 'expired') {
+      stopQrPoll();
+      activeQrId = '';
+      setQrState('二维码已过期，请点击下方「刷新二维码」重新获取', 'err');
+    }
+  } catch (_) {}
+}
+
 function updateUserPanel() {
   const showLoggedIn = hasUserSession && !reauthOpen;
   $('userSessionBox').classList.toggle('hidden', !hasUserSession);
   $('userFormBox').classList.toggle('hidden', showLoggedIn);
-  if (mode === 'user') {
-    $('saveBtn').textContent = showLoggedIn ? '保存提醒设置' : '验证码登录并生效';
+  if (mode === 'qr') {
+    $('saveBtn').classList.add('hidden');
   } else {
-    $('saveBtn').textContent = '保存并立即生效';
+    $('saveBtn').classList.remove('hidden');
+    if (mode === 'user') {
+      $('saveBtn').textContent = showLoggedIn ? '保存提醒设置' : '验证码登录并生效';
+    } else {
+      $('saveBtn').textContent = '保存并立即生效';
+    }
   }
 }
 
 function setMode(m) {
-  mode = (m === 'admin' || m === 'user') ? m : 'room';
+  mode = (m === 'qr' || m === 'admin' || m === 'user') ? m : 'room';
+  $('tabQr').classList.toggle('active', mode === 'qr');
   $('tabUser').classList.toggle('active', mode === 'user');
   $('tabRoom').classList.toggle('active', mode === 'room');
   $('tabAdmin').classList.toggle('active', mode === 'admin');
+  $('qrBox').classList.toggle('hidden', mode !== 'qr');
   $('userBox').classList.toggle('hidden', mode !== 'user');
   $('roomBox').classList.toggle('hidden', mode !== 'room');
   $('adminBox').classList.toggle('hidden', mode !== 'admin');
   updateUserPanel();
+  if (mode === 'qr') {
+    if (!activeQrId) createAndStartQr();
+  } else {
+    stopQrPoll();
+  }
 }
 
 function startCooldown(sec) {
@@ -516,9 +925,11 @@ function startCooldown(sec) {
   }, 1000);
 }
 
+$('tabQr').onclick = () => setMode('qr');
 $('tabUser').onclick = () => setMode('user');
 $('tabRoom').onclick = () => setMode('room');
 $('tabAdmin').onclick = () => setMode('admin');
+$('qrRefreshBtn').onclick = () => createAndStartQr();
 $('reauthBtn').onclick = () => { reauthOpen = true; updateUserPanel(); };
 
 $('logoutBtn').onclick = async () => {
@@ -531,7 +942,7 @@ $('logoutBtn').onclick = async () => {
   hasUserSession = false;
   reauthOpen = true;
   updateUserPanel();
-  showMsg('已退出并清除本地客户会话，可重新输入手机号验证登录。', false);
+  showMsg('已退出并清除本地客户会话，可重新输入手机号验证登录或切换手机扫码登录。', false);
 };
 
 $('sendSmsBtn').onclick = async () => {
@@ -577,14 +988,16 @@ function applyLoadedConfig(c) {
   reauthOpen = !hasUserSession;
   const label = [c.user_nickname, c.user_phone_masked].filter(Boolean).join(' · ') || '已登录客户账号';
   $('userSessionText').textContent = '当前已登录：' + label;
-  $('userServerURL').value = c.server_url || 'https://chat.aibbm.cn';
+  const srv = c.server_url || 'https://chat.aibbm.cn';
+  $('qrServerURL').value = srv;
+  $('userServerURL').value = srv;
   $('userNickname').value = c.user_nickname || '';
   $('roomURL').value = c.room_url || '';
-  $('serverURL').value = c.server_url || 'https://chat.aibbm.cn';
+  $('serverURL').value = srv;
   $('ignoreStaff').value = c.ignore_staff_name || '';
   $('soundChk').checked = !!c.sound_enabled;
   $('autoChk').checked = !!c.auto_start;
-  setMode(c.mode || 'room');
+  setMode(c.is_ready ? (c.mode || 'room') : 'qr');
 }
 
 fetch('/api/config').then(r => r.json()).then(applyLoadedConfig);

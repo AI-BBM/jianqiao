@@ -21,7 +21,8 @@ type Config struct {
 	ServerURL         string `json:"server_url"`                    // e.g. https://chat.aibbm.cn
 	RoomURL           string `json:"room_url"`                      // e.g. https://chat.aibbm.cn/r/<token>
 	AdminPassword     string `json:"admin_password"`                // used in ModeAdmin
-	AdminSessionToken string `json:"admin_session_token,omitempty"` // optional X-Admin-Session compatibility
+	AdminSessionToken string `json:"admin_session_token,omitempty"` // used in ModeAdmin (X-Admin-Session via QR login)
+	AdminStaffName    string `json:"admin_staff_name,omitempty"`    // staff name returned by QR admin login
 	IgnoreStaffName   string `json:"ignore_staff_name"`             // optional: skip notifying on own staff messages
 	UserSessionToken  string `json:"user_session_token,omitempty"`  // used in ModeUser (X-User-Session)
 	UserID            string `json:"user_id,omitempty"`             // used to suppress self-sent customer messages
@@ -103,6 +104,16 @@ func (c Config) DisplayUserIdentity() string {
 		return s
 	}
 	return "客户"
+}
+
+func (c Config) DisplayAdminIdentity() string {
+	if s := strings.TrimSpace(c.AdminStaffName); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.IgnoreStaffName); s != "" {
+		return s
+	}
+	return "管理员"
 }
 
 func (c Config) DefaultTargetURL() string {
