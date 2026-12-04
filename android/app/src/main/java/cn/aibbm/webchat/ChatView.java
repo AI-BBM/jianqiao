@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.AbsListView;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -198,6 +199,11 @@ public final class ChatView extends LinearLayout {
     private String roomToken = "";
     private boolean isAdmin = false;
     private boolean hasMore = false;
+    private boolean pinnedToBottom = true;
+    private boolean userScrollActive = false;
+    private boolean autoScrollInFlight = false;
+    private int lastKnownListHeight = 0;
+    private int scrollRequestToken = 0;
 
     public ChatView(Context ctx, UiTheme theme, Callback callback) {
         super(ctx);
@@ -269,7 +275,7 @@ public final class ChatView extends LinearLayout {
         listView.setDividerHeight(0);
         listView.setBackgroundColor(theme.bgPrimary);
         listView.setCacheColorHint(Color.TRANSPARENT);
-        listView.setTranscriptMode(ListView.TRANSCRIPT_MODE_NORMAL);
+        listView.setTranscriptMode(ListView.TRANSCRIPT_MODE_DISABLED);
 
         LinearLayout headerWrap = new LinearLayout(ctx);
         headerWrap.setGravity(Gravity.CENTER);
@@ -296,6 +302,40 @@ public final class ChatView extends LinearLayout {
         adapter = new MessageAdapter(this);
         listView.setAdapter(adapter);
         listView.setOnTouchListener(new ListDismissTouchListener(this));
+        listView.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(AbsListView view, int scrollState) {
+                if (scrollState == SCROLL_STATE_TOUCH_SCROLL) {
+                    userScrollActive = true;
+                    autoScrollInFlight = false;
+                    scrollRequestToken++;
+                } else if (scrollState == SCROLL_STATE_IDLE) {
+                    if (userScrollActive) {
+                        pinnedToBottom = isCurrentlyNearBottom();
+                        userScrollActive = false;
+                    }
+                }
+            }
+
+            @Override
+            public void onScroll(AbsListView view, int firstVisibleItem, int visibleItemCount, int totalItemCount) {
+                if (totalItemCount > 0
+                        && view.getChildCount() > 0
+                        && ChatAutoScrollPolicy.shouldSyncPinnedOnScroll(
+                                userScrollActive, autoScrollInFlight, view.getHeight(), lastKnownListHeight)) {
+                    pinnedToBottom = isCurrentlyNearBottom();
+                }
+            }
+        });
+        listView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newHeight = bottom - top;
+            if (newHeight > 0) {
+                lastKnownListHeight = newHeight;
+            }
+            if (ChatAutoScrollPolicy.shouldAutoScrollOnViewportChange(pinnedToBottom, oldTop, oldBottom, top, bottom)) {
+                scheduleScrollToTrueBottom();
+            }
+        });
         addView(listView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         View botDiv = new View(ctx);
@@ -559,13 +599,17 @@ public final class ChatView extends LinearLayout {
     }
 
     public void setMessages(List<Models.ChatMessage> list, boolean scrollToBottom) {
+        scrollRequestToken++;
+        userScrollActive = false;
+        autoScrollInFlight = false;
         messages.clear();
         if (list != null) {
             messages.addAll(list);
         }
+        pinnedToBottom = scrollToBottom || messages.isEmpty();
         adapter.notifyDataSetChanged();
         if (scrollToBottom && !messages.isEmpty()) {
-            listView.post(() -> listView.setSelection(adapter.getCount()));
+            scheduleScrollToTrueBottom();
         }
     }
 
@@ -588,23 +632,173 @@ public final class ChatView extends LinearLayout {
             setHasMore(false);
             return;
         }
+        scrollRequestToken++;
+        userScrollActive = false;
+        autoScrollInFlight = false;
+        pinnedToBottom = false;
+        int firstVisiblePos = listView.getFirstVisiblePosition();
+        int firstTop = listView.getChildCount() > 0 ? listView.getChildAt(0).getTop() : 0;
         messages.addAll(0, unique);
         adapter.notifyDataSetChanged();
-        listView.setSelection(unique.size());
+        listView.setSelectionFromTop(firstVisiblePos + unique.size(), firstTop);
     }
 
     public void appendOrUpdateMessage(Models.ChatMessage msg) {
+        appendOrUpdateMessage(msg, false);
+    }
+
+    public void appendOrUpdateMessage(Models.ChatMessage msg, boolean forceScrollToBottom) {
         if (msg == null) return;
+        boolean wasAtBottom = ChatAutoScrollPolicy.resolveEffectiveAtBottom(
+                pinnedToBottom,
+                isCurrentlyNearBottom(),
+                autoScrollInFlight
+        );
+        boolean shouldScroll = ChatAutoScrollPolicy.shouldAutoScrollOnIncoming(wasAtBottom, forceScrollToBottom);
+
+        boolean updated = false;
         for (int i = 0; i < messages.size(); i++) {
             if (msg.id > 0 && messages.get(i).id == msg.id) {
                 messages.set(i, msg);
-                adapter.notifyDataSetChanged();
-                return;
+                updated = true;
+                break;
             }
         }
-        messages.add(msg);
+        if (!updated) {
+            messages.add(msg);
+        }
+
+        if (shouldScroll) {
+            pinnedToBottom = true;
+            userScrollActive = false;
+        }
         adapter.notifyDataSetChanged();
-        listView.post(() -> listView.setSelection(adapter.getCount()));
+        if (shouldScroll) {
+            scheduleScrollToTrueBottom();
+        }
+    }
+
+    private boolean isCurrentlyNearBottom() {
+        int totalCount = listView.getCount();
+        if (messages.isEmpty() || totalCount <= 0) {
+            return true;
+        }
+        int childCount = listView.getChildCount();
+        int lastVisible = listView.getLastVisiblePosition();
+        int lastChildBottom = childCount > 0 ? listView.getChildAt(childCount - 1).getBottom() : 0;
+        int tolerancePx = UiTheme.dp(getContext(), 28);
+        return ChatAutoScrollPolicy.isNearBottom(
+                totalCount,
+                lastVisible,
+                childCount,
+                lastChildBottom,
+                listView.getHeight(),
+                listView.getPaddingBottom(),
+                tolerancePx
+        );
+    }
+
+    private void scheduleScrollToTrueBottom() {
+        if (messages.isEmpty()) return;
+        final int token = ++scrollRequestToken;
+        autoScrollInFlight = true;
+        listView.post(() -> {
+            if (token != scrollRequestToken || !pinnedToBottom || messages.isEmpty()) {
+                if (token == scrollRequestToken) autoScrollInFlight = false;
+                return;
+            }
+            scrollToTrueBottomPass(token, 2);
+        });
+    }
+
+    private void scrollToTrueBottomPass(int token, int remainingPasses) {
+        if (token != scrollRequestToken || !pinnedToBottom || messages.isEmpty()) {
+            if (token == scrollRequestToken) autoScrollInFlight = false;
+            return;
+        }
+        int totalCount = listView.getCount();
+        if (totalCount <= 0) {
+            autoScrollInFlight = false;
+            return;
+        }
+        int lastPos = totalCount - 1;
+
+        if (listView.getLastVisiblePosition() < lastPos || listView.getChildCount() == 0) {
+            listView.setSelection(lastPos);
+            if (remainingPasses > 0) {
+                listView.post(() -> scrollToTrueBottomPass(token, remainingPasses - 1));
+            } else {
+                autoScrollInFlight = false;
+            }
+            return;
+        }
+
+        scrollLastChildToExactBottom();
+
+        if (remainingPasses > 0) {
+            listView.post(() -> {
+                if (token != scrollRequestToken || !pinnedToBottom || messages.isEmpty()) {
+                    if (token == scrollRequestToken) autoScrollInFlight = false;
+                    return;
+                }
+                int countNow = listView.getCount();
+                if (countNow <= 0) {
+                    autoScrollInFlight = false;
+                    return;
+                }
+                if (listView.getLastVisiblePosition() < countNow - 1) {
+                    listView.setSelection(countNow - 1);
+                    listView.post(() -> scrollToTrueBottomPass(token, remainingPasses - 1));
+                } else {
+                    scrollLastChildToExactBottom();
+                    if (token == scrollRequestToken) {
+                        autoScrollInFlight = false;
+                    }
+                }
+            });
+        } else {
+            autoScrollInFlight = false;
+        }
+    }
+
+    private void scrollLastChildToExactBottom() {
+        int totalCount = listView.getCount();
+        if (totalCount <= 0) return;
+        int lastPos = totalCount - 1;
+        int viewportContentHeight = listView.getHeight() - listView.getPaddingTop() - listView.getPaddingBottom();
+        if (viewportContentHeight <= 0) {
+            listView.setSelection(lastPos);
+            return;
+        }
+
+        for (int guard = 0; guard < 24; guard++) {
+            int childCount = listView.getChildCount();
+            if (childCount <= 0 || listView.getLastVisiblePosition() < lastPos) {
+                break;
+            }
+            View lastChild = listView.getChildAt(childCount - 1);
+            int beforeBottom = lastChild.getBottom();
+            int delta = ChatAutoScrollPolicy.computeRemainingBottomDeltaPx(
+                    beforeBottom,
+                    listView.getHeight(),
+                    listView.getPaddingBottom()
+            );
+            if (delta <= 0) {
+                break;
+            }
+            int step = ChatAutoScrollPolicy.computeScrollStepPx(delta, viewportContentHeight);
+            if (step <= 0) {
+                break;
+            }
+            listView.scrollListBy(step);
+
+            int newChildCount = listView.getChildCount();
+            if (newChildCount <= 0) break;
+            int afterBottom = listView.getChildAt(newChildCount - 1).getBottom();
+            if (afterBottom >= beforeBottom) {
+                break;
+            }
+        }
     }
 
     public void setHasMore(boolean hasMore) {
@@ -682,7 +876,13 @@ public final class ChatView extends LinearLayout {
                     Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decOpts);
                     if (bmp != null) {
                         thumbCache.put(url, bmp);
-                        mainHandler.post(adapter::notifyDataSetChanged);
+                        mainHandler.post(() -> {
+                            boolean keepPinned = ChatAutoScrollPolicy.shouldAutoScrollOnLayoutGrow(pinnedToBottom);
+                            adapter.notifyDataSetChanged();
+                            if (keepPinned) {
+                                scheduleScrollToTrueBottom();
+                            }
+                        });
                     }
                 }
             } catch (Throwable ignored) {

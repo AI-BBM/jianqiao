@@ -56,6 +56,46 @@ class MarkdownPreviewFormatterTest {
     }
 
     @Test
+    fun formatPreviewCleansInlineHeadingsAndTruncatedOrphanAsterisks() {
+        // Server-flattened single-line preview with inline heading markers after punctuation/whitespace
+        assertEquals(
+            "向小旭汇报本次三项执行结果： 1. 特性验收通过",
+            MarkdownPreviewFormatter.formatPreview("向小旭汇报本次三项执行结果： ### 1. 特性验收通过")
+        )
+        assertEquals(
+            "结论： 概览 与 细节",
+            MarkdownPreviewFormatter.formatPreview("结论：## 概览 与 ### 细节")
+        )
+        // Must preserve non-heading hash tokens like issue numbers and C#
+        assertEquals(
+            "修复 #41 与 C# 兼容性",
+            MarkdownPreviewFormatter.formatPreview("修复 #41 与 C# 兼容性")
+        )
+        // Server-truncated previews with unclosed ** or trailing orphan *
+        assertEquals(
+            "本次已完成内容： Gradle + Kotlin",
+            MarkdownPreviewFormatter.formatPreview("本次已完成内容： **Gradle + Kotlin*")
+        )
+        assertEquals(
+            "本次已完成内容： Gradle + Kotlin...",
+            MarkdownPreviewFormatter.formatPreview("本次已完成内容： **Gradle + Kotlin*...")
+        )
+        assertEquals(
+            "舰桥最新消息截断",
+            MarkdownPreviewFormatter.formatPreview("舰桥最新消息截断*")
+        )
+        assertEquals(
+            "舰桥最新消息截断…",
+            MarkdownPreviewFormatter.formatPreview("舰桥最新消息截断*…")
+        )
+        // Must preserve legitimate arithmetic *
+        assertEquals(
+            "结果是 2 * 3 = 6",
+            MarkdownPreviewFormatter.formatPreview("结果是 2 * 3 = 6")
+        )
+    }
+
+    @Test
     fun needsFullBubbleWidthDetectsTablesFencesAndRulesOnly() {
         assertFalse(MarkdownPreviewFormatter.needsFullBubbleWidth("收到，马上处理"))
         assertFalse(MarkdownPreviewFormatter.needsFullBubbleWidth("### 标题\n- **加粗** 和 `code`"))

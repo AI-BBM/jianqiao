@@ -6,6 +6,7 @@ object MarkdownPreviewFormatter {
     private val TILDE_FENCE_LINE_REGEX = Regex("""(?m)^\s*~~~[^\n]*$""")
     private val HR_LINE_REGEX = Regex("""(?m)^\s*(?:[-*_]\s*){3,}$""")
     private val HEADING_REGEX = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
+    private val INLINE_HEADING_REGEX = Regex("""(?<=[\s：:，,。；;！!？?])#{1,6}\s+""")
     private val BLOCKQUOTE_REGEX = Regex("""(?m)^\s*(?:>\s?)+""")
     private val LIST_MARKER_REGEX = Regex("""(?m)^\s*(?:[-*+]|\d+\.)\s+""")
     private val IMAGE_LINK_REGEX = Regex("""!\[([^]]*)]\(([^)]+)\)""")
@@ -15,6 +16,8 @@ object MarkdownPreviewFormatter {
     private val STRIKE_REGEX = Regex("""~~([^~]+?)~~""")
     private val INLINE_CODE_REGEX = Regex("""`([^`]+)`""")
     private val ITALIC_ASTERISK_REGEX = Regex("""(?<!\*)\*([^*\n]+?)\*(?!\*)""")
+    private val UNCLOSED_DOUBLE_ASTERISK_REGEX = Regex("""\*{2,}""")
+    private val TRAILING_ORPHAN_ASTERISK_REGEX = Regex("""\*+(?=\s*(?:\.{3}|…)?\s*$)""")
     private val TABLE_SEP_LINE_REGEX = Regex("""(?m)^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
@@ -34,6 +37,7 @@ object MarkdownPreviewFormatter {
         s = TABLE_SEP_LINE_REGEX.replace(s, " ")
         s = HR_LINE_REGEX.replace(s, " ")
         s = HEADING_REGEX.replace(s, "")
+        s = INLINE_HEADING_REGEX.replace(s, " ")
         s = BLOCKQUOTE_REGEX.replace(s, "")
         s = LIST_MARKER_REGEX.replace(s, "")
         s = IMAGE_LINK_REGEX.replace(s) { m ->
@@ -46,6 +50,8 @@ object MarkdownPreviewFormatter {
         s = BOLD_UNDERSCORE_REGEX.replace(s) { m -> m.groupValues[1].trim() }
         s = STRIKE_REGEX.replace(s) { m -> m.groupValues[1] }
         s = ITALIC_ASTERISK_REGEX.replace(s) { m -> m.groupValues[1] }
+        s = UNCLOSED_DOUBLE_ASTERISK_REGEX.replace(s, "")
+        s = TRAILING_ORPHAN_ASTERISK_REGEX.replace(s, "")
         s = s.replace("|", " ")
         s = MULTI_SPACE_REGEX.replace(s, " ").trim()
         return s
