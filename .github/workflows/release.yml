@@ -44,11 +44,12 @@ jobs:
           "notes=$notes" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Write-Host "Release tag=$tag version=$ver"
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
         with:
-          go-version: '1.25'
-          cache-dependency-path: desktop/go.sum
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
 
       - name: Set up JDK 17 for Android build
         uses: actions/setup-java@v5
@@ -56,11 +57,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Run unit tests before building release
+      - name: Install dependencies and run desktop unit tests before building release
         working-directory: desktop
         run: |
-          go vet ./...
-          go test -v -count=1 ./...
+          npm ci
+          npm test
 
       - name: Build Windows jianqiao-desktop.exe with icon and PE VersionInfo
         shell: pwsh
@@ -278,7 +279,7 @@ jobs:
             "- **Android APK**: $androidSignStatus"
             ""
             "### Assets"
-            '- `jianqiao-desktop.exe` — Windows (amd64) system-tray client with embedded Jianqiao icon and PE VersionInfo'
+            '- `jianqiao-desktop.exe` — Windows (x64) standalone Electron desktop client with embedded Jianqiao icon and PE VersionInfo'
             '- `webchat-desktop.exe` — Compatibility alias of `jianqiao-desktop.exe`'
             '- `desktop-version.json` — Windows desktop auto-updater metadata manifest'
             '- `jianqiao-android.apk` — Android client APK'

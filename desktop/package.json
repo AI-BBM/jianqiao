@@ -1,0 +1,48 @@
+{
+  "name": "jianqiao-desktop",
+  "version": "2.4.0",
+  "description": "Jianqiao Desktop Client",
+  "author": "AI-BBM",
+  "license": "MIT",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "build:win": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "cn.aibbm.jianqiao.desktop",
+    "productName": "舰桥 (Jianqiao Desktop)",
+    "copyright": "Copyright (c) 2026 AI-BBM Contributors",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/jianqiao.ico",
+      "executableName": "jianqiao-desktop",
+      "requestedExecutionLevel": "asInvoker",
+      "signAndEditExecutable": true
+    },
+    "portable": {
+      "artifactName": "jianqiao-desktop.exe",
+      "unpackDirName": "jianqiao-desktop"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  }
+}
