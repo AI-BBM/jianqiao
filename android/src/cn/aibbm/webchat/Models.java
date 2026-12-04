@@ -3,12 +3,20 @@ package cn.aibbm.webchat;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
 
 public final class Models {
+    public static final int TAB_ALL = 0;
+    public static final int TAB_FREQUENT = 1;
+    public static final int TAB_INFREQUENT = 2;
+
     private Models() {}
 
     public static final class AuthState {
@@ -66,10 +74,25 @@ public final class Models {
         public String displayPreview() {
             String p = lastPreview != null ? lastPreview.trim() : "";
             if (p.isEmpty()) return "暂无消息";
-            if (lastSenderName != null && !lastSenderName.trim().isEmpty()) {
-                return lastSenderName.trim() + ": " + p;
+            String sender = lastSenderName != null ? lastSenderName.trim() : "";
+            if (!sender.isEmpty()) {
+                if (hasSenderPrefix(p, sender)) {
+                    return p;
+                }
+                return sender + ": " + p;
             }
             return p;
+        }
+
+        private static boolean hasSenderPrefix(String preview, String sender) {
+            if (!preview.startsWith(sender)) return false;
+            int idx = sender.length();
+            while (idx < preview.length() && preview.charAt(idx) == ' ') {
+                idx++;
+            }
+            if (idx >= preview.length()) return false;
+            char ch = preview.charAt(idx);
+            return ch == ':' || ch == '：';
         }
 
         public boolean isFrequentEffective(Set<String> localPinned) {
@@ -264,6 +287,38 @@ public final class Models {
             return mime.startsWith("image/");
         }
 
+        public boolean isAssistantRole() {
+            String role = senderRole != null ? senderRole.trim().toLowerCase(Locale.ROOT) : "";
+            if ("assistant".equals(role) || "bot".equals(role) || "ai".equals(role)) {
+                return true;
+            }
+            return senderName != null && senderName.contains("助手");
+        }
+
+        public boolean isOfficialStaffRole() {
+            String role = senderRole != null ? senderRole.trim().toLowerCase(Locale.ROOT) : "";
+            return "staff".equals(role) || "admin".equals(role);
+        }
+
+        public String roleBadgeLabel() {
+            if (isAssistantRole()) return "项目助手";
+            if (isOfficialStaffRole()) return "官方";
+            return "";
+        }
+
+        public String buildQuotePrefix() {
+            String who = (senderName != null && !senderName.trim().isEmpty()) ? senderName.trim() : "消息";
+            String snippet = content != null ? content.trim() : "";
+            if (snippet.isEmpty() && hasAttachment()) {
+                snippet = isImageAttachment() ? "[图片]" : ("[文件] " + (attachmentName != null ? attachmentName : "附件"));
+            }
+            snippet = snippet.replace('\r', ' ').replace('\n', ' ').trim();
+            if (snippet.length() > 48) {
+                snippet = snippet.substring(0, 48) + "...";
+            }
+            return "> " + who + ": " + snippet;
+        }
+
         public String resolvedAttachmentUrl(String tokenFallback) {
             if (attachmentUrl != null && !attachmentUrl.isEmpty()) {
                 if (attachmentUrl.startsWith("http://") || attachmentUrl.startsWith("https://")) {
@@ -369,11 +424,190 @@ public final class Models {
         return res;
     }
 
+    public static final class RoomTabSummary {
+        public int allCount;
+        public int frequentCount;
+        public int infrequentCount;
+        public int allUnread;
+        public int frequentUnread;
+        public int infrequentUnread;
+    }
+
+    public static RoomTabSummary summarizeRoomTabs(List<RoomInfo> rooms, Set<String> localPinned) {
+        RoomTabSummary out = new RoomTabSummary();
+        if (rooms == null) return out;
+        for (RoomInfo r : rooms) {
+            if (r == null || r.archived) continue;
+            int u = Math.max(0, r.unreadCount);
+            out.allCount++;
+            out.allUnread += u;
+            if (r.isFrequentEffective(localPinned)) {
+                out.frequentCount++;
+                out.frequentUnread += u;
+            } else {
+                out.infrequentCount++;
+                out.infrequentUnread += u;
+            }
+        }
+        return out;
+    }
+
+    public static List<RoomInfo> filterRoomsForTab(List<RoomInfo> rooms, Set<String> localPinned, int tab, String rawQuery) {
+        List<RoomInfo> out = new ArrayList<>();
+        if (rooms == null) return out;
+        String q = rawQuery != null ? rawQuery.trim().toLowerCase(Locale.ROOT) : "";
+        for (RoomInfo r : rooms) {
+            if (r == null || r.archived) continue;
+            boolean freq = r.isFrequentEffective(localPinned);
+            if (tab == TAB_FREQUENT && !freq) continue;
+            if (tab == TAB_INFREQUENT && freq) continue;
+            if (!q.isEmpty()) {
+                String haystack = (r.displayName() + " " + r.customerName + " " + r.customerPhone + " " + r.displayPreview())
+                        .toLowerCase(Locale.ROOT);
+                if (!haystack.contains(q)) continue;
+            }
+            out.add(r);
+        }
+        return out;
+    }
+
+    public static String avatarText(String rawTitle) {
+        String s = rawTitle != null ? rawTitle.trim() : "";
+        if (s.isEmpty()) return "聊";
+        char first = s.charAt(0);
+        if ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')) {
+            StringBuilder latin = new StringBuilder(2);
+            for (int i = 0; i < s.length() && latin.length() < 2; i++) {
+                char c = s.charAt(i);
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                    latin.append(Character.toUpperCase(c));
+                }
+            }
+            if (latin.length() > 0) return latin.toString();
+        }
+        StringBuilder out = new StringBuilder(2);
+        for (int i = 0; i < s.length() && out.length() < 2; i++) {
+            char c = s.charAt(i);
+            if (!Character.isWhitespace(c)) {
+                out.append(c);
+            }
+        }
+        return out.length() > 0 ? out.toString() : "聊";
+    }
+
+    public static int avatarColorIndex(String seed, int paletteSize) {
+        if (paletteSize <= 0) return 0;
+        String s = seed != null ? seed : "";
+        int h = 0;
+        for (int i = 0; i < s.length(); i++) {
+            h = h * 31 + s.charAt(i);
+        }
+        return Math.abs(h % paletteSize);
+    }
+
+    public static int[] computeThumbnailSize(int imgW, int imgH, int maxW, int maxH, int minDim) {
+        if (imgW <= 0 || imgH <= 0) {
+            return new int[]{Math.min(maxW, 180), Math.min(maxH, 140)};
+        }
+        float ratio = (float) imgW / (float) imgH;
+        int w;
+        int h;
+        if (ratio >= 1.0f) {
+            w = maxW;
+            h = Math.round(maxW / ratio);
+            if (h > maxH) {
+                h = maxH;
+                w = Math.round(maxH * ratio);
+            }
+        } else {
+            h = maxH;
+            w = Math.round(maxH * ratio);
+            if (w > maxW) {
+                w = maxW;
+                h = Math.round(maxW / ratio);
+            }
+        }
+        w = Math.max(minDim, Math.min(maxW, w));
+        h = Math.max(minDim, Math.min(maxH, h));
+        return new int[]{w, h};
+    }
+
+    private static Date parseIsoTimestamp(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.isEmpty()) return null;
+        String normalized = s.replace('T', ' ');
+        TimeZone tz = TimeZone.getDefault();
+        if (normalized.endsWith("Z") || normalized.endsWith("z")) {
+            normalized = normalized.substring(0, normalized.length() - 1).trim();
+            tz = TimeZone.getTimeZone("UTC");
+        } else {
+            int tzIdx = Math.max(normalized.lastIndexOf('+'), normalized.lastIndexOf('-'));
+            if (tzIdx >= 16) {
+                String offset = normalized.substring(tzIdx).trim();
+                if (offset.length() == 6 && offset.charAt(3) == ':') {
+                    tz = TimeZone.getTimeZone("GMT" + offset);
+                    normalized = normalized.substring(0, tzIdx).trim();
+                } else if (offset.length() == 5) {
+                    tz = TimeZone.getTimeZone("GMT" + offset.substring(0, 3) + ":" + offset.substring(3));
+                    normalized = normalized.substring(0, tzIdx).trim();
+                }
+            }
+        }
+        int dot = normalized.indexOf('.');
+        if (dot > 0) {
+            normalized = normalized.substring(0, dot);
+        }
+        String pattern = normalized.length() >= 19 ? "yyyy-MM-dd HH:mm:ss" : (normalized.length() >= 16 ? "yyyy-MM-dd HH:mm" : "");
+        if (pattern.isEmpty()) return null;
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat(pattern, Locale.ROOT);
+            sdf.setTimeZone(tz);
+            return sdf.parse(normalized);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String formatRoomTime(String raw, long nowMs) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        Date parsed = parseIsoTimestamp(raw);
+        if (parsed != null) {
+            Calendar msgCal = Calendar.getInstance();
+            msgCal.setTime(parsed);
+            Calendar nowCal = Calendar.getInstance();
+            nowCal.setTimeInMillis(nowMs);
+            if (msgCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
+                    && msgCal.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR)) {
+                return String.format(Locale.ROOT, "%02d:%02d",
+                        msgCal.get(Calendar.HOUR_OF_DAY), msgCal.get(Calendar.MINUTE));
+            }
+            Calendar yest = (Calendar) nowCal.clone();
+            yest.add(Calendar.DAY_OF_YEAR, -1);
+            if (msgCal.get(Calendar.YEAR) == yest.get(Calendar.YEAR)
+                    && msgCal.get(Calendar.DAY_OF_YEAR) == yest.get(Calendar.DAY_OF_YEAR)) {
+                return "昨天";
+            }
+            return String.format(Locale.ROOT, "%02d-%02d",
+                    msgCal.get(Calendar.MONTH) + 1, msgCal.get(Calendar.DAY_OF_MONTH));
+        }
+        String fallback = formatTimestamp(raw);
+        int sp = fallback.indexOf(' ');
+        return sp > 0 ? fallback.substring(0, sp) : fallback;
+    }
+
     public static String formatTimestamp(String raw) {
         if (raw == null) return "";
         String s = raw.trim();
         if (s.isEmpty()) return "";
-        // Handle ISO-8601 like 2026-12-04T09:30:15Z or 2026-12-04 09:30:15
+        Date parsed = parseIsoTimestamp(s);
+        if (parsed != null) {
+            Calendar cal = Calendar.getInstance();
+            cal.setTime(parsed);
+            return String.format(Locale.ROOT, "%02d-%02d %02d:%02d",
+                    cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH),
+                    cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+        }
         int tIdx = s.indexOf('T');
         if (tIdx < 0) tIdx = s.indexOf(' ');
         if (tIdx > 0 && tIdx + 5 < s.length()) {

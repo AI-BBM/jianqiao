@@ -11,6 +11,8 @@ import org.json.JSONObject;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -642,6 +644,68 @@ public final class ApiClient {
             throw new IOException(res.optErrorMessage("发送消息失败"));
         }
         return parseSentMessage(res.body, roomToken);
+    }
+
+    public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, File file, boolean asStaff) throws Exception {
+        if (file == null || !file.isFile()) {
+            throw new IOException("无法读取所选文件");
+        }
+        String boundary = "----JianqiaoBoundary" + UUID.randomUUID().toString().replace("-", "");
+        String urlStr = AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages";
+        String safeName = (fileName != null && !fileName.isEmpty()) ? fileName.replace("\"", "_") : "attachment.bin";
+        String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+
+        ByteArrayOutputStream head = new ByteArrayOutputStream();
+        if (asStaff) {
+            head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            head.write("Content-Disposition: form-data; name=\"as_staff\"\r\n\r\ntrue\r\n".getBytes(StandardCharsets.US_ASCII));
+        }
+        head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        head.write("Content-Disposition: form-data; name=\"file\"; filename=\"".getBytes(StandardCharsets.US_ASCII));
+        head.write(safeName.getBytes(StandardCharsets.UTF_8));
+        head.write(("\"\r\nContent-Type: " + safeMime + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        byte[] headBytes = head.toByteArray();
+        byte[] tailBytes = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
+        long totalLen = headBytes.length + file.length() + tailBytes.length;
+
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(90000);
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(totalLen);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            applyAuthHeaders(ctx, conn);
+
+            try (OutputStream out = conn.getOutputStream();
+                 FileInputStream fis = new FileInputStream(file)) {
+                out.write(headBytes);
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = fis.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                out.write(tailBytes);
+                out.flush();
+            }
+
+            syncCookiesFromConnection(ctx, conn);
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            HttpResult res = new HttpResult(code, body);
+            if (code == 401) {
+                throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+            }
+            if (!res.isOk()) {
+                throw new IOException(res.optErrorMessage("发送附件失败"));
+            }
+            return parseSentMessage(res.body, roomToken);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, byte[] data, boolean asStaff) throws Exception {

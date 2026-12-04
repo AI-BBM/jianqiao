@@ -41,6 +41,9 @@ public final class ZoomableImageView extends ImageView {
         @Override
         public boolean onScale(ScaleGestureDetector detector) {
             float factor = detector.getScaleFactor();
+            if (Float.isNaN(factor) || Float.isInfinite(factor) || factor <= 0f) {
+                return false;
+            }
             view.applyZoom(view.currentZoom * factor, detector.getFocusX(), detector.getFocusY());
             return true;
         }

@@ -1,20 +1,26 @@
 package cn.aibbm.webchat;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.text.util.Linkify;
 import android.util.LruCache;
 import android.view.Gravity;
+import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewOutlineProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
@@ -24,11 +30,14 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.PopupMenu;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,10 +46,27 @@ public final class ChatView extends LinearLayout {
     public interface Callback {
         void onBackClick();
         void onRefreshClick();
+        void onClearCacheClick();
         void onLoadMoreClick(long beforeId);
         void onSendText(String text);
         void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
+    }
+
+    private static final int MENU_REFRESH = 1;
+    private static final int MENU_CLEAR_CACHE = 2;
+
+    private static final class RoundedOutlineProvider extends ViewOutlineProvider {
+        private final float radiusPx;
+
+        RoundedOutlineProvider(float radiusPx) {
+            this.radiusPx = radiusPx;
+        }
+
+        @Override
+        public void getOutline(View view, Outline outline) {
+            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+        }
     }
 
     private static final class ComposerTextWatcher implements TextWatcher {
@@ -94,19 +120,72 @@ public final class ChatView extends LinearLayout {
         }
     }
 
+    private static final class QuoteClickListener implements OnClickListener {
+        private final ChatView view;
+        private final Models.ChatMessage msg;
+
+        QuoteClickListener(ChatView view, Models.ChatMessage msg) {
+            this.view = view;
+            this.msg = msg;
+        }
+
+        @Override
+        public void onClick(View v) {
+            view.setQuoteMessage(msg);
+        }
+    }
+
+    private static final class CopyTextLongClickListener implements OnLongClickListener {
+        private final Context ctx;
+        private final String text;
+
+        CopyTextLongClickListener(Context ctx, String text) {
+            this.ctx = ctx;
+            this.text = text;
+        }
+
+        @Override
+        public boolean onLongClick(View v) {
+            try {
+                ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("jianqiao_msg", text));
+                    Toast.makeText(ctx, "已复制消息文本", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception ignored) {}
+            return true;
+        }
+    }
+
+    private static final class AttachmentClickListener implements OnClickListener {
+        private final Callback callback;
+        private final Models.ChatMessage msg;
+
+        AttachmentClickListener(Callback callback, Models.ChatMessage msg) {
+            this.callback = callback;
+            this.msg = msg;
+        }
+
+        @Override
+        public void onClick(View v) {
+            callback.onOpenAttachment(msg);
+        }
+    }
+
     private final UiTheme theme;
     private final Callback callback;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService imgPool = Executors.newFixedThreadPool(2);
-    private final LruCache<String, Bitmap> thumbCache = new LruCache<>(24);
+    private final LruCache<String, Bitmap> thumbCache = new LruCache<>(20);
     private final Set<String> loadingUrls = new HashSet<>();
 
     private final TextView titleView;
-    private final TextView subtitleView;
     private final Button loadMoreBtn;
     private final ListView listView;
+    private final LinearLayout quoteBar;
+    private final TextView quotePreviewText;
     private final EditText inputEdit;
-    private final Button plusBtn;
+    private final FrameLayout plusBtn;
     private final Button sendBtn;
     private final LinearLayout plusPanel;
     private final View tileImage;
@@ -114,6 +193,7 @@ public final class ChatView extends LinearLayout {
     private final View tileFile;
     private final MessageAdapter adapter;
     private boolean plusPanelVisible = false;
+    private String activeQuotePrefix = "";
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
     private String roomToken = "";
@@ -128,77 +208,73 @@ public final class ChatView extends LinearLayout {
         setOrientation(LinearLayout.VERTICAL);
         setBackgroundColor(theme.bgPrimary);
 
-        // Header bar
-        LinearLayout header = new LinearLayout(ctx);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
+        // Top header bar matching web_ref_1.png: borderless '<' | centered green dot + bold title | borderless '...'
+        FrameLayout header = new FrameLayout(ctx);
         header.setBackgroundColor(theme.bgHeader);
-        header.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 10));
-        addView(header, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addView(header, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 50)));
 
-        Button backBtn = new Button(ctx);
-        backBtn.setText("← 返回");
-        backBtn.setTextSize(13);
-        backBtn.setAllCaps(false);
-        backBtn.setTextColor(theme.textPrimary);
-        backBtn.setBackground(UiTheme.rounded(theme.bgInput, UiTheme.dp(ctx, 8)));
-        backBtn.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 4));
-        backBtn.setMinWidth(0);
-        backBtn.setMinimumWidth(0);
-        backBtn.setMinHeight(0);
-        backBtn.setMinimumHeight(0);
-        backBtn.setOnClickListener(v -> callback.onBackClick());
-        header.addView(backBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 34)));
+        FrameLayout backBox = new FrameLayout(ctx);
+        backBox.setOnClickListener(v -> callback.onBackClick());
+        UiIcons.IconView backIcon = UiIcons.create(ctx, UiIcons.ICON_BACK, theme.textPrimary, 2.0f);
+        FrameLayout.LayoutParams backIconLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 22), UiTheme.dp(ctx, 22));
+        backIconLp.gravity = Gravity.CENTER;
+        backBox.addView(backIcon, backIconLp);
+        FrameLayout.LayoutParams backBoxLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 48), ViewGroup.LayoutParams.MATCH_PARENT);
+        backBoxLp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        header.addView(backBox, backBoxLp);
 
-        LinearLayout titleCol = new LinearLayout(ctx);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setPadding(UiTheme.dp(ctx, 10), 0, UiTheme.dp(ctx, 10), 0);
-        header.addView(titleCol, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout centerTitleRow = new LinearLayout(ctx);
+        centerTitleRow.setOrientation(LinearLayout.HORIZONTAL);
+        centerTitleRow.setGravity(Gravity.CENTER);
+        int sideMargin = UiTheme.dp(ctx, 56);
+        FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        centerLp.gravity = Gravity.CENTER;
+        centerLp.leftMargin = sideMargin;
+        centerLp.rightMargin = sideMargin;
+        header.addView(centerTitleRow, centerLp);
+
+        View onlineDot = new View(ctx);
+        onlineDot.setBackground(UiTheme.circle(theme.accentGreen));
+        int dotSz = UiTheme.dp(ctx, 8);
+        LayoutParams dotLp = new LayoutParams(dotSz, dotSz);
+        dotLp.rightMargin = UiTheme.dp(ctx, 7);
+        centerTitleRow.addView(onlineDot, dotLp);
 
         titleView = new TextView(ctx);
         titleView.setText("会话");
-        titleView.setTextSize(16);
+        titleView.setTextSize(17);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setTextColor(theme.textPrimary);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
-        titleCol.addView(titleView);
+        centerTitleRow.addView(titleView, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        subtitleView = new TextView(ctx);
-        subtitleView.setTextSize(11);
-        subtitleView.setTextColor(theme.textSecondary);
-        subtitleView.setSingleLine(true);
-        subtitleView.setEllipsize(TextUtils.TruncateAt.END);
-        titleCol.addView(subtitleView);
-
-        Button refreshBtn = new Button(ctx);
-        refreshBtn.setText("刷新");
-        refreshBtn.setTextSize(12);
-        refreshBtn.setAllCaps(false);
-        refreshBtn.setTextColor(theme.textPrimary);
-        refreshBtn.setBackground(UiTheme.rounded(theme.bgInput, UiTheme.dp(ctx, 8)));
-        refreshBtn.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 4));
-        refreshBtn.setMinWidth(0);
-        refreshBtn.setMinimumWidth(0);
-        refreshBtn.setMinHeight(0);
-        refreshBtn.setMinimumHeight(0);
-        refreshBtn.setOnClickListener(v -> callback.onRefreshClick());
-        header.addView(refreshBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 34)));
+        FrameLayout moreBox = new FrameLayout(ctx);
+        moreBox.setOnClickListener(this::showMoreMenu);
+        UiIcons.IconView moreIcon = UiIcons.create(ctx, UiIcons.ICON_MORE, theme.textPrimary, 1.8f);
+        FrameLayout.LayoutParams moreIconLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 22), UiTheme.dp(ctx, 22));
+        moreIconLp.gravity = Gravity.CENTER;
+        moreBox.addView(moreIcon, moreIconLp);
+        FrameLayout.LayoutParams moreBoxLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 48), ViewGroup.LayoutParams.MATCH_PARENT);
+        moreBoxLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        header.addView(moreBox, moreBoxLp);
 
         View topDiv = new View(ctx);
         topDiv.setBackgroundColor(theme.divider);
-        addView(topDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 1)));
+        addView(topDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         // Message list with "Load more" header
         listView = new ListView(ctx);
         listView.setDivider(null);
         listView.setDividerHeight(0);
         listView.setBackgroundColor(theme.bgPrimary);
+        listView.setCacheColorHint(Color.TRANSPARENT);
         listView.setTranscriptMode(ListView.TRANSCRIPT_MODE_NORMAL);
 
         LinearLayout headerWrap = new LinearLayout(ctx);
         headerWrap.setGravity(Gravity.CENTER);
-        headerWrap.setPadding(0, UiTheme.dp(ctx, 8), 0, UiTheme.dp(ctx, 4));
+        headerWrap.setPadding(0, UiTheme.dp(ctx, 10), 0, UiTheme.dp(ctx, 4));
         loadMoreBtn = new Button(ctx);
         loadMoreBtn.setText("加载更早消息");
         loadMoreBtn.setTextSize(12);
@@ -215,7 +291,7 @@ public final class ChatView extends LinearLayout {
                 callback.onLoadMoreClick(oldest);
             }
         });
-        headerWrap.addView(loadMoreBtn);
+        headerWrap.addView(loadMoreBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         listView.addHeaderView(headerWrap, null, false);
 
         adapter = new MessageAdapter(this);
@@ -225,25 +301,55 @@ public final class ChatView extends LinearLayout {
 
         View botDiv = new View(ctx);
         botDiv.setBackgroundColor(theme.divider);
-        addView(botDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 1)));
+        addView(botDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        // Quote-reply banner (hidden until user taps 引用回复)
+        quoteBar = new LinearLayout(ctx);
+        quoteBar.setOrientation(LinearLayout.HORIZONTAL);
+        quoteBar.setGravity(Gravity.CENTER_VERTICAL);
+        quoteBar.setBackgroundColor(theme.bgSecondary);
+        quoteBar.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 6));
+        quoteBar.setVisibility(View.GONE);
+        addView(quoteBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View quoteAccent = new View(ctx);
+        quoteAccent.setBackgroundColor(theme.accentGreen);
+        LayoutParams qaLp = new LayoutParams(UiTheme.dp(ctx, 3), UiTheme.dp(ctx, 18));
+        qaLp.rightMargin = UiTheme.dp(ctx, 8);
+        quoteBar.addView(quoteAccent, qaLp);
+
+        quotePreviewText = new TextView(ctx);
+        quotePreviewText.setTextSize(12);
+        quotePreviewText.setTextColor(theme.textSecondary);
+        quotePreviewText.setSingleLine(true);
+        quotePreviewText.setEllipsize(TextUtils.TruncateAt.END);
+        quoteBar.addView(quotePreviewText, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout clearQuoteBtn = new FrameLayout(ctx);
+        clearQuoteBtn.setOnClickListener(v -> clearQuote());
+        UiIcons.IconView closeQuoteIcon = UiIcons.create(ctx, UiIcons.ICON_CLOSE, theme.textMuted, 1.8f);
+        FrameLayout.LayoutParams cqiLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 16), UiTheme.dp(ctx, 16));
+        cqiLp.gravity = Gravity.CENTER;
+        clearQuoteBtn.addView(closeQuoteIcon, cqiLp);
+        quoteBar.addView(clearQuoteBtn, new LayoutParams(UiTheme.dp(ctx, 30), UiTheme.dp(ctx, 26)));
 
         // Minimalist WeChat-style bottom composer: adaptive multi-line input + single dynamic + / Send button
         LinearLayout composer = new LinearLayout(ctx);
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.BOTTOM);
-        composer.setBackgroundColor(theme.bgHeader);
+        composer.setBackgroundColor(theme.bgBottomBar);
         composer.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8));
         addView(composer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         inputEdit = new EditText(ctx);
-        inputEdit.setHint("输入消息...");
+        inputEdit.setHint("发消息...");
         inputEdit.setTextSize(15);
         inputEdit.setTextColor(theme.textPrimary);
         inputEdit.setHintTextColor(theme.textMuted);
         inputEdit.setMaxLines(4);
         inputEdit.setMinHeight(UiTheme.dp(ctx, 40));
         inputEdit.setImeOptions(EditorInfo.IME_ACTION_SEND);
-        inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 10)));
+        inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(ctx, 10)));
         inputEdit.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8));
         inputEdit.setOnClickListener(v -> hidePlusPanel());
         inputEdit.setOnFocusChangeListener((v, hasFocus) -> {
@@ -257,19 +363,13 @@ public final class ChatView extends LinearLayout {
         FrameLayout actionSlot = new FrameLayout(ctx);
         composer.addView(actionSlot, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 40)));
 
-        plusBtn = new Button(ctx);
-        plusBtn.setText("+");
-        plusBtn.setTextSize(22);
-        plusBtn.setTextColor(theme.textPrimary);
-        plusBtn.setGravity(Gravity.CENTER);
-        plusBtn.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 20)));
-        plusBtn.setPadding(0, 0, 0, 0);
-        plusBtn.setMinWidth(0);
-        plusBtn.setMinimumWidth(0);
-        plusBtn.setMinHeight(0);
-        plusBtn.setMinimumHeight(0);
+        plusBtn = new FrameLayout(ctx);
         plusBtn.setOnClickListener(v -> togglePlusPanel());
-        FrameLayout.LayoutParams plusLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 38), UiTheme.dp(ctx, 38));
+        UiIcons.IconView plusIcon = UiIcons.create(ctx, UiIcons.ICON_PLUS_CIRCLE, theme.textPrimary, 1.8f);
+        FrameLayout.LayoutParams pIconLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 28), UiTheme.dp(ctx, 28));
+        pIconLp.gravity = Gravity.CENTER;
+        plusBtn.addView(plusIcon, pIconLp);
+        FrameLayout.LayoutParams plusLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 40), UiTheme.dp(ctx, 40));
         plusLp.gravity = Gravity.CENTER;
         actionSlot.addView(plusBtn, plusLp);
 
@@ -279,75 +379,111 @@ public final class ChatView extends LinearLayout {
         sendBtn.setTypeface(Typeface.DEFAULT_BOLD);
         sendBtn.setAllCaps(false);
         sendBtn.setTextColor(Color.WHITE);
-        sendBtn.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(ctx, 10)));
+        sendBtn.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(ctx, 8)));
         sendBtn.setPadding(UiTheme.dp(ctx, 16), 0, UiTheme.dp(ctx, 16), 0);
         sendBtn.setMinWidth(0);
         sendBtn.setMinimumWidth(0);
         sendBtn.setMinHeight(0);
         sendBtn.setMinimumHeight(0);
         sendBtn.setVisibility(View.GONE);
-        sendBtn.setOnClickListener(v -> {
-            String txt = inputEdit.getText().toString().trim();
-            if (!txt.isEmpty()) {
-                callback.onSendText(txt);
-            }
-        });
+        sendBtn.setOnClickListener(v -> submitInputText());
         FrameLayout.LayoutParams sendLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 38));
         sendLp.gravity = Gravity.CENTER;
         actionSlot.addView(sendBtn, sendLp);
 
-        // WeChat-style bottom '+' grid panel (Image / Video / File)
+        // Redesigned WeChat-style bottom '+' grid panel with Canvas linear icons and strictly centered labels
         plusPanel = new LinearLayout(ctx);
         plusPanel.setOrientation(LinearLayout.VERTICAL);
-        plusPanel.setBackgroundColor(theme.bgSecondary);
+        plusPanel.setBackgroundColor(theme.bgBottomBar);
         plusPanel.setVisibility(View.GONE);
         addView(plusPanel, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View panelDiv = new View(ctx);
         panelDiv.setBackgroundColor(theme.divider);
-        plusPanel.addView(panelDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 1)));
+        plusPanel.addView(panelDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         LinearLayout gridRow = new LinearLayout(ctx);
         gridRow.setOrientation(LinearLayout.HORIZONTAL);
         gridRow.setGravity(Gravity.CENTER_VERTICAL);
-        gridRow.setPadding(UiTheme.dp(ctx, 16), UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 16), UiTheme.dp(ctx, 22));
+        gridRow.setPadding(UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 22), UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 26));
         plusPanel.addView(gridRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        tileImage = createPlusTile(ctx, "图", "图片", Color.parseColor("#10B981"), ChatComposerState.PICK_IMAGE);
-        tileVideo = createPlusTile(ctx, "影", "视频", Color.parseColor("#3B82F6"), ChatComposerState.PICK_VIDEO);
-        tileFile = createPlusTile(ctx, "文", "文件", Color.parseColor("#F59E0B"), ChatComposerState.PICK_FILE);
+        tileImage = createPlusTile(ctx, UiIcons.ICON_GALLERY, "图片", Color.parseColor("#10B981"), ChatComposerState.PICK_IMAGE);
+        tileVideo = createPlusTile(ctx, UiIcons.ICON_VIDEO, "视频", Color.parseColor("#3B82F6"), ChatComposerState.PICK_VIDEO);
+        tileFile = createPlusTile(ctx, UiIcons.ICON_FOLDER, "文件", Color.parseColor("#D97706"), ChatComposerState.PICK_FILE);
 
-        LayoutParams tileLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        gridRow.addView(tileImage, tileLp);
-        gridRow.addView(tileVideo, tileLp);
-        gridRow.addView(tileFile, tileLp);
+        gridRow.addView(tileImage, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gridRow.addView(tileVideo, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gridRow.addView(tileFile, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
 
-    private View createPlusTile(Context ctx, String badgeChar, String label, int badgeColor, int pickKind) {
+    private View createPlusTile(Context ctx, int iconType, String label, int iconColor, int pickKind) {
         LinearLayout tile = new LinearLayout(ctx);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
-        tile.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 6));
+        tile.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 6));
 
-        TextView iconBox = new TextView(ctx);
-        iconBox.setText(badgeChar);
-        iconBox.setTextSize(20);
-        iconBox.setTypeface(Typeface.DEFAULT_BOLD);
-        iconBox.setTextColor(badgeColor);
-        iconBox.setGravity(Gravity.CENTER);
-        iconBox.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 14)));
-        int iconSz = UiTheme.dp(ctx, 56);
-        tile.addView(iconBox, new LayoutParams(iconSz, iconSz));
+        FrameLayout iconCard = new FrameLayout(ctx);
+        iconCard.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, 1, UiTheme.dp(ctx, 14)));
+        int cardSz = UiTheme.dp(ctx, 56);
+        tile.addView(iconCard, new LayoutParams(cardSz, cardSz));
+
+        UiIcons.IconView icon = UiIcons.create(ctx, iconType, iconColor, 1.9f);
+        int iconSz = UiTheme.dp(ctx, 26);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(iconSz, iconSz);
+        iconLp.gravity = Gravity.CENTER;
+        iconCard.addView(icon, iconLp);
 
         TextView labelTv = new TextView(ctx);
         labelTv.setText(label);
         labelTv.setTextSize(12);
         labelTv.setTextColor(theme.textSecondary);
-        labelTv.setPadding(0, UiTheme.dp(ctx, 8), 0, 0);
-        tile.addView(labelTv);
+        labelTv.setGravity(Gravity.CENTER);
+        LayoutParams labelLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelLp.topMargin = UiTheme.dp(ctx, 8);
+        tile.addView(labelTv, labelLp);
 
         tile.setOnClickListener(new PickTileClickListener(this, pickKind));
         return tile;
+    }
+
+    private void showMoreMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(getContext(), anchor);
+        menu.getMenu().add(Menu.NONE, MENU_REFRESH, 1, "刷新当前会话");
+        menu.getMenu().add(Menu.NONE, MENU_CLEAR_CACHE, 2, "清理图片与附件缓存");
+        menu.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() == MENU_REFRESH) {
+                callback.onRefreshClick();
+                return true;
+            }
+            if (item.getItemId() == MENU_CLEAR_CACHE) {
+                thumbCache.evictAll();
+                callback.onClearCacheClick();
+                return true;
+            }
+            return false;
+        });
+        menu.show();
+    }
+
+    private void setQuoteMessage(Models.ChatMessage msg) {
+        if (msg == null) return;
+        activeQuotePrefix = msg.buildQuotePrefix();
+        quotePreviewText.setText(activeQuotePrefix);
+        quoteBar.setVisibility(View.VISIBLE);
+        inputEdit.requestFocus();
+    }
+
+    public void clearQuote() {
+        activeQuotePrefix = "";
+        quoteBar.setVisibility(View.GONE);
+    }
+
+    private void submitInputText() {
+        String txt = inputEdit.getText().toString().trim();
+        if (txt.isEmpty()) return;
+        String payload = !activeQuotePrefix.isEmpty() ? (activeQuotePrefix + "\n\n" + txt) : txt;
+        callback.onSendText(payload);
     }
 
     private void syncActionButtonState(String rawText) {
@@ -416,8 +552,7 @@ public final class ChatView extends LinearLayout {
         this.roomToken = roomToken != null ? roomToken : "";
         this.isAdmin = isAdmin;
         titleView.setText(title != null && !title.isEmpty() ? title : "会话");
-        subtitleView.setText(subtitle != null ? subtitle : "");
-        subtitleView.setVisibility(subtitle != null && !subtitle.isEmpty() ? View.VISIBLE : View.GONE);
+        clearQuote();
     }
 
     public String getRoomToken() {
@@ -485,11 +620,12 @@ public final class ChatView extends LinearLayout {
         tileVideo.setEnabled(!sending);
         tileFile.setEnabled(!sending);
         sendBtn.setAlpha(sending ? 0.6f : 1.0f);
-        plusBtn.setAlpha(sending ? 0.6f : 1.0f);
+        plusBtn.setAlpha(sending ? 0.5f : 1.0f);
     }
 
     public void clearInput() {
         inputEdit.setText("");
+        clearQuote();
         syncActionButtonState("");
     }
 
@@ -503,22 +639,26 @@ public final class ChatView extends LinearLayout {
         return messages.get(messages.size() - 1).id;
     }
 
+    public void clearMemoryThumbCache() {
+        thumbCache.evictAll();
+    }
+
     public void destroy() {
         imgPool.shutdownNow();
     }
 
     private boolean isMine(Models.ChatMessage msg) {
         if (msg == null) return false;
+        if (msg.isAssistantRole()) return false;
         if (isAdmin) {
             return "staff".equalsIgnoreCase(msg.senderRole) || "admin".equalsIgnoreCase(msg.senderRole);
         }
         return "customer".equalsIgnoreCase(msg.senderRole) || "user".equalsIgnoreCase(msg.senderRole);
     }
 
-    private void loadThumbnailAsync(Context ctx, String url, ImageView target) {
+    private void loadThumbnailAsync(Context ctx, String url) {
         Bitmap cached = thumbCache.get(url);
-        if (cached != null) {
-            target.setImageBitmap(cached);
+        if (cached != null && !cached.isRecycled()) {
             return;
         }
         synchronized (loadingUrls) {
@@ -534,17 +674,20 @@ public final class ChatView extends LinearLayout {
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
                     int sample = 1;
                     int maxDim = Math.max(opts.outWidth, opts.outHeight);
-                    while (maxDim / sample > 720) {
+                    while (maxDim / sample > 540) {
                         sample *= 2;
                     }
                     BitmapFactory.Options decOpts = new BitmapFactory.Options();
                     decOpts.inSampleSize = sample;
+                    decOpts.inPreferredConfig = Bitmap.Config.RGB_565;
                     Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, decOpts);
                     if (bmp != null) {
                         thumbCache.put(url, bmp);
                         mainHandler.post(adapter::notifyDataSetChanged);
                     }
                 }
+            } catch (Throwable ignored) {
+                // Never crash on malformed or oversized image bytes
             } finally {
                 synchronized (loadingUrls) {
                     loadingUrls.remove(url);
@@ -584,7 +727,7 @@ public final class ChatView extends LinearLayout {
 
             LinearLayout wrapper = new LinearLayout(ctx);
             wrapper.setOrientation(LinearLayout.VERTICAL);
-            wrapper.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6));
+            wrapper.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 6));
 
             if ("system".equalsIgnoreCase(msg.senderRole)) {
                 wrapper.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -594,105 +737,208 @@ public final class ChatView extends LinearLayout {
                 sysTv.setTextColor(theme.textSecondary);
                 sysTv.setBackground(UiTheme.rounded(theme.bubbleSystem, UiTheme.dp(ctx, 12)));
                 sysTv.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4));
-                wrapper.addView(sysTv);
+                wrapper.addView(sysTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 return wrapper;
             }
 
             boolean mine = owner.isMine(msg);
             wrapper.setGravity(mine ? Gravity.END : Gravity.START);
 
-            String meta = (msg.senderName != null && !msg.senderName.isEmpty() ? msg.senderName : (mine ? "我" : "对方"));
+            // Meta row matching web_ref_1.png: senderName + role badge ([官方] / [项目助手]) + MM-dd HH:mm
+            LinearLayout metaRow = new LinearLayout(ctx);
+            metaRow.setOrientation(LinearLayout.HORIZONTAL);
+            metaRow.setGravity(Gravity.CENTER_VERTICAL);
+            LayoutParams metaLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            metaLp.bottomMargin = UiTheme.dp(ctx, 5);
+            wrapper.addView(metaRow, metaLp);
+
+            String sender = (msg.senderName != null && !msg.senderName.trim().isEmpty())
+                    ? msg.senderName.trim()
+                    : (mine ? "我" : "对方");
+            TextView nameTv = new TextView(ctx);
+            nameTv.setText(sender);
+            nameTv.setTextSize(12);
+            nameTv.setTextColor(theme.textSecondary);
+            metaRow.addView(nameTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            String badgeLabel = msg.roleBadgeLabel();
+            if (!badgeLabel.isEmpty()) {
+                TextView badgeTv = new TextView(ctx);
+                badgeTv.setText(badgeLabel);
+                badgeTv.setTextSize(10);
+                badgeTv.setTypeface(Typeface.DEFAULT_BOLD);
+                boolean isAssistant = msg.isAssistantRole();
+                badgeTv.setTextColor(isAssistant ? theme.assistantBadgeText : theme.officialBadgeText);
+                badgeTv.setBackground(UiTheme.rounded(
+                        isAssistant ? theme.assistantBadgeBg : theme.officialBadgeBg,
+                        UiTheme.dp(ctx, 4)));
+                badgeTv.setPadding(UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1));
+                LayoutParams rbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rbLp.leftMargin = UiTheme.dp(ctx, 6);
+                metaRow.addView(badgeTv, rbLp);
+            }
+
             String ts = Models.formatTimestamp(msg.createdAt);
             if (!ts.isEmpty()) {
-                meta = meta + " · " + ts;
+                TextView tsTv = new TextView(ctx);
+                tsTv.setText(ts);
+                tsTv.setTextSize(11);
+                tsTv.setTextColor(theme.textMuted);
+                LayoutParams tsLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                tsLp.leftMargin = UiTheme.dp(ctx, 6);
+                metaRow.addView(tsTv, tsLp);
             }
 
-            TextView metaTv = new TextView(ctx);
-            metaTv.setText(meta);
-            metaTv.setTextSize(11);
-            metaTv.setTextColor(theme.textMuted);
-            metaTv.setPadding(UiTheme.dp(ctx, 4), 0, UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 3));
-            wrapper.addView(metaTv);
+            String textBody = msg.content != null ? msg.content.trim() : "";
+            boolean hasText = !textBody.isEmpty();
+            boolean hasAtt = msg.hasAttachment();
+            boolean isImageAtt = hasAtt && msg.isImageAttachment();
 
-            LinearLayout bubble = new LinearLayout(ctx);
-            bubble.setOrientation(LinearLayout.VERTICAL);
-            bubble.setBackground(UiTheme.rounded(mine ? theme.bubbleMine : theme.bubbleOther, UiTheme.dp(ctx, 12)));
-            int padH = UiTheme.dp(ctx, 12);
-            int padV = UiTheme.dp(ctx, 9);
-            bubble.setPadding(padH, padV, padH, padV);
-            LayoutParams bLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (mine) {
-                bLp.leftMargin = UiTheme.dp(ctx, 56);
-            } else {
-                bLp.rightMargin = UiTheme.dp(ctx, 56);
-            }
-            wrapper.addView(bubble, bLp);
+            // Text bubble (only when text is present; pure image messages NEVER get wrapped in a green bubble!)
+            if (hasText || (!hasAtt)) {
+                LinearLayout bubble = new LinearLayout(ctx);
+                bubble.setOrientation(LinearLayout.VERTICAL);
+                bubble.setBackground(UiTheme.rounded(mine ? theme.bubbleMine : theme.bubbleOther, UiTheme.dp(ctx, 10)));
+                bubble.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9));
+                LayoutParams bLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (mine) {
+                    bLp.leftMargin = UiTheme.dp(ctx, 52);
+                } else {
+                    bLp.rightMargin = UiTheme.dp(ctx, 52);
+                }
+                wrapper.addView(bubble, bLp);
 
-            if (msg.content != null && !msg.content.trim().isEmpty()) {
                 TextView bodyTv = new TextView(ctx);
-                bodyTv.setText(msg.content.trim());
+                bodyTv.setText(textBody);
                 bodyTv.setTextSize(15);
+                bodyTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
                 bodyTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
-                bodyTv.setTextIsSelectable(true);
-                bubble.addView(bodyTv);
+                bodyTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#38BDF8"));
+                try {
+                    Linkify.addLinks(bodyTv, Linkify.WEB_URLS);
+                } catch (Exception ignored) {}
+                bodyTv.setOnLongClickListener(new CopyTextLongClickListener(ctx, textBody));
+                bubble.addView(bodyTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
 
-            if (msg.hasAttachment()) {
+            // Attachment rendering: clean rounded image thumbnail (NO outer green bubble, NO duplicate [附件] card) OR clean file card
+            if (hasAtt) {
                 String attUrl = msg.resolvedAttachmentUrl(owner.roomToken);
                 OnClickListener openListener = new AttachmentClickListener(owner.callback, msg);
-                if (msg.isImageAttachment() && !attUrl.isEmpty()) {
+
+                if (isImageAtt && !attUrl.isEmpty()) {
+                    Bitmap cached = owner.thumbCache.get(attUrl);
+                    int maxW = UiTheme.dp(ctx, 210);
+                    int maxH = UiTheme.dp(ctx, 260);
+                    int minDim = UiTheme.dp(ctx, 96);
+                    int[] dims = (cached != null && !cached.isRecycled())
+                            ? Models.computeThumbnailSize(cached.getWidth(), cached.getHeight(), maxW, maxH, minDim)
+                            : new int[]{UiTheme.dp(ctx, 170), UiTheme.dp(ctx, 130)};
+
+                    FrameLayout imgCard = new FrameLayout(ctx);
+                    int radius = UiTheme.dp(ctx, 10);
+                    imgCard.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, 1, radius));
+                    imgCard.setOutlineProvider(new RoundedOutlineProvider(radius));
+                    imgCard.setClipToOutline(true);
+                    imgCard.setOnClickListener(openListener);
+
                     ImageView iv = new ImageView(ctx);
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    iv.setBackgroundColor(theme.bgInput);
-                    LayoutParams ivLp = new LayoutParams(UiTheme.dp(ctx, 180), UiTheme.dp(ctx, 140));
-                    ivLp.topMargin = (msg.content != null && !msg.content.trim().isEmpty()) ? UiTheme.dp(ctx, 6) : 0;
-                    bubble.addView(iv, ivLp);
-                    owner.loadThumbnailAsync(ctx, attUrl, iv);
-                    iv.setOnClickListener(openListener);
+                    if (cached != null && !cached.isRecycled()) {
+                        iv.setImageBitmap(cached);
+                    } else {
+                        iv.setBackgroundColor(theme.bgSecondary);
+                        owner.loadThumbnailAsync(ctx, attUrl);
+                    }
+                    imgCard.addView(iv, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                    if (cached == null || cached.isRecycled()) {
+                        TextView loadingHint = new TextView(ctx);
+                        loadingHint.setText("图片加载中...");
+                        loadingHint.setTextSize(11);
+                        loadingHint.setTextColor(theme.textMuted);
+                        loadingHint.setGravity(Gravity.CENTER);
+                        FrameLayout.LayoutParams lhLp = new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        lhLp.gravity = Gravity.CENTER;
+                        imgCard.addView(loadingHint, lhLp);
+                    }
+
+                    LayoutParams icLp = new LayoutParams(dims[0], dims[1]);
+                    if (hasText) icLp.topMargin = UiTheme.dp(ctx, 6);
+                    wrapper.addView(imgCard, icLp);
+                } else {
+                    // Clean non-image file / video card
+                    LinearLayout fileCard = new LinearLayout(ctx);
+                    fileCard.setOrientation(LinearLayout.HORIZONTAL);
+                    fileCard.setGravity(Gravity.CENTER_VERTICAL);
+                    fileCard.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, 1, UiTheme.dp(ctx, 10)));
+                    fileCard.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 10));
+                    fileCard.setOnClickListener(openListener);
+
+                    String name = (msg.attachmentName != null && !msg.attachmentName.trim().isEmpty())
+                            ? msg.attachmentName.trim() : "附件文件";
+                    String ext = DocFormat.extractExtension(name).toUpperCase(Locale.ROOT);
+                    String badgeStr = ext.isEmpty() ? "FILE" : (ext.length() > 4 ? ext.substring(0, 4) : ext);
+                    int badgeColor = Color.parseColor("#3B82F6");
+                    if ("PDF".equals(ext)) badgeColor = Color.parseColor("#EF4444");
+                    else if ("MP4".equals(ext) || "MOV".equals(ext) || "WEBM".equals(ext)) badgeColor = Color.parseColor("#8B5CF6");
+                    else if ("XLS".equals(ext) || "XLSX".equals(ext) || "CSV".equals(ext)) badgeColor = Color.parseColor("#10B981");
+                    else if ("ZIP".equals(ext) || "RAR".equals(ext) || "7Z".equals(ext)) badgeColor = Color.parseColor("#D97706");
+
+                    TextView extBadge = new TextView(ctx);
+                    extBadge.setText(badgeStr);
+                    extBadge.setTextSize(11);
+                    extBadge.setTypeface(Typeface.DEFAULT_BOLD);
+                    extBadge.setTextColor(Color.WHITE);
+                    extBadge.setGravity(Gravity.CENTER);
+                    extBadge.setBackground(UiTheme.rounded(badgeColor, UiTheme.dp(ctx, 8)));
+                    LayoutParams ebLp = new LayoutParams(UiTheme.dp(ctx, 40), UiTheme.dp(ctx, 40));
+                    ebLp.rightMargin = UiTheme.dp(ctx, 10);
+                    fileCard.addView(extBadge, ebLp);
+
+                    LinearLayout infoCol = new LinearLayout(ctx);
+                    infoCol.setOrientation(LinearLayout.VERTICAL);
+                    fileCard.addView(infoCol, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    TextView fnTv = new TextView(ctx);
+                    fnTv.setText(name);
+                    fnTv.setTextSize(14);
+                    fnTv.setTypeface(Typeface.DEFAULT_BOLD);
+                    fnTv.setTextColor(theme.textPrimary);
+                    fnTv.setMaxWidth(UiTheme.dp(ctx, 180));
+                    fnTv.setSingleLine(true);
+                    fnTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                    infoCol.addView(fnTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    String sizeStr = Models.formatFileSize(msg.attachmentSize);
+                    TextView hintTv = new TextView(ctx);
+                    hintTv.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + "点击预览");
+                    hintTv.setTextSize(11);
+                    hintTv.setTextColor(theme.textSecondary);
+                    LayoutParams htLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    htLp.topMargin = UiTheme.dp(ctx, 2);
+                    infoCol.addView(hintTv, htLp);
+
+                    LayoutParams fcLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (hasText) fcLp.topMargin = UiTheme.dp(ctx, 6);
+                    if (mine) fcLp.leftMargin = UiTheme.dp(ctx, 52);
+                    else fcLp.rightMargin = UiTheme.dp(ctx, 52);
+                    wrapper.addView(fileCard, fcLp);
                 }
-
-                LinearLayout fileCard = new LinearLayout(ctx);
-                fileCard.setOrientation(LinearLayout.VERTICAL);
-                fileCard.setBackground(UiTheme.roundedBordered(theme.bgSecondary, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 8)));
-                fileCard.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8));
-                LayoutParams fcLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                fcLp.topMargin = UiTheme.dp(ctx, 6);
-                bubble.addView(fileCard, fcLp);
-
-                TextView fnTv = new TextView(ctx);
-                String name = (msg.attachmentName != null && !msg.attachmentName.isEmpty()) ? msg.attachmentName : "附件文件";
-                fnTv.setText("[附件] " + name);
-                fnTv.setTextSize(13);
-                fnTv.setTypeface(Typeface.DEFAULT_BOLD);
-                fnTv.setTextColor(theme.textPrimary);
-                fileCard.addView(fnTv);
-
-                String sizeStr = Models.formatFileSize(msg.attachmentSize);
-                TextView hintTv = new TextView(ctx);
-                hintTv.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + "点击打开/下载");
-                hintTv.setTextSize(11);
-                hintTv.setTextColor(theme.textSecondary);
-                fileCard.addView(hintTv);
-
-                fileCard.setOnClickListener(openListener);
             }
 
+            // Subtle "引用回复" action below message matching web_ref_1.png
+            TextView quoteBtn = new TextView(ctx);
+            quoteBtn.setText("引用回复");
+            quoteBtn.setTextSize(12);
+            quoteBtn.setTextColor(theme.textMuted);
+            quoteBtn.setPadding(UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2));
+            quoteBtn.setOnClickListener(new QuoteClickListener(owner, msg));
+            wrapper.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
             return wrapper;
-        }
-    }
-
-    private static final class AttachmentClickListener implements OnClickListener {
-        private final Callback callback;
-        private final Models.ChatMessage msg;
-
-        AttachmentClickListener(Callback callback, Models.ChatMessage msg) {
-            this.callback = callback;
-            this.msg = msg;
-        }
-
-        @Override
-        public void onClick(View v) {
-            callback.onOpenAttachment(msg);
         }
     }
 }

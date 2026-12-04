@@ -123,11 +123,8 @@ public final class FileDownloader {
                 }
                 partFile = null;
 
-                // Mirror to public Downloads/舰桥 on Android 10+
-                saveToPublicDownloads(appCtx, outFile, safeDisplay, mime);
-
                 if (callback != null) callback.onSuccess(outFile, safeDisplay, mime, false);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 if (partFile != null && partFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     partFile.delete();
@@ -139,6 +136,41 @@ public final class FileDownloader {
                 if (conn != null) conn.disconnect();
             }
         });
+    }
+
+    public static long getCacheSizeBytes(Context appCtx) {
+        if (appCtx == null) return 0L;
+        File root = AttachmentContentProvider.downloadsRoot(appCtx);
+        long total = 0L;
+        File[] files = root.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f != null && f.isFile()) {
+                    total += f.length();
+                }
+            }
+        }
+        return total;
+    }
+
+    public static int clearCache(Context appCtx) {
+        if (appCtx == null) return 0;
+        File root = AttachmentContentProvider.downloadsRoot(appCtx);
+        int deleted = 0;
+        File[] files = root.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f != null && f.isFile() && f.delete()) {
+                    deleted++;
+                }
+            }
+        }
+        return deleted;
+    }
+
+    public static boolean exportCachedToPublicDownloads(Context ctx, File srcFile, String displayName, String mime) {
+        if (ctx == null || srcFile == null || !srcFile.isFile()) return false;
+        return saveToPublicDownloads(ctx, srcFile, sanitizeFileName(displayName), mime);
     }
 
     public static void openLocalFileWithSystemApp(Context appCtx, String safeName, String mime) {
