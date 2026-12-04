@@ -41,6 +41,7 @@ public final class ApiClient {
     private static final String KEY_USER_PHONE_MASKED = "user_phone_masked";
     private static final String KEY_USER_NICKNAME = "user_nickname";
     private static final String KEY_PINNED_ROOMS = "pinned_rooms";
+    private static final String KEY_PINNED_ROOMS_ORDERED = "pinned_rooms_ordered_v2";
     private static final String USER_AGENT = "WebChatAndroid/2.0";
 
     public static final class AuthExpiredException extends IOException {
@@ -376,28 +377,34 @@ public final class ApiClient {
         }
     }
 
-    public static Set<String> getPinnedRoomTokens(Context ctx) {
+    public static List<String> getPinnedRoomOrder(Context ctx) {
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        Set<String> raw = sp.getStringSet(KEY_PINNED_ROOMS, null);
-        return raw != null ? new HashSet<>(raw) : new HashSet<>();
+        String orderedJson = sp.getString(KEY_PINNED_ROOMS_ORDERED, "");
+        Set<String> legacy = sp.getStringSet(KEY_PINNED_ROOMS, null);
+        List<String> order = RoomListSortHelper.deserializePinOrderJson(orderedJson, legacy);
+        if ((orderedJson == null || orderedJson.trim().isEmpty()) && !order.isEmpty()) {
+            sp.edit()
+                    .putString(KEY_PINNED_ROOMS_ORDERED, RoomListSortHelper.serializePinOrderJson(order))
+                    .apply();
+        }
+        return order;
+    }
+
+    public static Set<String> getPinnedRoomTokens(Context ctx) {
+        return new HashSet<>(getPinnedRoomOrder(ctx));
     }
 
     public static boolean togglePinnedRoom(Context ctx, String roomToken) {
-        if (roomToken == null || roomToken.isEmpty()) return false;
-        Set<String> set = getPinnedRoomTokens(ctx);
-        boolean nowPinned;
-        if (set.contains(roomToken)) {
-            set.remove(roomToken);
-            nowPinned = false;
-        } else {
-            set.add(roomToken);
-            nowPinned = true;
-        }
+        if (roomToken == null || roomToken.trim().isEmpty()) return false;
+        List<String> current = getPinnedRoomOrder(ctx);
+        RoomListSortHelper.TogglePinResult res = RoomListSortHelper.togglePin(current, roomToken);
+        List<String> nextOrder = res.getOrder();
         ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putStringSet(KEY_PINNED_ROOMS, set)
+                .putString(KEY_PINNED_ROOMS_ORDERED, RoomListSortHelper.serializePinOrderJson(nextOrder))
+                .putStringSet(KEY_PINNED_ROOMS, new HashSet<>(nextOrder))
                 .apply();
-        return nowPinned;
+        return res.getPinned();
     }
 
     public static Models.AuthState fetchAuthState(Context ctx) {

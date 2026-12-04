@@ -18,6 +18,7 @@ public final class UiTheme {
     public final int bgPrimary;
     public final int bgSecondary;
     public final int bgCard;
+    public final int bgPinnedRow;
     public final int bgInput;
     public final int bgHeader;
     public final int bgSection;
@@ -44,6 +45,7 @@ public final class UiTheme {
             this.bgPrimary = Color.parseColor("#111111");
             this.bgSecondary = Color.parseColor("#191919");
             this.bgCard = Color.parseColor("#1C1C1C");
+            this.bgPinnedRow = Color.parseColor("#242424");
             this.bgInput = Color.parseColor("#2A2A2A");
             this.bgHeader = Color.parseColor("#181818");
             this.bgSection = Color.parseColor("#161616");
@@ -67,6 +69,7 @@ public final class UiTheme {
             this.bgPrimary = Color.parseColor("#EDEDED");
             this.bgSecondary = Color.parseColor("#F5F5F5");
             this.bgCard = Color.parseColor("#FFFFFF");
+            this.bgPinnedRow = Color.parseColor("#F3F3F3");
             this.bgInput = Color.parseColor("#FFFFFF");
             this.bgHeader = Color.parseColor("#EDEDED");
             this.bgSection = Color.parseColor("#F5F5F5");

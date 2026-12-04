@@ -107,9 +107,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
         @Override
         public void onRoomLongClick(Models.RoomInfo room) {
-            boolean pinned = ApiClient.togglePinnedRoom(act, room.token);
-            Toast.makeText(act, pinned ? "已置入常用会话" : "已取消常用置顶", Toast.LENGTH_SHORT).show();
-            act.renderRoomList();
+            act.showRoomPinDialog(room);
         }
 
         @Override
@@ -876,16 +874,44 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
+    private void showRoomPinDialog(Models.RoomInfo room) {
+        if (room == null || room.token == null || room.token.isEmpty()) return;
+        if (isFinishing() || isDestroyed()) return;
+        boolean alreadyPinned = RoomListSortHelper.isPinned(ApiClient.getPinnedRoomOrder(this), room.token);
+        String actionLabel = alreadyPinned ? "取消置顶" : "置顶聊天";
+        new AlertDialog.Builder(this)
+                .setTitle(room.displayName())
+                .setItems(new CharSequence[]{actionLabel}, (dialog, which) -> {
+                    boolean nowPinned = ApiClient.togglePinnedRoom(MainActivity.this, room.token);
+                    Toast.makeText(MainActivity.this, nowPinned ? "已置顶聊天" : "已取消置顶", Toast.LENGTH_SHORT).show();
+                    renderRoomList();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void renderRoomList() {
-        Set<String> pinned = ApiClient.getPinnedRoomTokens(this);
+        List<String> pinnedOrder = ApiClient.getPinnedRoomOrder(this);
         roomListView.setSelfMentionNames(authState.selfMentionNames());
-        roomListView.updateRooms(cachedRooms, pinned);
-        Models.RoomTabSummary sum = Models.summarizeRoomTabs(cachedRooms, pinned);
-        if (sum.allUnread > 0) {
-            navMsgBadge.setText(Models.formatUnreadBadge(sum.allUnread));
+        roomListView.updateRooms(cachedRooms, pinnedOrder);
+        int totalUnread = RoomListSortHelper.countTotalUnread(cachedRooms);
+        if (totalUnread > 0) {
+            navMsgBadge.setText(Models.formatUnreadBadge(totalUnread));
             navMsgBadge.setVisibility(View.VISIBLE);
         } else {
             navMsgBadge.setVisibility(View.GONE);
+        }
+    }
+
+    private void applySentMessageToCachedRooms(String roomToken, Models.ChatMessage sent) {
+        if (roomToken == null || roomToken.isEmpty() || sent == null) return;
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token)) {
+                RoomListSortHelper.applyMessageUpdate(r, sent, System.currentTimeMillis());
+                r.applyReadMonotonic(sent.id, 0);
+                renderRoomList();
+                return;
+            }
         }
     }
 
@@ -1003,6 +1029,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     chatView.clearInput();
                     if (sent != null) {
                         chatView.appendOrUpdateMessage(sent, true);
+                        applySentMessageToCachedRooms(roomToken, sent);
                         markRoomReadAsync(roomToken, sent.id);
                     } else {
                         loadRoomMessages(roomToken, 0L, false);
@@ -1064,6 +1091,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     chatView.setSending(false);
                     if (sent != null) {
                         chatView.appendOrUpdateMessage(sent, true);
+                        applySentMessageToCachedRooms(roomToken, sent);
                         markRoomReadAsync(roomToken, sent.id);
                     } else {
                         loadRoomMessages(roomToken, 0L, false);
@@ -1123,18 +1151,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             refreshRooms(false);
             return;
         }
-        String preview = (message.content != null && !message.content.trim().isEmpty())
-                ? message.content.trim()
-                : (message.hasAttachment()
-                        ? (message.isImageAttachment() ? "[图片]" : ("[文件] " + message.attachmentName))
-                        : "新消息");
-        target.lastPreview = preview;
-        target.lastSenderName = message.senderName;
-        target.lastSenderRole = message.senderRole;
-        target.lastSenderId = message.senderId;
-        target.lastMessageAt = message.createdAt;
-        target.lastMessageId = Math.max(target.lastMessageId, message.id);
-        target.messageCount += 1;
+        RoomListSortHelper.applyMessageUpdate(target, message, System.currentTimeMillis());
 
         boolean isSelfOrStaffOwn = (authState.isAdmin && "staff".equalsIgnoreCase(message.senderRole))
                 || (!authState.isAdmin && "customer".equalsIgnoreCase(message.senderRole) && !authState.userId.isEmpty() && message.senderId.equals(authState.userId));
@@ -1145,8 +1162,6 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             target.applyReadMonotonic(message.id, 0);
         }
 
-        cachedRooms.remove(target);
-        cachedRooms.add(0, target);
         renderRoomList();
     }
 
