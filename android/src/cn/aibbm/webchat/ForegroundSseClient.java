@@ -16,6 +16,7 @@ public final class ForegroundSseClient {
     public interface Listener {
         void onMessageEvent(String roomToken, String roomName, Models.ChatMessage message);
         void onReadEvent(String roomToken, long lastReadMsgId, int unreadCount);
+        void onAuthExpired();
     }
 
     private final Context appCtx;
@@ -93,7 +94,15 @@ public final class ForegroundSseClient {
             ApiClient.applyAuthHeaders(appCtx, conn);
             conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
 
-            if (conn.getResponseCode() != 200) return;
+            int code = conn.getResponseCode();
+            if (code == 401) {
+                started = false;
+                if (listener != null) {
+                    mainHandler.post(listener::onAuthExpired);
+                }
+                return;
+            }
+            if (code != 200) return;
 
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;

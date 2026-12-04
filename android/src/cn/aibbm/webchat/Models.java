@@ -17,6 +17,7 @@ public final class Models {
         public String staffName = "";
         public String userId = "";
         public String phone = "";
+        public String phoneMasked = "";
         public String nickname = "";
         public final List<RoomInfo> userRooms = new ArrayList<>();
 
@@ -26,6 +27,9 @@ public final class Models {
             }
             if (nickname != null && !nickname.isEmpty()) {
                 return nickname;
+            }
+            if (phoneMasked != null && !phoneMasked.isEmpty()) {
+                return phoneMasked;
             }
             if (phone != null && !phone.isEmpty()) {
                 return phone;
@@ -91,6 +95,120 @@ public final class Models {
         public String roomToken = "";
         public long lastReadMsgId = 0L;
         public int unreadCount = 0;
+    }
+
+    public static final class SmsSendResult {
+        public boolean ok;
+        public int httpStatus;
+        public int cooldownSeconds;
+        public int expiresIn;
+        public int retryAfter;
+        public String phoneMasked = "";
+        public String errorCode = "";
+        public String errorMessage = "";
+
+        public int effectiveCooldownSeconds() {
+            if (retryAfter > 0 && (ok || "SMS_COOLDOWN".equalsIgnoreCase(errorCode))) {
+                return retryAfter;
+            }
+            if (ok) {
+                return cooldownSeconds > 0 ? cooldownSeconds : 60;
+            }
+            return 0;
+        }
+    }
+
+    public static final class SmsLoginResult {
+        public boolean ok;
+        public int httpStatus;
+        public boolean created;
+        public String sessionToken = "";
+        public final AuthState authState = new AuthState();
+        public String errorCode = "";
+        public String errorMessage = "";
+        public int retryAfter;
+    }
+
+    public static boolean isValidChinaMobile(String rawPhone) {
+        if (rawPhone == null) return false;
+        String s = rawPhone.trim();
+        if (s.length() != 11) return false;
+        if (s.charAt(0) != '1') return false;
+        char second = s.charAt(1);
+        if (second < '3' || second > '9') return false;
+        for (int i = 2; i < 11; i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    public static String extractSessionToken(String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) return "";
+        try {
+            JSONObject obj = new JSONObject(rawJson);
+            return obj.optString("session_token", "").trim();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static SmsSendResult parseSmsSendResult(int httpStatus, String rawBody) {
+        SmsSendResult out = new SmsSendResult();
+        out.httpStatus = httpStatus;
+        boolean httpOk = httpStatus >= 200 && httpStatus < 300;
+        try {
+            JSONObject obj = new JSONObject(rawBody != null ? rawBody : "");
+            out.ok = httpOk && obj.optBoolean("ok", true);
+            out.cooldownSeconds = obj.optInt("cooldown_seconds", out.ok ? 60 : 0);
+            out.expiresIn = obj.optInt("expires_in", 300);
+            out.retryAfter = obj.optInt("retry_after", 0);
+            out.phoneMasked = obj.optString("phone_masked", "");
+            out.errorCode = obj.optString("code", "");
+            out.errorMessage = obj.optString("error", obj.optString("message", ""));
+        } catch (Exception ignored) {
+            out.ok = httpOk;
+        }
+        if (!out.ok && out.errorMessage.isEmpty()) {
+            out.errorMessage = httpStatus > 0 ? ("发送验证码失败 (HTTP " + httpStatus + ")") : "网络异常，发送验证码失败";
+        }
+        return out;
+    }
+
+    public static SmsLoginResult parseSmsLoginResult(int httpStatus, String rawBody) {
+        SmsLoginResult out = new SmsLoginResult();
+        out.httpStatus = httpStatus;
+        boolean httpOk = httpStatus >= 200 && httpStatus < 300;
+        try {
+            JSONObject obj = new JSONObject(rawBody != null ? rawBody : "");
+            out.ok = httpOk && obj.optBoolean("ok", true);
+            out.created = obj.optBoolean("created", false);
+            out.sessionToken = obj.optString("session_token", "").trim();
+            out.errorCode = obj.optString("code", "");
+            out.errorMessage = obj.optString("error", obj.optString("message", ""));
+            out.retryAfter = obj.optInt("retry_after", 0);
+            if (out.ok) {
+                out.authState.authenticated = true;
+                out.authState.isAdmin = false;
+                JSONObject user = obj.optJSONObject("user");
+                if (user != null) {
+                    out.authState.userId = user.optString("user_id", "");
+                    out.authState.phone = user.optString("phone", "");
+                    out.authState.phoneMasked = user.optString("phone_masked", "");
+                    out.authState.nickname = user.optString("nickname", "");
+                }
+                JSONArray rooms = obj.optJSONArray("rooms");
+                if (rooms != null) {
+                    out.authState.userRooms.addAll(parseRoomsArray(rooms));
+                }
+            }
+        } catch (Exception ignored) {
+            out.ok = false;
+        }
+        if (!out.ok && out.errorMessage.isEmpty()) {
+            out.errorMessage = httpStatus > 0 ? ("登录失败 (HTTP " + httpStatus + ")") : "网络异常，登录失败";
+        }
+        return out;
     }
 
     public static final class PartitionedRooms {

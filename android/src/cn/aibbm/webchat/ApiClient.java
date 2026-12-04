@@ -36,8 +36,16 @@ public final class ApiClient {
     private static final String KEY_COOKIE_HEADER = "cookie_header";
     private static final String KEY_ADMIN_SESSION = "admin_session_token";
     private static final String KEY_USER_SESSION = "user_session_token";
+    private static final String KEY_USER_PHONE_MASKED = "user_phone_masked";
+    private static final String KEY_USER_NICKNAME = "user_nickname";
     private static final String KEY_PINNED_ROOMS = "pinned_rooms";
     private static final String USER_AGENT = "WebChatAndroid/2.0";
+
+    public static final class AuthExpiredException extends IOException {
+        public AuthExpiredException(String msg) {
+            super(msg);
+        }
+    }
 
     private ApiClient() {}
 
@@ -264,6 +272,25 @@ public final class ApiClient {
         } catch (Exception ignored) {}
     }
 
+    public static void persistSessionToken(Context ctx, boolean isAdmin, String sessionToken) {
+        if (ctx == null || sessionToken == null || sessionToken.trim().isEmpty()) return;
+        String clean = sessionToken.trim();
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String adminTok = isAdmin ? clean : sp.getString(KEY_ADMIN_SESSION, "");
+        String userTok = isAdmin ? sp.getString(KEY_USER_SESSION, "") : clean;
+        String cookieName = isAdmin ? COOKIE_ADMIN_SESSION : COOKIE_USER_SESSION;
+        sp.edit()
+                .putString(isAdmin ? KEY_ADMIN_SESSION : KEY_USER_SESSION, clean)
+                .putString(KEY_COOKIE_HEADER, buildCookieHeader(sp.getString(KEY_COOKIE_HEADER, ""), adminTok, userTok))
+                .apply();
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setCookie(AppState.BASE_URL, cookieName + "=" + clean + "; Path=/");
+            cm.flush();
+        } catch (Exception ignored) {}
+    }
+
     public static void clearSession(Context ctx) {
         try {
             CookieManager cm = CookieManager.getInstance();
@@ -275,6 +302,8 @@ public final class ApiClient {
                 .remove(KEY_COOKIE_HEADER)
                 .remove(KEY_ADMIN_SESSION)
                 .remove(KEY_USER_SESSION)
+                .remove(KEY_USER_PHONE_MASKED)
+                .remove(KEY_USER_NICKNAME)
                 .apply();
     }
 
@@ -401,6 +430,7 @@ public final class ApiClient {
                         if (user != null) {
                             state.userId = user.optString("user_id", "");
                             state.phone = user.optString("phone", "");
+                            state.phoneMasked = user.optString("phone_masked", "");
                             state.nickname = user.optString("nickname", "");
                         }
                         JSONArray rooms = obj.optJSONArray("rooms");
@@ -423,21 +453,42 @@ public final class ApiClient {
         HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/admin/login", payload.toString());
         if (res.isOk()) {
             clearRoleSession(ctx, false);
+            String tok = Models.extractSessionToken(res.body);
+            if (!tok.isEmpty()) {
+                persistSessionToken(ctx, true, tok);
+            }
         }
         return res;
     }
 
-    public static HttpResult userIdentify(Context ctx, String phone, String nickname) throws Exception {
+    public static Models.SmsSendResult sendUserSmsCode(Context ctx, String phone) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("phone", phone != null ? phone.trim() : "");
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/sms/send", payload.toString());
+        return Models.parseSmsSendResult(res.code, res.body);
+    }
+
+    public static Models.SmsLoginResult userSmsLogin(Context ctx, String phone, String code, String nickname) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("phone", phone != null ? phone.trim() : "");
+        payload.put("code", code != null ? code.trim() : "");
         payload.put("nickname", nickname != null ? nickname.trim() : "");
         payload.put("current_room_token", "");
         payload.put("local_tokens", new JSONArray());
-        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/identify", payload.toString());
-        if (res.isOk()) {
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/sms/login", payload.toString());
+        Models.SmsLoginResult parsed = Models.parseSmsLoginResult(res.code, res.body);
+        if (parsed.ok) {
             clearRoleSession(ctx, true);
+            if (!parsed.sessionToken.isEmpty()) {
+                persistSessionToken(ctx, false, parsed.sessionToken);
+            }
+            ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_USER_PHONE_MASKED, parsed.authState.phoneMasked)
+                    .putString(KEY_USER_NICKNAME, parsed.authState.nickname)
+                    .apply();
         }
-        return res;
+        return parsed;
     }
 
     public static void logout(Context ctx, boolean isAdmin) {
@@ -451,6 +502,9 @@ public final class ApiClient {
     public static List<Models.RoomInfo> fetchRooms(Context ctx, boolean isAdmin) throws Exception {
         if (isAdmin) {
             HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/admin/rooms?include_archived=0", null);
+            if (res.code == 401) {
+                throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+            }
             if (!res.isOk()) {
                 throw new IOException(res.optErrorMessage("获取会话列表失败"));
             }
@@ -464,10 +518,16 @@ public final class ApiClient {
             return Models.parseRoomsArray(arr);
         } else {
             HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/users/me", null);
+            if (res.code == 401) {
+                throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+            }
             if (!res.isOk()) {
                 throw new IOException(res.optErrorMessage("获取会话列表失败"));
             }
             JSONObject obj = new JSONObject(res.body);
+            if (!obj.optBoolean("authenticated", true)) {
+                throw new AuthExpiredException("登录状态已过期，请重新登录");
+            }
             return Models.parseRoomsArray(obj.optJSONArray("rooms"));
         }
     }
@@ -489,6 +549,9 @@ public final class ApiClient {
 
     public static Models.RoomInfo fetchRoomInfo(Context ctx, String roomToken) throws Exception {
         HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken), null);
+        if (res.code == 401) {
+            throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+        }
         if (!res.isOk()) {
             throw new IOException(res.optErrorMessage("获取房间信息失败"));
         }
@@ -507,6 +570,9 @@ public final class ApiClient {
         if (afterId > 0) url.append("&after_id=").append(afterId);
 
         HttpResult res = requestJson(ctx, "GET", url.toString(), null);
+        if (res.code == 401) {
+            throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+        }
         if (!res.isOk()) {
             throw new IOException(res.optErrorMessage("加载消息失败"));
         }
@@ -539,6 +605,9 @@ public final class ApiClient {
             payload.put("as_staff", true);
         }
         HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages", payload.toString());
+        if (res.code == 401) {
+            throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+        }
         if (!res.isOk()) {
             throw new IOException(res.optErrorMessage("发送消息失败"));
         }
@@ -581,6 +650,9 @@ public final class ApiClient {
             int code = conn.getResponseCode();
             String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             HttpResult res = new HttpResult(code, body);
+            if (code == 401) {
+                throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+            }
             if (!res.isOk()) {
                 throw new IOException(res.optErrorMessage("发送附件失败"));
             }
