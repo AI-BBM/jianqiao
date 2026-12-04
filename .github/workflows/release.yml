@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.3.0)'
+        required: true
+        default: '1.3.0'
+      release_notes:
+        description: 'Release notes summary'
+        required: false
+        default: 'Jianqiao (舰桥) Windows desktop tray client release.'
+
+permissions:
+  contents: write
+
+jobs:
+  release-desktop:
+    name: Build, Sign (SignPath), and Publish Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".Trim().TrimStart("v", "V")
+            $tag = "v$ver"
+            $notes = "${{ inputs.release_notes }}"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart("v", "V")
+            $notes = "Jianqiao (舰桥) $tag Windows desktop client release."
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "notes=$notes" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Release tag=$tag version=$ver"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: desktop/go.sum
+
+      - name: Run unit tests before building release
+        working-directory: desktop
+        run: |
+          go vet ./...
+          go test -v -count=1 ./...
+
+      - name: Build Windows jianqiao-desktop.exe with icon and PE VersionInfo
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\unsigned, dist\release | Out-Null
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $dlUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/jianqiao-desktop.exe"
+          $unsignedDir = (Resolve-Path dist\unsigned).Path
+          .\desktop\build.ps1 `
+            -Version $ver `
+            -OutExe (Join-Path $unsignedDir "jianqiao-desktop.exe") `
+            -DownloadUrl $dlUrl `
+            -ReleaseNotes "${{ steps.meta.outputs.notes }}" `
+            -ManifestOut (Join-Path $unsignedDir "desktop-version.json")
+
+      - name: Verify embedded PE metadata
+        shell: pwsh
+        run: |
+          $exe = Get-Item "dist\unsigned\jianqiao-desktop.exe"
+          $vi = $exe.VersionInfo
+          $vi | Format-List ProductName, FileDescription, FileVersion, ProductVersion, CompanyName, LegalCopyright, OriginalFilename
+          if (-not $vi.ProductName -or -not $vi.FileDescription) {
+            throw "Embedded PE VersionInfo missing on release binary!"
+          }
+
+      - name: Upload unsigned artifact for SignPath
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: jianqiao-desktop-unsigned-${{ steps.meta.outputs.version }}
+          path: dist/unsigned/jianqiao-desktop.exe
+          retention-days: 7
+
+      - name: Check SignPath secrets availability
+        id: signpath-check
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ secrets.SIGNPATH_ORG_ID }}
+        run: |
+          $enabled = (-not [string]::IsNullOrWhiteSpace($env:SP_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SP_ORG))
+          if ($enabled) {
+            Write-Host "SignPath credentials detected. Submitting signing request to SignPath Foundation."
+            "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Host "SIGNPATH_API_TOKEN or SIGNPATH_ORG_ID not configured yet. Skipping code signing and publishing unsigned release."
+            "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Submit signing request to SignPath Foundation
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'jianqiao' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/signed
+
+      - name: Prepare final release assets, desktop-version.json, and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $signed = "${{ steps.signpath-check.outputs.enabled }}" -eq "true"
+
+          if ($signed) {
+            $srcExe = Get-ChildItem -Path "dist\signed" -Recurse -Filter "*.exe" | Select-Object -First 1
+            if (-not $srcExe) {
+              throw "SignPath signing succeeded but no signed .exe found in dist\signed"
+            }
+            Write-Host "Using SignPath-signed binary: $($srcExe.FullName)"
+            $sig = Get-AuthenticodeSignature -FilePath $srcExe.FullName
+            Write-Host "Authenticode status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+            Copy-Item $srcExe.FullName "dist\release\jianqiao-desktop.exe" -Force
+          } else {
+            Copy-Item "dist\unsigned\jianqiao-desktop.exe" "dist\release\jianqiao-desktop.exe" -Force
+          }
+
+          # Provide webchat-desktop.exe compatibility alias for older auto-update clients
+          Copy-Item "dist\release\jianqiao-desktop.exe" "dist\release\webchat-desktop.exe" -Force
+
+          $mainHash = (Get-FileHash -Path "dist\release\jianqiao-desktop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $compatHash = (Get-FileHash -Path "dist\release\webchat-desktop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $sums = @(
+            "$mainHash  jianqiao-desktop.exe"
+            "$compatHash  webchat-desktop.exe"
+          ) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist\release").Path "SHA256SUMS.txt"), $sums + "`n", (New-Object System.Text.UTF8Encoding($false)))
+
+          $dlUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/jianqiao-desktop.exe"
+          $manifest = [ordered]@{
+            version               = $ver
+            download_url          = $dlUrl
+            sha256                = $mainHash
+            release_notes         = "${{ steps.meta.outputs.notes }}"
+            min_supported_version = "1.0.0"
+          } | ConvertTo-Json -Depth 4
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist\release").Path "desktop-version.json"), $manifest + "`n", (New-Object System.Text.UTF8Encoding($false)))
+
+          Write-Host "=== Final Release Assets ==="
+          Get-ChildItem "dist\release" | Select-Object Name, Length
+          Write-Host "=== SHA256SUMS.txt ==="
+          Get-Content "dist\release\SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $signed = "${{ steps.signpath-check.outputs.enabled }}" -eq "true"
+          $signStatus = if ($signed) {
+            "Signed with a free code signing certificate provided by **SignPath Foundation** via SignPath.io."
+          } else {
+            "Unsigned open-source release (SignPath Foundation code signing pipeline is pre-wired in ``.github/workflows/release.yml`` and activates automatically once ``SIGNPATH_API_TOKEN`` and ``SIGNPATH_ORG_ID`` are configured)."
+          }
+
+          $body = @"
+## Jianqiao (舰桥) $tag
+
+${{ steps.meta.outputs.notes }}
+
+### Code Signing Status
+$signStatus
+
+### Assets
+- ``jianqiao-desktop.exe`` — Windows (amd64) system-tray client with embedded Jianqiao icon and PE VersionInfo
+- ``webchat-desktop.exe`` — Compatibility alias of ``jianqiao-desktop.exe``
+- ``desktop-version.json`` — Auto-updater metadata manifest
+- ``SHA256SUMS.txt`` — SHA-256 checksums for all release executables
+
+### Checksums
+``````
+$(Get-Content "dist\release\SHA256SUMS.txt" -Raw)
+``````
+"@
+          $notesFile = "dist\release-notes.md"
+          [System.IO.File]::WriteAllText($notesFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+
+          $exists = $false
+          try {
+            & gh release view $tag --repo "${{ github.repository }}" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+
+          $assets = @(
+            "dist\release\jianqiao-desktop.exe",
+            "dist\release\webchat-desktop.exe",
+            "dist\release\desktop-version.json",
+            "dist\release\SHA256SUMS.txt"
+          )
+
+          if ($exists) {
+            & gh release upload $tag @assets --clobber --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+            & gh release edit $tag --title "Jianqiao $tag" --notes-file $notesFile --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+          } else {
+            & gh release create $tag @assets --title "Jianqiao $tag" --notes-file $notesFile --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
