@@ -8,8 +8,11 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import org.json.JSONObject;
 
@@ -18,35 +21,50 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class ChatPushService extends Service {
     public static final String ACTION_START = "cn.aibbm.webchat.ACTION_START";
     public static final String ACTION_RECONNECT = "cn.aibbm.webchat.ACTION_RECONNECT";
 
-    private static final String CHANNEL_SERVICE = "webchat_service";
+    private static final String CHANNEL_SERVICE = "webchat_service_v2";
     private static final String CHANNEL_MESSAGES = "webchat_messages";
     private static final int FOREGROUND_NOTIF_ID = 1001;
 
     private volatile boolean running = false;
+    private volatile boolean immediateReconnect = false;
     private volatile HttpURLConnection activeConn = null;
     private Thread workerThread = null;
+    private ConnectivityManager.NetworkCallback networkCallback = null;
+    private final AtomicBoolean seenInitialNetwork = new AtomicBoolean(false);
 
     public static void startOrReconnect(Context ctx, boolean reconnect) {
-        Intent intent = new Intent(ctx.getApplicationContext(), ChatPushService.class);
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        if (ApiClient.hasAnySession(appCtx)) {
+            PushKeepAliveJobService.schedule(appCtx);
+        }
+        Intent intent = new Intent(appCtx, ChatPushService.class);
         intent.setAction(reconnect ? ACTION_RECONNECT : ACTION_START);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.getApplicationContext().startForegroundService(intent);
+                appCtx.startForegroundService(intent);
             } else {
-                ctx.getApplicationContext().startService(intent);
+                appCtx.startService(intent);
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {
+            // Safely handle Android 12+ ForegroundServiceStartNotAllowedException
+        }
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
         ensureChannels();
+        registerNetworkCallback();
+        if (ApiClient.hasAnySession(this)) {
+            PushKeepAliveJobService.schedule(this);
+        }
     }
 
     @Override
@@ -59,19 +77,66 @@ public final class ChatPushService extends Service {
             workerThread = new Thread(this::runLoop, "WebChatPushSSE");
             workerThread.start();
         } else if (ACTION_RECONNECT.equals(action)) {
+            immediateReconnect = true;
             interruptConnection();
         }
         return START_STICKY;
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        try {
+            if (ApiClient.hasAnySession(this)) {
+                PushKeepAliveJobService.schedule(this);
+                startOrReconnect(this, false);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
     public void onDestroy() {
         running = false;
+        unregisterNetworkCallback();
         interruptConnection();
         if (workerThread != null) {
             workerThread.interrupt();
         }
         super.onDestroy();
+    }
+
+    private void registerNetworkCallback() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            seenInitialNetwork.set(false);
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    if (!seenInitialNetwork.getAndSet(true)) {
+                        return;
+                    }
+                    if (running) {
+                        immediateReconnect = true;
+                        interruptConnection();
+                    }
+                }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            networkCallback = cb;
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterNetworkCallback() {
+        ConnectivityManager.NetworkCallback cb = networkCallback;
+        networkCallback = null;
+        if (cb == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(cb);
+            }
+        } catch (Throwable ignored) {}
     }
 
     @Override
@@ -101,10 +166,12 @@ public final class ChatPushService extends Service {
         NotificationChannel svcCh = new NotificationChannel(
                 CHANNEL_SERVICE,
                 "舰桥后台消息服务",
-                NotificationManager.IMPORTANCE_MIN
+                NotificationManager.IMPORTANCE_LOW
         );
         svcCh.setDescription("保持与舰桥的实时连接，以便及时推送新消息");
         svcCh.setShowBadge(false);
+        svcCh.setSound(null, null);
+        svcCh.enableVibration(false);
         nm.createNotificationChannel(svcCh);
 
         NotificationChannel msgCh = new NotificationChannel(
@@ -125,13 +192,16 @@ public final class ChatPushService extends Service {
                 this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Notification notif = new Notification.Builder(this, CHANNEL_SERVICE)
+        Notification.Builder nb = new Notification.Builder(this, CHANNEL_SERVICE)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("舰桥")
                 .setContentText("已保持在线，新消息将实时提醒")
                 .setContentIntent(pi)
-                .setOngoing(true)
-                .build();
+                .setOngoing(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            nb.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        Notification notif = nb.build();
 
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(FOREGROUND_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);
@@ -141,7 +211,7 @@ public final class ChatPushService extends Service {
     }
 
     private void runLoop() {
-        long backoffMs = 2000;
+        long backoffMs = KeepAliveHelper.INITIAL_RECONNECT_BACKOFF_MS;
         while (running) {
             try {
                 String adminToken = ApiClient.getAdminSessionToken(this);
@@ -177,15 +247,25 @@ public final class ChatPushService extends Service {
                     sseUrl = AppState.BASE_URL + "/api/users/events";
                 }
 
-                backoffMs = 2000;
+                backoffMs = KeepAliveHelper.INITIAL_RECONNECT_BACKOFF_MS;
                 streamSSE(sseUrl, isAdmin, myStaffName, myUserID);
             } catch (Exception ignored) {
                 // Reconnect with exponential backoff
             }
 
             if (!running) break;
+            if (immediateReconnect) {
+                immediateReconnect = false;
+                backoffMs = KeepAliveHelper.INITIAL_RECONNECT_BACKOFF_MS;
+                continue;
+            }
             sleepInterruptible(backoffMs);
-            backoffMs = Math.min(backoffMs * 2, 30000);
+            if (immediateReconnect) {
+                immediateReconnect = false;
+                backoffMs = KeepAliveHelper.INITIAL_RECONNECT_BACKOFF_MS;
+            } else {
+                backoffMs = KeepAliveHelper.nextReconnectBackoffMs(backoffMs);
+            }
         }
     }
 
@@ -240,8 +320,14 @@ public final class ChatPushService extends Service {
             if (msg == null || roomToken.isEmpty()) return;
 
             String senderRole = msg.optString("sender_role", "");
+            String msgType = msg.optString("msg_type", "");
             String senderName = msg.optString("sender_name", "新消息");
             String senderId = msg.optString("sender_id", "");
+
+            // Silently ignore system notice events (do not trigger heads-up push popups)
+            if (KeepAliveHelper.isSystemNoticeEvent(senderRole, msgType)) {
+                return;
+            }
 
             // Skip self-sent messages
             if (isAdmin && "staff".equals(senderRole) && senderName.equals(myStaffName)) {
@@ -271,27 +357,47 @@ public final class ChatPushService extends Service {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        Intent openIntent = new Intent(this, MainActivity.class);
-        openIntent.putExtra(AppState.EXTRA_TARGET_URL, AppState.BASE_URL + "/r/" + roomToken);
-        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PowerManager.WakeLock wakeLock = null;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jianqiao:PushNotifyLock");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire(KeepAliveHelper.NOTIFY_WAKELOCK_TIMEOUT_MS);
+            }
+        } catch (Throwable ignored) {}
 
-        int notifId = (Math.abs(roomToken.hashCode()) % 100000) + 2000;
-        PendingIntent pi = PendingIntent.getActivity(
-                this, notifId, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
-        );
+        try {
+            Intent openIntent = new Intent(this, MainActivity.class);
+            openIntent.putExtra(AppState.EXTRA_TARGET_URL, AppState.BASE_URL + "/r/" + roomToken);
+            openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
 
-        Notification notif = new Notification.Builder(this, CHANNEL_MESSAGES)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle(roomName + " · " + senderName)
-                .setContentText(body)
-                .setStyle(new Notification.BigTextStyle().bigText(body))
-                .setAutoCancel(true)
-                .setContentIntent(pi)
-                .setCategory(Notification.CATEGORY_MESSAGE)
-                .setVisibility(Notification.VISIBILITY_PUBLIC)
-                .build();
+            int notifId = (Math.abs(roomToken.hashCode()) % 100000) + 2000;
+            PendingIntent pi = PendingIntent.getActivity(
+                    this, notifId, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
 
-        nm.notify(notifId, notif);
+            Notification notif = new Notification.Builder(this, CHANNEL_MESSAGES)
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setContentTitle(roomName + " · " + senderName)
+                    .setContentText(body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+                    .setCategory(Notification.CATEGORY_MESSAGE)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .build();
+
+            nm.notify(notifId, notif);
+        } finally {
+            if (wakeLock != null) {
+                try {
+                    if (wakeLock.isHeld()) {
+                        wakeLock.release();
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private JSONObject fetchJSON(String urlStr) {
