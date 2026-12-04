@@ -39,6 +39,7 @@ object MarkdownRenderer {
     private const val STYLE_BUBBLE_MINE = 1
     private const val STYLE_BUBBLE_OTHER = 2
     private const val STYLE_DOC_READER = 3
+    private const val STYLE_SYSTEM_NOTICE = 4
 
     private val cache = ConcurrentHashMap<Int, Markwon>()
 
@@ -64,6 +65,21 @@ object MarkdownRenderer {
         val style = if (isMine) STYLE_BUBBLE_MINE else STYLE_BUBBLE_OTHER
         val markwon = getOrCreate(textView.context.applicationContext, theme.night, style)
         applyMarkdownTrimmed(markwon, textView, text, theme, isMine, knownMentionNames, selfMentionNames)
+    }
+
+    @JvmStatic
+    fun renderSystemNotice(textView: TextView, raw: String?, theme: UiTheme) {
+        val text = raw?.trim() ?: ""
+        if (text.isEmpty()) {
+            textView.text = ""
+            return
+        }
+        val markwon = getOrCreate(textView.context.applicationContext, theme.night, STYLE_SYSTEM_NOTICE)
+        val normalized = MarkdownPreviewFormatter.normalizeForCommonMark(text)
+        val node = markwon.parse(normalized)
+        val rendered = markwon.render(node)
+        val trimmed = trimTrailingNewlines(rendered)
+        markwon.setParsedMarkdown(textView, trimmed)
     }
 
     @JvmStatic
@@ -291,6 +307,7 @@ object MarkdownRenderer {
 
         val isMine = style == STYLE_BUBBLE_MINE
         val isDoc = style == STYLE_DOC_READER
+        val isSystem = style == STYLE_SYSTEM_NOTICE
 
         val codeBg: Int
         val codeBlockBg: Int
@@ -303,7 +320,17 @@ object MarkdownRenderer {
         val hrColor: Int
 
         if (isDark) {
-            if (isMine) {
+            if (isSystem) {
+                codeBg = Color.parseColor("#2E343D")
+                codeBlockBg = Color.parseColor("#1D2127")
+                codeTextColor = Color.parseColor("#CBD5E1")
+                quoteBarColor = Color.parseColor("#64748B")
+                linkColor = Color.parseColor("#60A5FA")
+                tableBorderColor = Color.parseColor("#3F444E")
+                tableHeaderBg = Color.parseColor("#2B303A")
+                tableOddBg = Color.parseColor("#1F232A")
+                hrColor = Color.parseColor("#3F444E")
+            } else if (isMine) {
                 codeBg = Color.parseColor("#1E572A")
                 codeBlockBg = Color.parseColor("#184823")
                 codeTextColor = Color.parseColor("#ECFDF5")
@@ -325,7 +352,17 @@ object MarkdownRenderer {
                 hrColor = Color.parseColor("#3F444E")
             }
         } else {
-            if (isMine) {
+            if (isSystem) {
+                codeBg = Color.parseColor("#D5DAE2")
+                codeBlockBg = Color.parseColor("#DCE1E8")
+                codeTextColor = Color.parseColor("#334155")
+                quoteBarColor = Color.parseColor("#94A3B8")
+                linkColor = Color.parseColor("#2563EB")
+                tableBorderColor = Color.parseColor("#CBD5E1")
+                tableHeaderBg = Color.parseColor("#E2E8F0")
+                tableOddBg = Color.parseColor("#EEF2F6")
+                hrColor = Color.parseColor("#CBD5E1")
+            } else if (isMine) {
                 codeBg = Color.parseColor("#7DD854")
                 codeBlockBg = Color.parseColor("#83DE5B")
                 codeTextColor = Color.parseColor("#0F172A")
@@ -357,10 +394,10 @@ object MarkdownRenderer {
             .tableEvenRowBackgroundColor(Color.TRANSPARENT)
             .build()
 
-        val headingSizes = if (isDoc) {
-            floatArrayOf(1.45f, 1.30f, 1.18f, 1.08f, 1.0f, 0.92f)
-        } else {
-            floatArrayOf(1.24f, 1.16f, 1.10f, 1.04f, 1.0f, 0.95f)
+        val headingSizes = when {
+            isDoc -> floatArrayOf(1.45f, 1.30f, 1.18f, 1.08f, 1.0f, 0.92f)
+            isSystem -> floatArrayOf(1.08f, 1.05f, 1.02f, 1.0f, 1.0f, 0.96f)
+            else -> floatArrayOf(1.24f, 1.16f, 1.10f, 1.04f, 1.0f, 0.95f)
         }
 
         val stylingPlugin = object : AbstractMarkwonPlugin() {
