@@ -178,27 +178,29 @@ jobs:
             "Unsigned open-source release (SignPath Foundation code signing pipeline is pre-wired in ``.github/workflows/release.yml`` and activates automatically once ``SIGNPATH_API_TOKEN`` and ``SIGNPATH_ORG_ID`` are configured)."
           }
 
-          $body = @"
-## Jianqiao (舰桥) $tag
-
-${{ steps.meta.outputs.notes }}
-
-### Code Signing Status
-$signStatus
-
-### Assets
-- ``jianqiao-desktop.exe`` — Windows (amd64) system-tray client with embedded Jianqiao icon and PE VersionInfo
-- ``webchat-desktop.exe`` — Compatibility alias of ``jianqiao-desktop.exe``
-- ``desktop-version.json`` — Auto-updater metadata manifest
-- ``SHA256SUMS.txt`` — SHA-256 checksums for all release executables
-
-### Checksums
-``````
-$(Get-Content "dist\release\SHA256SUMS.txt" -Raw)
-``````
-"@
+          $checksums = (Get-Content "dist\release\SHA256SUMS.txt" -Raw).TrimEnd()
+          $fence = '```'
+          $body = @(
+            "## Jianqiao (舰桥) $tag"
+            ""
+            "${{ steps.meta.outputs.notes }}"
+            ""
+            "### Code Signing Status"
+            $signStatus
+            ""
+            "### Assets"
+            '- `jianqiao-desktop.exe` — Windows (amd64) system-tray client with embedded Jianqiao icon and PE VersionInfo'
+            '- `webchat-desktop.exe` — Compatibility alias of `jianqiao-desktop.exe`'
+            '- `desktop-version.json` — Auto-updater metadata manifest'
+            '- `SHA256SUMS.txt` — SHA-256 checksums for all release executables'
+            ""
+            "### Checksums"
+            $fence
+            $checksums
+            $fence
+          ) -join "`n"
           $notesFile = "dist\release-notes.md"
-          [System.IO.File]::WriteAllText($notesFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText($notesFile, $body + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
           $exists = $false
           try {
