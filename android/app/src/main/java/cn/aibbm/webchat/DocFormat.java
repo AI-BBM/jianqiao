@@ -48,6 +48,7 @@ public final class DocFormat {
                     return KIND_IMAGE;
                 case "txt":
                 case "md":
+                case "markdown":
                 case "log":
                 case "csv":
                 case "json":
@@ -77,6 +78,18 @@ public final class DocFormat {
     public static boolean isCodeLikeText(String fileName) {
         String ext = extractExtension(fileName);
         return "json".equals(ext) || "yaml".equals(ext) || "yml".equals(ext) || "log".equals(ext) || "csv".equals(ext);
+    }
+
+    public static boolean isMarkdownFile(String fileName, String mimeType) {
+        String ext = extractExtension(fileName);
+        if ("md".equals(ext) || "markdown".equals(ext)) {
+            return true;
+        }
+        if (mimeType != null) {
+            String lower = mimeType.trim().toLowerCase(Locale.ROOT);
+            return lower.startsWith("text/markdown") || lower.startsWith("text/x-markdown");
+        }
+        return false;
     }
 
     public static String sanitizeFileName(String raw) {

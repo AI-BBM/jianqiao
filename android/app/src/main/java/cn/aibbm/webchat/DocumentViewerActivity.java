@@ -728,17 +728,24 @@ public final class DocumentViewerActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(theme.bgCard);
 
+        boolean isMarkdown = DocFormat.isMarkdownFile(currentDisplayName, currentMime);
+        boolean isCodeLike = !isMarkdown && DocFormat.isCodeLikeText(currentDisplayName);
         TextView tv = new TextView(this);
-        tv.setText(content);
-        tv.setTextSize(DocFormat.isCodeLikeText(currentDisplayName) ? 13f : 15f);
-        tv.setTypeface(DocFormat.isCodeLikeText(currentDisplayName) ? Typeface.MONOSPACE : Typeface.DEFAULT);
+        tv.setTextSize(isCodeLike ? 13f : 15f);
+        tv.setTypeface(isCodeLike ? Typeface.MONOSPACE : Typeface.DEFAULT);
         tv.setTextColor(theme.textPrimary);
-        tv.setTextIsSelectable(true);
         tv.setLineSpacing(UiTheme.dp(this, 3), 1.2f);
         int pad = UiTheme.dp(this, 16);
         tv.setPadding(pad, pad, pad, UiTheme.dp(this, 28));
 
-        if (DocFormat.isCodeLikeText(currentDisplayName)) {
+        if (isMarkdown) {
+            MarkdownRenderer.renderMarkdownDocument(tv, content, theme);
+        } else {
+            tv.setTextIsSelectable(true);
+            tv.setText(content);
+        }
+
+        if (isCodeLike) {
             HorizontalScrollView hsv = new HorizontalScrollView(this);
             hsv.setFillViewport(true);
             hsv.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));

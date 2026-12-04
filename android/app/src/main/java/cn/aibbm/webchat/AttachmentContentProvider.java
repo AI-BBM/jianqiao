@@ -15,7 +15,7 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 
 public final class AttachmentContentProvider extends ContentProvider {
-    public static final String AUTHORITY = "cn.aibbm.webchat.fileprovider";
+    public static final String AUTHORITY = BuildConfig.APPLICATION_ID + ".fileprovider";
 
     public static Uri uriForFile(String safeFileName) {
         return new Uri.Builder()

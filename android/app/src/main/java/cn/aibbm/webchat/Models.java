@@ -71,17 +71,33 @@ public final class Models {
             return token.isEmpty() ? "未命名会话" : ("会话 " + token.substring(0, Math.min(8, token.length())));
         }
 
+        public boolean hasMessagesForPreview() {
+            return lastPreview != null && !lastPreview.trim().isEmpty();
+        }
+
         public String displayPreview() {
-            String p = lastPreview != null ? lastPreview.trim() : "";
-            if (p.isEmpty()) return "暂无消息";
+            String raw = lastPreview != null ? lastPreview.trim() : "";
+            if (raw.isEmpty()) return "暂无消息";
             String sender = lastSenderName != null ? lastSenderName.trim() : "";
             if (!sender.isEmpty()) {
-                if (hasSenderPrefix(p, sender)) {
-                    return p;
+                if (hasSenderPrefix(raw, sender)) {
+                    int colonIdx = raw.indexOf(':', sender.length());
+                    int fullColonIdx = raw.indexOf('：', sender.length());
+                    int sepIdx = (colonIdx >= 0 && fullColonIdx >= 0)
+                            ? Math.min(colonIdx, fullColonIdx)
+                            : Math.max(colonIdx, fullColonIdx);
+                    if (sepIdx >= 0) {
+                        String sep = raw.substring(sender.length(), sepIdx + 1);
+                        String body = MarkdownPreviewFormatter.formatPreview(raw.substring(sepIdx + 1));
+                        return body.isEmpty() ? sender : (sender + sep + " " + body);
+                    }
+                    return MarkdownPreviewFormatter.formatPreview(raw);
                 }
-                return sender + ": " + p;
+                String cleaned = MarkdownPreviewFormatter.formatPreview(raw);
+                return cleaned.isEmpty() ? sender : (sender + ": " + cleaned);
             }
-            return p;
+            String cleaned = MarkdownPreviewFormatter.formatPreview(raw);
+            return cleaned.isEmpty() ? "暂无消息" : cleaned;
         }
 
         private static boolean hasSenderPrefix(String preview, String sender) {

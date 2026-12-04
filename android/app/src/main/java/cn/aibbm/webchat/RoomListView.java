@@ -517,7 +517,13 @@ public final class RoomListView extends LinearLayout {
             topLine.addView(nameTv, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             TextView timeTv = new TextView(ctx);
-            timeTv.setText(Models.formatRoomTime(r.lastMessageAt, System.currentTimeMillis()));
+            if (r.hasMessagesForPreview()) {
+                timeTv.setText(Models.formatRoomTime(r.lastMessageAt, System.currentTimeMillis()));
+                timeTv.setVisibility(View.VISIBLE);
+            } else {
+                timeTv.setText("");
+                timeTv.setVisibility(View.GONE);
+            }
             timeTv.setTextSize(12);
             timeTv.setTextColor(theme.textMuted);
             LayoutParams timeLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
