@@ -2,7 +2,7 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)），以及 **`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页**（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)），以及 **`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导**（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
 > - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60) & 路由递归修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
@@ -30,8 +30,10 @@
 | TC-ROOM-04 | 对话列表 1:1 网页端视觉与去重 | #29 | 搜索/⊕ 线性图标、三段胶囊 Tab、48dp 双字多色头像、去重发送人前缀、`HH:mm/昨天/MM-dd`、双 Tab 底栏 | P0 |
 | TC-ROOM-05 | 列表摘要去 Markdown 与空房隐时间 | #37 / #41 | `MarkdownPreviewFormatter.formatPreview` 剥离语法符、行内 `### ` 与截断孤立 `*`（保留 `#41`/`C#`/`snake_case`）；空房隐时间 | P0 |
 | TC-CFG-01 | 独立「配置」页与保活管理 | #29 | 底部「配置」Tab 账号卡片、通知/电池保活跳转、版本号/更新、缓存清理、扫一扫入口与退出 | P0 |
+| TC-CFG-02 | 后台保活与厂商自启动/加锁引导 | #65 / #66 | 「配置」页「后台保活与电池优化」实时状态（「已放行/建议设置」），三步向导拉起免电池优化、小米等自启动与多任务加锁提示 | P0 |
 | TC-SSE-01 | SSE 多端实时同步 | #4 | `event: message` 实时更新列表预览、红点与聊天页消息 | P0 |
 | TC-SSE-02 | SSE 多端实时同步 | #4 | `event: read` 多端同步清零未读状态 | P0 |
+| TC-SSE-03 | 后台常驻保活、断网瞬连与系统通知静默 | #65 / #66 | `webchat_service_v2`（`IMPORTANCE_LOW` + `IMMEDIATE`）、`NetworkCallback` 瞬间重连、`15m` `PushKeepAliveJobService`、屏蔽 `system` 弹窗及短时 `WakeLock` | P0 |
 | TC-CHAT-01 | 原生聊天消息 | #4 | 会话信息加载与历史消息分页（`before_id` / `after_id`） | P0 |
 | TC-CHAT-02 | 原生聊天发送 | #4 | 发送文本消息（管理员自动携带 `as_staff: true`） | P0 |
 | TC-CHAT-03 | 原生聊天发送 | #4 | 发送图片与文件附件（`multipart/form-data`） | P0 |
@@ -54,7 +56,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
@@ -230,6 +232,19 @@
   3. 账号卡片准确展示当前登录身份（管理员/客户）、脱敏手机号或昵称；显示当前版本号（`v2.2.0`）、前台推送服务状态、本地缓存大小；通知权限跳转（`Settings.ACTION_APP_NOTIFICATION_SETTINGS`）、检查更新、清理缓存与扫一扫均可用无崩溃。
   4. 退出登录弹出确认弹窗，确认后清除本地凭证并退回登录页。
 
+#### TC-CFG-02：后台保活实时状态与一键电池优化/小米自启动及加锁向导（#65 / PR #66）
+- **前置条件**：Android `v2.4.3`（`versionCode=13`）声明 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 与 `WAKE_LOCK`；核验 `KeepAliveHelper.kt`、`KeepAliveHelperTest.kt`、`ConfigView.java`。
+- **操作步骤**：
+  1. 进入「配置」页观察「后台保活与电池优化」状态标签（是否已加入系统电池优化白名单）。
+  2. 点击该条目弹出三步保活向导对话框，依次点击测试：
+     - 「1. 一键忽略电池优化（已放行/未放行）」；
+     - 「2. 去开启自启动 / 无限制省电（适配小米等机型）」；
+     - 「3. 查看多任务加锁提示」。
+  3. 核验 `KeepAliveHelper` 对 Xiaomi/Redmi/POCO、Huawei/Honor、OPPO/OnePlus/realme、vivo/iQOO 及通用机型的厂商 Intent 路由与兜底逻辑。
+- **预期结果**：
+  1. `KeepAliveHelper.isIgnoringBatteryOptimizations` 为 `true` 时显示绿色「已放行」（点击项 1 提示无需重复设置），为 `false` 时显示橙色「建议设置」；每次回到应用（`MainActivity.onResume`）自动刷新状态。
+  2. 项 1 优先拉起 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（小米/部分 ROM 自动跳转省电策略详情页），异常回落系统电池优化列表或应用详情页；项 2 在 Xiaomi/Redmi 机型直达 `AutoStartManagementActivity` / `HiddenAppsConfigActivity` 等自启动或无限制省电页且失败必有 `ACTION_APPLICATION_DETAILS_SETTINGS` 兜底，全程零崩溃；项 3 展示对应厂商的多任务加锁与省电四步引导文案。
+
 ---
 
 ### 3. SSE 多端实时同步（Issue #4）
@@ -250,6 +265,17 @@
   2. 观察 App 端会话列表变化。
 - **预期结果**：
   1. App 端收到服务端广播的 `event: read` 后，自动更新本地 `last_read_msg_id` 并将该会话未读小红点与条数清零，与另一端保持一致。
+
+#### TC-SSE-03：后台常驻服务权重升级、断网切换重连、`JobScheduler` 守护与 `system` 弹窗静默（#65 / PR #66）
+- **前置条件**：已登录账号并在真机运行 `v2.4.3`（`ChatPushService`、`PushKeepAliveJobService`、`BootReceiver`、`KeepAliveHelper`）；停留在其他房间或应用退居后台。
+- **操作步骤**：
+  1. 通过 `adb shell dumpsys notification --noredact`、`dumpsys activity services cn.aibbm.webchat` 与 `dumpsys jobscheduler` 检查通知渠道、前台服务与周期守护任务。
+  2. 将 App 按 Home 键退居后台静置观察进程与服务存活；切换 Wi-Fi / 移动网络并核对 `ConnectivityManager.NetworkCallback` 重连逻辑。
+  3. 分别向非当前房间推送普通人类/AI 消息（`sender_role != "system"`）与 `system` 系统通知（`sender_role == "system" || msg_type == "system"`），核对系统通知栏行为与锁屏 `WakeLock` 释放。
+- **预期结果**：
+  1. 前台服务 `ChatPushService` 使用新渠道 `webchat_service_v2`（`IMPORTANCE_LOW = 2` + API 31+ `FOREGROUND_SERVICE_IMMEDIATE`），规避旧 `IMPORTANCE_MIN` 通道在 Android 8+ 不可原地提权导致小米杀停问题；`PushKeepAliveJobService`（`JOB_ID=2043`）以 `15 分钟` 周期 + `PERSISTED` + `NETWORK_TYPE_ANY` 成功调度，且登录凭证切换/登出时正确调度与取消。
+  2. 退后台期间 `ChatPushService`（`isForeground=true foregroundId=1001`）与主进程持续存活不掉线；`NetworkCallback.onAvailable`（跳过首次注册回调）在网络切换恢复瞬间打断旧流并按指数退避（`2s -> 30s`）立刻重建 SSE；`onTaskRemoved` 与 `PushKeepAliveJobService.onStartJob` 捕获 Android 12+ 后台启动限制异常绝不崩溃。
+  3. `KeepAliveHelper.isSystemNoticeEvent` 对 `system` 角色/类型消息静默跳过通知栏弹窗（仅人类/AI 消息弹 `webchat_messages`），构建通知期间申请 `3000ms` 超时 `PARTIAL_WAKE_LOCK` 并在 `finally` 块立即释放，`logcat` 零崩溃。
 
 ---
 
@@ -480,7 +506,7 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52 & #56）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56 & #65）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
