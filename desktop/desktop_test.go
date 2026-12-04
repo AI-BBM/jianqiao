@@ -272,4 +272,356 @@ func TestDesktopBrandJianqiaoAndVersion(t *testing.T) {
 	if strings.Contains(setupHTML, "项目沟通室") {
 		t.Fatalf("setupHTML still contains legacy brand string 项目沟通室")
 	}
+	if !strings.Contains(setupHTML, "客户手机验证码登录") {
+		t.Fatalf("setupHTML missing 客户手机验证码登录 tab")
+	}
+}
+
+func TestConfigUserModeLoadSaveAndClear(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	want := Config{
+		Mode:              ModeUser,
+		ServerURL:         "https://chat.aibbm.cn/",
+		UserSessionToken:  "usr_tok_123456",
+		UserID:            "u_42",
+		UserPhoneMasked:   "138****8000",
+		UserNickname:      "张三",
+		AdminSessionToken: "adm_tok_999",
+		SoundEnabled:      true,
+		AutoStart:         true,
+	}
+	if !want.IsReady() {
+		t.Fatalf("expected ModeUser config with token to be ready")
+	}
+	if err := SaveConfig(cfgPath, want); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	got, existed := LoadConfig(cfgPath)
+	if !existed {
+		t.Fatalf("expected saved ModeUser config to exist")
+	}
+	if got.Mode != ModeUser || got.UserSessionToken != "usr_tok_123456" || got.UserID != "u_42" ||
+		got.UserPhoneMasked != "138****8000" || got.UserNickname != "张三" || got.AdminSessionToken != "adm_tok_999" {
+		t.Fatalf("unexpected loaded ModeUser config: %+v", got)
+	}
+	if got.DisplayUserIdentity() != "张三" {
+		t.Fatalf("unexpected DisplayUserIdentity: %q", got.DisplayUserIdentity())
+	}
+
+	got.UserSessionToken = ""
+	if got.IsReady() {
+		t.Fatalf("expected ModeUser config without token not to be ready")
+	}
+
+	admOnlyToken := Config{
+		Mode:              ModeAdmin,
+		ServerURL:         "https://chat.aibbm.cn",
+		AdminSessionToken: "adm_tok_only",
+	}
+	if !admOnlyToken.IsReady() {
+		t.Fatalf("expected ModeAdmin config with AdminSessionToken to be ready")
+	}
+}
+
+func TestSetupServerSmsProxyAndLogout(t *testing.T) {
+	var logoutCalled bool
+	var logoutSessionHeader string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		switch r.URL.Path {
+		case "/api/users/sms/send":
+			var body struct {
+				Phone string `json:"phone"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Phone == "13900000000" {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":          false,
+					"code":        "SMS_COOLDOWN",
+					"error":       "发送过于频繁，请 35 秒后重试",
+					"retry_after": 35,
+				})
+				return
+			}
+			if !IsValidChinaMobile(body.Phone) {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"code":  "INVALID_PHONE",
+					"error": "手机号格式不正确",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":               true,
+				"cooldown_seconds": 60,
+				"expires_in":       300,
+				"phone_masked":     "138****8000",
+			})
+		case "/api/users/sms/login":
+			var body struct {
+				Phone    string `json:"phone"`
+				Code     string `json:"code"`
+				Nickname string `json:"nickname"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Code != "123456" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"code":  "SMS_CODE_INVALID",
+					"error": "验证码错误或已过期",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":            true,
+				"created":       false,
+				"session_token": "usr_sess_proxy_ok",
+				"user": map[string]any{
+					"user_id":      "u_100",
+					"phone_masked": "138****8000",
+					"nickname":     body.Nickname,
+				},
+				"rooms": []any{},
+			})
+		case "/api/users/logout":
+			logoutCalled = true
+			logoutSessionHeader = r.Header.Get("X-User-Session")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	var applied Config
+	srv, err := StartSetupServer(DefaultConfig(), func(c Config) error {
+		applied = c
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StartSetupServer: %v", err)
+	}
+
+	// 1. Send SMS success
+	resp, err := http.Post(srv.URL()+"/api/sms/send", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q,"phone":"13800138000"}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("sms send proxy failed: %v", err)
+	}
+	var sendOut map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&sendOut)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || sendOut["ok"] != true || sendOut["phone_masked"] != "138****8000" {
+		t.Fatalf("unexpected sms send response: status=%d body=%v", resp.StatusCode, sendOut)
+	}
+
+	// 2. Send SMS 429 cooldown passthrough
+	respCD, err := http.Post(srv.URL()+"/api/sms/send", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q,"phone":"13900000000"}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("sms cooldown proxy failed: %v", err)
+	}
+	var cdOut map[string]any
+	_ = json.NewDecoder(respCD.Body).Decode(&cdOut)
+	_ = respCD.Body.Close()
+	if respCD.StatusCode != http.StatusTooManyRequests || cdOut["code"] != "SMS_COOLDOWN" || cdOut["retry_after"] != float64(35) {
+		t.Fatalf("unexpected cooldown response: status=%d body=%v", respCD.StatusCode, cdOut)
+	}
+
+	// 3. SMS login invalid code -> 401
+	respBad, err := http.Post(srv.URL()+"/api/sms/login", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q,"phone":"13800138000","code":"000000","nickname":"张三","sound_enabled":true,"auto_start":false}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("sms login bad code failed: %v", err)
+	}
+	_ = respBad.Body.Close()
+	if respBad.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong code, got %d", respBad.StatusCode)
+	}
+
+	// 4. SMS login success -> persists ModeUser and calls onApply
+	respOk, err := http.Post(srv.URL()+"/api/sms/login", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q,"phone":"13800138000","code":"123456","nickname":"张三","sound_enabled":true,"auto_start":false}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("sms login ok failed: %v", err)
+	}
+	var loginOut map[string]any
+	_ = json.NewDecoder(respOk.Body).Decode(&loginOut)
+	_ = respOk.Body.Close()
+	if respOk.StatusCode != http.StatusOK || loginOut["ok"] != true {
+		t.Fatalf("unexpected sms login response: status=%d body=%v", respOk.StatusCode, loginOut)
+	}
+	if applied.Mode != ModeUser || applied.UserSessionToken != "usr_sess_proxy_ok" || applied.UserPhoneMasked != "138****8000" || applied.UserNickname != "张三" || applied.UserID != "u_100" {
+		t.Fatalf("unexpected applied config after sms login: %+v", applied)
+	}
+
+	// 5. GET /api/config returns masked user info and does NOT leak raw token
+	cfgResp, err := http.Get(srv.URL() + "/api/config")
+	if err != nil {
+		t.Fatalf("get config failed: %v", err)
+	}
+	var cfgView map[string]any
+	_ = json.NewDecoder(cfgResp.Body).Decode(&cfgView)
+	_ = cfgResp.Body.Close()
+	if cfgView["mode"] != ModeUser || cfgView["has_user_session"] != true || cfgView["user_phone_masked"] != "138****8000" {
+		t.Fatalf("unexpected /api/config response: %v", cfgView)
+	}
+	if _, leaked := cfgView["user_session_token"]; leaked {
+		t.Fatalf("raw user_session_token must not be exposed by /api/config")
+	}
+
+	// 6. Logout clears session
+	logoutResp, err := http.Post(srv.URL()+"/api/user/logout", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("logout failed: %v", err)
+	}
+	_ = logoutResp.Body.Close()
+	if logoutResp.StatusCode != http.StatusOK || !logoutCalled || logoutSessionHeader != "usr_sess_proxy_ok" {
+		t.Fatalf("expected upstream logout with X-User-Session, got status=%d called=%v hdr=%q", logoutResp.StatusCode, logoutCalled, logoutSessionHeader)
+	}
+	if applied.UserSessionToken != "" || applied.IsReady() {
+		t.Fatalf("expected user session cleared after logout: %+v", applied)
+	}
+}
+
+func TestListenerUserModeSSEAndAuthExpired(t *testing.T) {
+	const (
+		userToken = "usr_live_sse_tok"
+		roomToken = "11223344556677889900aabb"
+	)
+
+	userEvents := make(chan string, 4)
+	connected := make(chan struct{}, 1)
+	var gotHeader string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/users/events" {
+			http.NotFound(w, r)
+			return
+		}
+		gotHeader = r.Header.Get("X-User-Session")
+		if gotHeader != userToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		flusher := w.(http.Flusher)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+		select {
+		case connected <- struct{}{}:
+		default:
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case payload := <-userEvents:
+				_, _ = fmt.Fprint(w, payload)
+				flusher.Flush()
+			}
+		}
+	}))
+	defer ts.Close()
+
+	gotCh := make(chan Notification, 4)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	listener := NewListener(Config{}, func(n Notification) {
+		gotCh <- n
+	}, nil)
+	listener.Restart(ctx, Config{
+		Mode:             ModeUser,
+		ServerURL:        ts.URL,
+		UserSessionToken: userToken,
+		UserID:           "u_self",
+		UserPhoneMasked:  "138****8000",
+		SoundEnabled:     true,
+	})
+	defer listener.Stop()
+
+	select {
+	case <-connected:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for user SSE connection")
+	}
+
+	// Self customer message must be suppressed
+	selfEv, _ := json.Marshal(map[string]any{
+		"room_token": roomToken,
+		"room_name":  "客户项目群",
+		"message": map[string]any{
+			"id":          201,
+			"sender_role": "customer",
+			"sender_id":   "u_self",
+			"sender_name": "张三",
+			"content":     "我自己发的",
+		},
+	})
+	userEvents <- "event: message\ndata: " + string(selfEv) + "\n\n"
+
+	// event: read must NOT notify
+	userEvents <- `event: read` + "\n" + `data: {"room_token":"` + roomToken + `","last_read_msg_id":201,"unread_count":0}` + "\n\n"
+
+	// Staff reply must trigger notification
+	staffEv, _ := json.Marshal(map[string]any{
+		"room_token": roomToken,
+		"room_name":  "客户项目群",
+		"message": map[string]any{
+			"id":          202,
+			"sender_role": "staff",
+			"sender_name": "小旭",
+			"content":     "您的方案已更新",
+		},
+	})
+	userEvents <- "event: message\ndata: " + string(staffEv) + "\n\n"
+
+	select {
+	case n := <-gotCh:
+		if n.MsgID != 202 || n.RoomName != "客户项目群" || n.SenderName != "小旭" || n.Body != "您的方案已更新" || !strings.HasSuffix(n.TargetURL, "/r/"+roomToken) {
+			t.Fatalf("unexpected user SSE notification: %+v", n)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for user SSE notification")
+	}
+
+	// Verify 401 session expiry invokes onAuthExpired callback
+	expiredCh := make(chan string, 1)
+	listener2 := NewListener(Config{}, nil, func(ok bool, detail string) {
+		if !ok && strings.Contains(detail, "过期") {
+			select {
+			case expiredCh <- detail:
+			default:
+			}
+		}
+	})
+	authExpiredCalled := make(chan struct{}, 1)
+	listener2.SetOnAuthExpired(func() {
+		select {
+		case authExpiredCalled <- struct{}{}:
+		default:
+		}
+	})
+	listener2.Restart(ctx, Config{
+		Mode:             ModeUser,
+		ServerURL:        ts.URL,
+		UserSessionToken: "expired_token",
+	})
+	defer listener2.Stop()
+
+	select {
+	case <-authExpiredCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected onAuthExpired callback on 401")
+	}
+	select {
+	case <-expiredCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected expired status detail on 401")
+	}
 }

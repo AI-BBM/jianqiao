@@ -467,11 +467,9 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 
 	mutexHandle, ok := acquireSingleInstanceWithRetry(upgradedFrom != "")
 	if !ok {
-		// Already running: open the target chatroom/admin window directly and exit gracefully.
-		if initialCfg.Mode == ModeAdmin {
-			OpenAppWindow(initialCfg.ServerURL + "/admin")
-		} else if initialCfg.RoomURL != "" {
-			OpenAppWindow(initialCfg.RoomURL)
+		// Already running: open the target chatroom/app/admin window directly and exit gracefully.
+		if u := initialCfg.DefaultTargetURL(); u != "" {
+			OpenAppWindow(u)
 		}
 		return nil
 	}
@@ -505,11 +503,7 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 			_ = windows.CloseHandle(h)
 		}
 	}()
-	if initialCfg.Mode == ModeAdmin {
-		app.lastURL = initialCfg.ServerURL + "/admin"
-	} else {
-		app.lastURL = initialCfg.RoomURL
-	}
+	app.lastURL = initialCfg.DefaultTargetURL()
 	globalApp = app
 
 	setupSrv, err := StartSetupServer(initialCfg, func(next Config) error {
@@ -519,11 +513,7 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 		_ = SetAutoStart(next.AutoStart)
 		app.mu.Lock()
 		app.cfg = next
-		if next.Mode == ModeAdmin {
-			app.lastURL = next.ServerURL + "/admin"
-		} else {
-			app.lastURL = next.RoomURL
-		}
+		app.lastURL = next.DefaultTargetURL()
 		app.mu.Unlock()
 		app.listener.Restart(ctx, next)
 		return nil
@@ -551,6 +541,14 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 		if hwnd != 0 {
 			_, _, _ = procPostMessageW.Call(hwnd, wmAppStatus, 0, 0)
 		}
+	})
+	app.listener.SetOnAuthExpired(func() {
+		app.mu.Lock()
+		if app.setupSrv != nil {
+			app.lastURL = app.setupSrv.URL()
+		}
+		app.mu.Unlock()
+		app.postBalloon("舰桥 · 登录会话已过期", "客户登录凭证已失效，点击本通知或右键「配置聊天室 / 账号...」重新验证码登录。")
 	})
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
@@ -719,11 +717,7 @@ func (a *desktopApp) openLatest() {
 	a.mu.Unlock()
 	a.updateTray()
 	if target == "" {
-		if cfg.Mode == ModeAdmin {
-			target = cfg.ServerURL + "/admin"
-		} else {
-			target = cfg.RoomURL
-		}
+		target = cfg.DefaultTargetURL()
 	}
 	if target == "" && a.setupSrv != nil {
 		target = a.setupSrv.URL()

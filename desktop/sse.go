@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 )
+
+var errUserAuthExpired = errors.New("HTTP 401 user session expired")
 
 type Notification struct {
 	MsgID      int64
@@ -25,12 +28,13 @@ type Notification struct {
 }
 
 type Listener struct {
-	mu       sync.RWMutex
-	cfg      Config
-	onNotify func(Notification)
-	onStatus func(connected bool, detail string)
-	client   *http.Client
-	cancel   context.CancelFunc
+	mu            sync.RWMutex
+	cfg           Config
+	onNotify      func(Notification)
+	onStatus      func(connected bool, detail string)
+	onAuthExpired func()
+	client        *http.Client
+	cancel        context.CancelFunc
 }
 
 func NewListener(cfg Config, onNotify func(Notification), onStatus func(bool, string)) *Listener {
@@ -40,6 +44,12 @@ func NewListener(cfg Config, onNotify func(Notification), onStatus func(bool, st
 		onStatus: onStatus,
 		client:   &http.Client{},
 	}
+}
+
+func (l *Listener) SetOnAuthExpired(fn func()) {
+	l.mu.Lock()
+	l.onAuthExpired = fn
+	l.mu.Unlock()
 }
 
 func (l *Listener) Restart(parent context.Context, cfg Config) {
@@ -54,7 +64,11 @@ func (l *Listener) Restart(parent context.Context, cfg Config) {
 
 	if !cfg.IsReady() {
 		if l.onStatus != nil {
-			l.onStatus(false, "未配置聊天室")
+			if cfg.Mode == ModeUser {
+				l.onStatus(false, "未登录，请打开设置验证手机号")
+			} else {
+				l.onStatus(false, "未配置聊天室")
+			}
 		}
 		return
 	}
@@ -79,12 +93,27 @@ func (l *Listener) runLoop(ctx context.Context, cfg Config) {
 		default:
 		}
 		var err error
-		if cfg.Mode == ModeAdmin {
+		switch cfg.Mode {
+		case ModeAdmin:
 			err = l.consumeAdminSSE(ctx, cfg)
-		} else {
+		case ModeUser:
+			err = l.consumeUserSSE(ctx, cfg)
+		default:
 			lastID, err = l.consumeRoomSSE(ctx, cfg, lastID)
 		}
 		if ctx.Err() != nil {
+			return
+		}
+		if errors.Is(err, errUserAuthExpired) {
+			if l.onStatus != nil {
+				l.onStatus(false, "登录已过期，请重新验证码登录")
+			}
+			l.mu.RLock()
+			cb := l.onAuthExpired
+			l.mu.RUnlock()
+			if cb != nil {
+				cb()
+			}
 			return
 		}
 		if l.onStatus != nil {
@@ -218,7 +247,13 @@ func (l *Listener) consumeAdminSSE(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("X-Admin-Password", cfg.AdminPassword)
+	if strings.TrimSpace(cfg.AdminPassword) != "" {
+		req.Header.Set("X-Admin-Password", cfg.AdminPassword)
+	}
+	if strings.TrimSpace(cfg.AdminSessionToken) != "" {
+		req.Header.Set("X-Admin-Session", strings.TrimSpace(cfg.AdminSessionToken))
+		req.Header.Set("Cookie", "webchat_admin_session="+strings.TrimSpace(cfg.AdminSessionToken))
+	}
 	resp, err := l.client.Do(req)
 	if err != nil {
 		return err
@@ -271,6 +306,112 @@ func (l *Listener) consumeAdminSSE(ctx context.Context, cfg Config) error {
 		rname := strings.TrimSpace(ev.RoomName)
 		if rname == "" {
 			rname = ev.Workspace
+		}
+		if l.onNotify != nil {
+			l.onNotify(Notification{
+				MsgID:      ev.Message.ID,
+				RoomToken:  ev.RoomToken,
+				RoomName:   rname,
+				Workspace:  ev.Workspace,
+				SenderName: ev.Message.SenderName,
+				SenderRole: ev.Message.SenderRole,
+				Body:       truncateRunes(body, 110),
+				TargetURL:  target,
+			})
+		}
+	}
+	return sc.Err()
+}
+
+func (l *Listener) consumeUserSSE(ctx context.Context, cfg Config) error {
+	serverURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	if serverURL == "" {
+		serverURL = DefaultServerURL
+	}
+	token := strings.TrimSpace(cfg.UserSessionToken)
+	if token == "" {
+		return errUserAuthExpired
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/api/users/events", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("X-User-Session", token)
+	req.Header.Set("Cookie", "webchat_user_session="+token)
+
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errUserAuthExpired
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	if l.onStatus != nil {
+		l.onStatus(true, "已连接 · "+cfg.DisplayUserIdentity())
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	eventType := "message"
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" {
+			eventType = "message"
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(line[6:])
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		if strings.EqualFold(eventType, "read") {
+			continue
+		}
+		raw := strings.TrimSpace(line[5:])
+		var ev struct {
+			RoomToken string `json:"room_token"`
+			RoomName  string `json:"room_name"`
+			Workspace string `json:"workspace"`
+			RoomURL   string `json:"room_url"`
+			Message   struct {
+				ID             int64  `json:"id"`
+				SenderRole     string `json:"sender_role"`
+				SenderName     string `json:"sender_name"`
+				SenderID       string `json:"sender_id"`
+				Content        string `json:"content"`
+				AttachmentName string `json:"attachment_name"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(raw), &ev) != nil || ev.Message.ID <= 0 {
+			continue
+		}
+		// Suppress self-sent customer messages
+		if strings.EqualFold(ev.Message.SenderRole, "customer") && strings.TrimSpace(cfg.UserID) != "" &&
+			strings.TrimSpace(ev.Message.SenderID) == strings.TrimSpace(cfg.UserID) {
+			continue
+		}
+		target := strings.TrimSpace(ev.RoomURL)
+		if target == "" || !strings.HasPrefix(target, "http") {
+			target = serverURL + "/r/" + ev.RoomToken
+		}
+		body := strings.TrimSpace(ev.Message.Content)
+		if body == "" && ev.Message.AttachmentName != "" {
+			body = "[附件] " + ev.Message.AttachmentName
+		}
+		rname := strings.TrimSpace(ev.RoomName)
+		if rname == "" {
+			rname = ev.Workspace
+		}
+		if rname == "" {
+			rname = "舰桥"
 		}
 		if l.onNotify != nil {
 			l.onNotify(Notification{
