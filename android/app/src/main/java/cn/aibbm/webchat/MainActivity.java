@@ -591,6 +591,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void renderRoomList() {
         Set<String> pinned = ApiClient.getPinnedRoomTokens(this);
+        roomListView.setSelfMentionNames(authState.selfMentionNames());
         roomListView.updateRooms(cachedRooms, pinned);
         Models.RoomTabSummary sum = Models.summarizeRoomTabs(cachedRooms, pinned);
         if (sum.allUnread > 0) {
@@ -608,16 +609,20 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
         String title = titleHint;
         String subtitle = subtitleHint;
-        if (title == null || title.isEmpty()) {
-            for (Models.RoomInfo r : cachedRooms) {
-                if (roomToken.equals(r.token)) {
+        String botNameHint = ChatMentionHelper.DEFAULT_BOT_NAME;
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token)) {
+                if (title == null || title.isEmpty()) {
                     title = r.displayName();
                     subtitle = r.customerPhone;
-                    break;
                 }
+                botNameHint = r.effectiveBotName();
+                break;
             }
         }
         chatView.configure(roomToken, title != null && !title.isEmpty() ? title : "会话", subtitle, authState.isAdmin);
+        chatView.setBotName(botNameHint);
+        chatView.setSelfMentionNames(authState.selfMentionNames());
         chatView.setMessages(new ArrayList<>(), false);
         chatView.setHasMore(false);
 
@@ -630,7 +635,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 Models.RoomInfo info = ApiClient.fetchRoomInfo(MainActivity.this, roomToken);
                 uiHandler.post(() -> {
                     if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
-                        chatView.configure(roomToken, info.displayName(), info.customerPhone, authState.isAdmin);
+                        chatView.updateRoomMeta(info.displayName(), info.effectiveBotName());
                     }
                 });
             } catch (Exception ignored) {}
@@ -641,6 +646,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void closeChatToRoomList() {
         inChatScreen = false;
         AppState.activeRoomToken = "";
+        chatView.hideMentionPanel();
         chatView.hidePlusPanel();
         chatView.setVisibility(View.GONE);
         mainShell.setVisibility(View.VISIBLE);

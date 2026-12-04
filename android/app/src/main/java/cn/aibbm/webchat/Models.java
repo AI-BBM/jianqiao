@@ -44,11 +44,29 @@ public final class Models {
             }
             return "客户";
         }
+        public List<String> selfMentionNames() {
+            List<String> out = new ArrayList<>();
+            if (isAdmin) {
+                String staff = staffName != null ? staffName.trim() : "";
+                if (!staff.isEmpty()) {
+                    out.add(staff);
+                } else {
+                    out.add(ChatMentionHelper.OFFICIAL_STAFF_NAME);
+                }
+            } else {
+                String nick = nickname != null ? nickname.trim() : "";
+                if (!nick.isEmpty()) {
+                    out.add(nick);
+                }
+            }
+            return out;
+        }
     }
 
     public static final class RoomInfo {
         public String token = "";
         public String name = "";
+        public String botName = "";
         public String customerName = "";
         public String customerPhone = "";
         public String lastPreview = "";
@@ -63,6 +81,10 @@ public final class Models {
         public boolean hasIsFrequentField = false;
         public boolean isFrequent = false;
         public boolean archived = false;
+
+        public String effectiveBotName() {
+            return (botName != null && !botName.trim().isEmpty()) ? botName.trim() : ChatMentionHelper.DEFAULT_BOT_NAME;
+        }
 
         public String displayName() {
             if (name != null && !name.trim().isEmpty()) return name.trim();
@@ -379,6 +401,7 @@ public final class Models {
         if (obj == null) return r;
         r.token = obj.optString("token", obj.optString("room_token", ""));
         r.name = obj.optString("name", obj.optString("room_name", ""));
+        r.botName = obj.optString("bot_name", "").trim();
         r.customerName = obj.optString("customer_name", "");
         r.customerPhone = obj.optString("customer_phone", "");
         r.lastPreview = obj.optString("last_preview", obj.optString("last_message_preview", ""));

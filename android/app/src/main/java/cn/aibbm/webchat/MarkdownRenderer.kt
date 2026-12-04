@@ -2,12 +2,19 @@ package cn.aibbm.webchat
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
 import android.text.Spannable
 import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.method.LinkMovementMethod
+import android.text.style.ReplacementSpan
+import android.text.style.TypefaceSpan
+import android.text.style.URLSpan
 import android.text.util.Linkify
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -16,6 +23,9 @@ import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
 import io.noties.markwon.core.MarkwonTheme
+import io.noties.markwon.core.spans.CodeBlockSpan
+import io.noties.markwon.core.spans.CodeSpan
+import io.noties.markwon.core.spans.LinkSpan
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TableAwareMovementMethod
 import io.noties.markwon.ext.tables.TablePlugin
@@ -34,6 +44,18 @@ object MarkdownRenderer {
 
     @JvmStatic
     fun renderChatBubble(textView: TextView, raw: String?, theme: UiTheme, isMine: Boolean) {
+        renderChatBubble(textView, raw, theme, isMine, null, null)
+    }
+
+    @JvmStatic
+    fun renderChatBubble(
+        textView: TextView,
+        raw: String?,
+        theme: UiTheme,
+        isMine: Boolean,
+        knownMentionNames: Collection<String>?,
+        selfMentionNames: Collection<String>?
+    ) {
         val text = raw?.trim() ?: ""
         if (text.isEmpty()) {
             textView.text = ""
@@ -41,7 +63,7 @@ object MarkdownRenderer {
         }
         val style = if (isMine) STYLE_BUBBLE_MINE else STYLE_BUBBLE_OTHER
         val markwon = getOrCreate(textView.context.applicationContext, theme.night, style)
-        applyMarkdownTrimmed(markwon, textView, text)
+        applyMarkdownTrimmed(markwon, textView, text, theme, isMine, knownMentionNames, selfMentionNames)
     }
 
     @JvmStatic
@@ -56,12 +78,195 @@ object MarkdownRenderer {
         markwon.setMarkdown(textView, normalized)
     }
 
-    private fun applyMarkdownTrimmed(markwon: Markwon, textView: TextView, raw: String) {
+    private fun applyMarkdownTrimmed(
+        markwon: Markwon,
+        textView: TextView,
+        raw: String,
+        theme: UiTheme,
+        isMine: Boolean,
+        knownMentionNames: Collection<String>?,
+        selfMentionNames: Collection<String>?
+    ) {
         val normalized = MarkdownPreviewFormatter.normalizeForCommonMark(raw)
         val node = markwon.parse(normalized)
         val rendered = markwon.render(node)
         val trimmed = trimTrailingNewlines(rendered)
-        markwon.setParsedMarkdown(textView, trimmed)
+        val highlighted = applyMentionHighlightSpans(
+            textView.context,
+            trimmed,
+            theme,
+            isMine,
+            knownMentionNames,
+            selfMentionNames
+        )
+        markwon.setParsedMarkdown(textView, highlighted)
+    }
+
+    private fun applyMentionHighlightSpans(
+        ctx: Context,
+        spanned: Spanned,
+        theme: UiTheme,
+        isMine: Boolean,
+        knownMentionNames: Collection<String>?,
+        selfMentionNames: Collection<String>?
+    ): Spanned {
+        if (spanned.isEmpty() || (spanned.indexOf('@') < 0 && spanned.indexOf('\uFF20') < 0)) {
+            return spanned
+        }
+        val excluded = collectExcludedSpanRanges(spanned)
+        val ranges = ChatMentionHelper.findMentionRanges(
+            text = spanned,
+            knownNames = knownMentionNames,
+            selfNames = selfMentionNames,
+            excludedRanges = excluded
+        )
+        if (ranges.isEmpty()) {
+            return spanned
+        }
+        val ssb = if (spanned is SpannableStringBuilder) spanned else SpannableStringBuilder(spanned)
+        val density = ctx.resources.displayMetrics.density
+        for (r in ranges) {
+            val colors = resolveMentionPillColors(theme.night, isMine, r.isSelf)
+            ssb.setSpan(
+                MentionPillSpan(
+                    bgColor = colors[0],
+                    borderColor = colors[1],
+                    textColor = colors[2],
+                    density = density
+                ),
+                r.start,
+                r.end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return ssb
+    }
+
+    private fun collectExcludedSpanRanges(spanned: Spanned): List<IntRange> {
+        val out = ArrayList<IntRange>()
+        val allSpans = spanned.getSpans(0, spanned.length, Any::class.java) ?: return out
+        for (span in allSpans) {
+            val skip = span is CodeSpan ||
+                span is CodeBlockSpan ||
+                span is LinkSpan ||
+                span is URLSpan ||
+                (span is TypefaceSpan && "monospace".equals(span.family, ignoreCase = true))
+            if (skip) {
+                val st = spanned.getSpanStart(span)
+                val en = spanned.getSpanEnd(span)
+                if (st >= 0 && en > st) {
+                    out.add(st until en)
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Returns [bgColor, borderColor, textColor] with high contrast across all 4 theme/bubble combinations.
+     */
+    private fun resolveMentionPillColors(isDark: Boolean, isMine: Boolean, isSelf: Boolean): IntArray {
+        if (isSelf) {
+            return if (isDark) {
+                if (isMine) {
+                    intArrayOf(0xFF78350F.toInt(), 0xFFFBBF24.toInt(), 0xFFFEF3C7.toInt())
+                } else {
+                    intArrayOf(0xFF451A03.toInt(), 0xFFF59E0B.toInt(), 0xFFFCD34D.toInt())
+                }
+            } else {
+                intArrayOf(0xFFFEF3C7.toInt(), 0xFFD97706.toInt(), 0xFF92400E.toInt())
+            }
+        }
+        return if (isDark) {
+            if (isMine) {
+                // Dark green self bubble -> crisp deep forest pill with bright mint border & light text
+                intArrayOf(0xFF14532D.toInt(), 0xFF86EFAC.toInt(), 0xFFECFDF5.toInt())
+            } else {
+                // Dark gray peer bubble -> rich slate-blue pill with bright sky accent
+                intArrayOf(0xFF1E3A5F.toInt(), 0xFF60A5FA.toInt(), 0xFF93C5FD.toInt())
+            }
+        } else {
+            if (isMine) {
+                // Light green self bubble (#95EC69) -> crisp frosted-mint pill with deep emerald border & text
+                intArrayOf(0xFFF0FDF4.toInt(), 0xFF15803D.toInt(), 0xFF14532D.toInt())
+            } else {
+                // White peer bubble (#FFFFFF) -> soft sky-blue pill with bold royal blue text
+                intArrayOf(0xFFDBEAFE.toInt(), 0xFF93C5FD.toInt(), 0xFF1D4ED8.toInt())
+            }
+        }
+    }
+
+    private class MentionPillSpan(
+        private val bgColor: Int,
+        private val borderColor: Int,
+        private val textColor: Int,
+        density: Float
+    ) : ReplacementSpan() {
+        private val padH = 5f * density
+        private val padV = 1.5f * density
+        private val marginH = 1.5f * density
+        private val radius = 5f * density
+        private val strokeW = Math.max(1f, 1f * density)
+
+        override fun getSize(
+            paint: Paint,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            fm: Paint.FontMetricsInt?
+        ): Int {
+            val prevTypeface = paint.typeface
+            paint.typeface = Typeface.create(prevTypeface, Typeface.BOLD)
+            val textW = paint.measureText(text, start, end)
+            paint.typeface = prevTypeface
+            return Math.round(textW + padH * 2f + marginH * 2f)
+        }
+
+        override fun draw(
+            canvas: Canvas,
+            text: CharSequence,
+            start: Int,
+            end: Int,
+            x: Float,
+            top: Int,
+            y: Int,
+            bottom: Int,
+            paint: Paint
+        ) {
+            val prevColor = paint.color
+            val prevStyle = paint.style
+            val prevStroke = paint.strokeWidth
+            val prevTypeface = paint.typeface
+            val prevAntiAlias = paint.isAntiAlias
+
+            paint.isAntiAlias = true
+            paint.typeface = Typeface.create(prevTypeface, Typeface.BOLD)
+            val textW = paint.measureText(text, start, end)
+            val fm = paint.fontMetrics
+
+            val rectTop = y + fm.ascent - padV
+            val rectBottom = y + fm.descent + padV
+            val rect = RectF(x + marginH, rectTop, x + marginH + textW + padH * 2f, rectBottom)
+
+            paint.style = Paint.Style.FILL
+            paint.color = bgColor
+            canvas.drawRoundRect(rect, radius, radius, paint)
+
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = strokeW
+            paint.color = borderColor
+            canvas.drawRoundRect(rect, radius, radius, paint)
+
+            paint.style = Paint.Style.FILL
+            paint.color = textColor
+            canvas.drawText(text, start, end, x + marginH + padH, y.toFloat(), paint)
+
+            paint.color = prevColor
+            paint.style = prevStyle
+            paint.strokeWidth = prevStroke
+            paint.typeface = prevTypeface
+            paint.isAntiAlias = prevAntiAlias
+        }
     }
 
     private fun trimTrailingNewlines(spanned: android.text.Spanned): android.text.Spanned {
