@@ -2,8 +2,8 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）
-> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）
+> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）与手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）
 > 约束基线：
 > - Android：Pure Android SDK Java（`minSdk 26 / targetSdk 34`），零 `WebView`、零第三方 JAR/Gradle 依赖，须通过 `android/build.ps1` 与 CI（`aapt2` + `javac`）编译（若引入单元测试则同步执行）。
 > - Desktop：Go 原生托盘客户端（`desktop/`），须通过 `go test ./...` 与 `desktop/build.ps1` 打包构建。
@@ -28,16 +28,23 @@
 | TC-CHAT-02 | 原生聊天发送 | #4 | 发送文本消息（管理员自动携带 `as_staff: true`） | P0 |
 | TC-CHAT-03 | 原生聊天发送 | #4 | 发送图片与文件附件（`multipart/form-data`） | P0 |
 | TC-CHAT-04 | 附件下载与缓存 | #4 / #3 | 聊天附件下载、本地缓存命中与重复点击免重复下载 | P1 |
+| TC-CHAT-05 | 极简底栏与动态发送键 | #12 | 去掉 `@`/别针/表情/语音与常驻发送键；空/空白态圆形 `+` 与非空态绿色 `发送` 动态切换 | P0 |
+| TC-CHAT-06 | 微信风格 `+` 面板直传 | #12 | 展开「图片/视频/文件」三入口、带鉴权上传及点击输入/列表/返回键自动收起 | P0 |
 | TC-DOC-01 | 文档浏览器（PDF） | #3 | `PdfRenderer` 原生渲染、翻页/缩放与页码指示（`1 / N`） | P0 |
 | TC-DOC-02 | 文档浏览器（DOCX） | #3 | `ZipInputStream` + `XmlPullParser` 解析段落/标题/列表/表格/内嵌图 | P0 |
 | TC-DOC-03 | 媒体浏览器（图片） | #3 | `.png/.jpg/.jpeg/.gif/.webp` 全屏原生看图、双指缩放与平移 | P1 |
 | TC-DOC-04 | 文档浏览器（文本） | #3 | `.txt/.md/.log/.csv/.json/.yaml/.yml` 原生可滚动文本阅读 | P1 |
 | TC-DOC-05 | 格式兜底与外开 | #3 | 老格式 `.doc` 或未知格式提示页 + 一键「用其他应用打开」 | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 | 零 `WebView`、无阿里云密钥、既有服务保留、`build.ps1` 与 CI 编译及 Release 安装 | P0 |
+| TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
+| TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
+| TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 | 零 `WebView`、无阿里云密钥/外网扫码依赖、既有服务保留、`build.ps1` 与 CI 编译及 Release 安装 | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理 | #6 | `setup_ui.go`「客户手机验证码登录」Tab、倒计时及 Go 后端代理转发 | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出 | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除 | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知 | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理 | P0 |
 | TC-DESK-04 | Desktop 向后兼容与构建测试 | #6 | 单群 URL / 管理员密码模式 100% 兼容、无阿里云密钥、`go test ./...` 与 Windows 打包 | P0 |
+| TC-DESK-05 | Desktop 扫码登录页与代理 | #14 | `setup_ui.go`「扫码登录」Tab、Go 回环代理 `/api/qr/*`（不暴露 `session_token`）及状态流转刷新 | P0 |
+| TC-DESK-06 | Desktop 扫码双角色落盘与 SSE | #14 | 管理员/客户双角色 `confirmed` 自动落盘（`X-Admin-Session`/`X-User-Session`）、`401` 引导及单测打包 | P0 |
 
 ---
 
@@ -185,6 +192,26 @@
   1. 首次点击通过 `GET /api/rooms/{token}/attachments/{attID}/{fileName}` 下载并写入应用本地缓存。
   2. 再次点击直接命中本地缓存秒开，无需重复走网络下载。
 
+#### TC-CHAT-05：微信风格极简底部输入栏与 `+` / `发送` 动态切换（#12）
+- **前置条件**：已登录进入原生聊天页（`ChatView`）。
+- **操作步骤**：
+  1. 检查底部输入栏组件构成，确认无 `@` 按钮、无别针（📎）图标、无表情包/语音麦克风图标、无常驻「发送」按钮。
+  2. 在输入框保持为空及输入纯空格/换行符时观察右侧按钮形态。
+  3. 输入非空文本后观察右侧按钮切换；发送消息或手动删空文字后再次观察。
+- **预期结果**：
+  1. 底部仅保留自适应多行输入框（`maxLines=4`）与右侧单个动态操作位（`ChatComposerState.resolveActionButton`）。
+  2. 空或仅空白字符时右侧仅显示圆形 **`+`** 按钮；输入非空文本后平滑切换为绿色 **`发送`** 按钮；发送清空或删空后立即切回 **`+`** 按钮。
+
+#### TC-CHAT-06：微信风格 `+` 功能面板交互与分类直传（#12）
+- **前置条件**：处于聊天页且输入框为空（右侧显示 `+` 按钮）。
+- **操作步骤**：
+  1. 点击 `+` 按钮，检查软键盘与底部功能面板状态，确认仅展示 **图片**（`image/*`）、**视频**（`video/*`）、**文件**（`*/*`）3 个入口。
+  2. 依次验证收起触发：再次点击 `+`、点击输入框、点击消息列表区域、展开面板时按系统返回键。
+  3. 从面板分别选取图片、视频、文件上传发送。
+- **预期结果**：
+  1. 点击 `+` 收起系统软键盘并展开 3 格宫格面板；再次点击 `+`、点击/聚焦输入框、触摸消息列表或按系统返回键时优先收起面板（返回键展开态不直接退出聊天页）。
+  2. 3 个入口分别路由至对应 MIME 过滤器（`ChatComposerState.mimeTypeForPickKind`），选择后自动收起面板并携带 `X-Admin-Session` / `X-User-Session` 上传（上传中禁用输入控件，完成后刷新消息流）。
+
 ---
 
 ### 5. 应用内原生文档与媒体浏览器（Issue #3）
@@ -233,19 +260,54 @@
 
 ---
 
-### 6. 编译、CI 与既有原生能力回归（Issue #4, #3 & #5）
+### 6. Android 原生「扫一扫」与扫码授权登录（Issue #13，对接 `#IL0GD9`）
+
+#### TC-QR-01：「扫一扫」入口、相机权限引导与双通道纯 Java 解码（#13）
+- **前置条件**：App 已通过管理员或客户短信登录后停留在会话列表页（`RoomListView`）；网页端或桌面端已生成登录二维码。
+- **操作步骤**：
+  1. 检查会话列表顶部操作栏「扫一扫」按钮（确认未登录态不可进入）。
+  2. 点击「扫一扫」进入 `QrScanActivity`，分别测试首次授权 `CAMERA` 权限与拒绝权限场景。
+  3. 测试实时相机预览扫码，并测试点击「从相册选择二维码」从相册选取含二维码截图进行识别。
+- **预期结果**：
+  1. 仅已登录态可点击顶部「扫一扫」入口进入 `QrScanActivity`。
+  2. 拒绝相机权限时展示清晰引导遮罩（「授予相机权限」「前往系统设置开启」与「从相册选择二维码」兜底），不闪退。
+  3. 实时相机预览与相册图片均通过内置纯 Java `QrDecoder` 解码（零 `WebView`、零第三方 JAR/外网依赖），正常识别二维码内容。
+
+#### TC-QR-02：二维码白名单拦截、设备/身份展示与确认/取消授权（#13）
+- **前置条件**：已在 `QrScanActivity` 触发扫码或相册选图。
+- **操作步骤**：
+  1. 扫描或选取非舰桥格式二维码（如普通 `https://` 网址、空 `id` 或含非法字符/注入字符的 `jianqiao://qr-login?id=...`）。
+  2. 扫描有效的网页端（`web`）或桌面端（`desktop`）登录二维码（`jianqiao://qr-login?id=<qr_id>`），观察跳转后的登录确认页。
+  3. 在确认页分别测试点击「确认登录」以及点击「取消登录」/顶部「关闭」/系统返回键。
+- **预期结果**：
+  1. `QrLoginContract.parseQrLoginId` 严格校验 `jianqiao://qr-login?id=<qr_id>` 白名单与安全字符集，拦截非法/钓鱼二维码并提示「无效的舰桥登录二维码」，不向服务端发起请求。
+  2. 合法码携带 `X-Admin-Session` / `X-User-Session` 调用 `POST /api/auth/qr/scan`，成功后进入确认页并准确展示目标端类型（「网页端」/「Windows 桌面端」）、`device_name`、有效倒计时与当前授权账号身份（管理员 / 客户）。
+  3. 点击「确认登录」调用 `POST /api/auth/qr/confirm`（`approve: true`），提示成功并返回会话列表且目标端同步登录；点击「取消登录」「关闭」或按返回键调用 `approve: false` 通知目标端取消。
+
+#### TC-QR-03：扫码授权异常状态与风控提示（#13）
+- **前置条件**：构造或模拟以下服务端扫码/确认异常响应。
+- **操作步骤**：
+  1. 未登录/凭证失效下调用 `scan`（`401 UNAUTHORIZED`）。
+  2. 扫描已被他人扫描的二维码（`409 QR_ALREADY_SCANNED`）或已过期二维码（`410 QR_EXPIRED`）。
+  3. 在确认页提交时发生账号不匹配（`403 QR_ACTOR_MISMATCH`）、状态未扫码（`409 QR_NOT_SCANNED`）或过期（`410 QR_EXPIRED`）。
+- **预期结果**：
+  1. `QrLoginContract.parseScanResult` / `parseConfirmResult` 准确解析服务端错误码与 `error` 文案并在页面友好提示，无崩溃或按钮永久卡死，允许用户重新扫码或返回。
+
+---
+
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12 & #13）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
-  1. 源码审查：`android/src/cn/aibbm/webchat/MainActivity.java` 及新增 `DocumentViewerActivity` 等代码中无任何 `WebView` 引用与第三方 JAR 依赖；不再通过 `POST /api/users/identify` 免验证码直登。
-  2. 安全红线审查：仓库内无任何阿里云短信密钥（AccessKey / Secret）或直连阿里云 API 的代码，所有短信请求统一发往 `https://chat.aibbm.cn`。
-  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话。
+  1. 源码审查：`android/src/cn/aibbm/webchat/*.java`（含 `MainActivity`、`DocumentViewerActivity`、`ChatView`、`ChatComposerState`、`QrScanActivity`、`QrDecoder`、`QrLoginContract`）中无任何 `WebView` 引用与第三方 JAR 依赖；不再通过 `POST /api/users/identify` 免验证码直登。
+  2. 安全红线审查：仓库内无任何签名密钥文件、阿里云短信密钥（AccessKey / Secret）或直连阿里云 API 的代码，所有短信与扫码请求统一走 `https://chat.aibbm.cn`。
+  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话；`AndroidManifest.xml` 正确声明 `CAMERA` 权限与 `QrScanActivity`。
   4. 本地与 CI 编译/测试：执行 `android/build.ps1` 与 GitHub Actions CI（`aapt2` + `javac`）均零错误通过（若后续引入 Gradle 单元测试则同步执行 `./gradlew testDebugUnitTest assembleDebug`）。
   5. Release 发版包验证：下载 CI 产出的 Release APK 在真机（Android 8.0+ / SDK 26+）安装、覆盖安装及冷启动运行正常。
 
 ---
 
-### 7. Windows 桌面托盘客户端短信验证码登录与回归（Issue #6）
+### 8. Windows 桌面托盘客户端短信验证码与扫码登录（Issue #6 & #14）
 
 #### TC-DESK-01：本地配置页「客户手机验证码登录」与 Go 转发代理
 - **前置条件**：运行桌面端进入本地配置页（`desktop/setup_ui.go`）。
@@ -284,3 +346,24 @@
   1. 向后兼容：原有「客户单群 URL 模式」与「团队全部项目模式（管理员密码）」100% 正常工作，管理员登录兼容 `X-Admin-Session` / `X-Admin-Password`。
   2. 安全红线审查：`desktop/` 代码库中严禁出现任何阿里云短信密钥或直连阿里云接口逻辑。
   3. 自动化测试与打包：在 `desktop/` 目录执行 `go vet ./...` 与 `go test -v -count=1 ./...` 全部通过（覆盖配置读写、验证码转发代理与 SSE 鉴权头）；执行 Windows 打包脚本（`desktop/build.ps1`）成功产出带图标与 PE VersionInfo 的 `jianqiao-desktop.exe`。
+
+#### TC-DESK-05：Desktop「扫码登录」配置页与回环代理安全（#14，对接 `#IL0GD9`）
+- **前置条件**：运行桌面端进入本地配置页（`desktop/setup_ui.go`）；Android 端已登录可用。
+- **操作步骤**：
+  1. 打开本地配置页，检查「扫码登录」Tab 与「客户手机验证码登录」「客户单群 URL」「团队全部项目（管理员密码）」共存布局。
+  2. 切换到「扫码登录」Tab，检查 Go 后端代理 `/api/qr/create`、`/api/qr/image`、`/api/qr/status` 请求与前端二维码图片展示及 2 秒轮询状态。
+  3. 分别验证 `pending`（等待手机扫码）、`scanned`（已扫码并显示 `display_name`，提示请在手机端确认）、`cancelled` / `expired`（提示已取消/已过期并提供「刷新二维码」）及 `confirmed` 状态前端响应内容。
+- **预期结果**：
+  1. 本地配置页清晰展示扫码二维码与实时状态流转，过期或取消可一键点击「刷新二维码」重新生成。
+  2. 本地代理仅监听回环地址且无 CORS 报错；**`/api/qr/status` 代理返回给浏览器的 JSON 中绝不暴露 `session_token`**，由 Go 侧在收到 `confirmed` 后直接落盘并触发 `onApply` 重启 SSE。
+
+#### TC-DESK-06：Desktop 扫码双角色自动落盘、SSE 鉴权与构建验证（#14）
+- **前置条件**：分别使用 Android 管理员账号和客户手机号账号扫描桌面端二维码并点击「确认登录」。
+- **操作步骤**：
+  1. 管理员扫码确认后检查 `desktop/config.go` 落盘字段及 `desktop/sse.go` 订阅路径与请求头。
+  2. 客户账号扫码确认后检查 `desktop/config.go` 落盘字段及 `desktop/sse.go` 订阅路径与请求头。
+  3. 模拟服务端会话过期返回 `401`，检查托盘状态提示；执行 Go 单测与 Windows 打包。
+- **预期结果**：
+  1. `role == "admin"` 时保存 `admin_session_token` 与 `staff_name`（兼容保留既有 `admin_password`），优先携带 `X-Admin-Session` 订阅 `/api/admin/events`。
+  2. `role == "user"` 时保存 `user_session_token` 及脱敏手机号/昵称，携带 `X-User-Session` 订阅 `/api/users/events`。
+  3. 收到 `401` 时托盘友好提示会话过期并引导重新扫码或验证码登录；`go vet ./...`、`go test -v -count=1 ./...`（覆盖扫码代理与双角色落盘/SSE 鉴权）及 `desktop/build.ps1` 全部通过。
