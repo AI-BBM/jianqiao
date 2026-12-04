@@ -18,7 +18,7 @@ import (
 )
 
 // Version is injected at build time via -ldflags "-X main.Version=x.y.z".
-var Version = "2.1.0"
+var Version = "2.3.0"
 
 const (
 	maxDesktopDownloadBytes = 128 << 20 // 128 MB safety ceiling

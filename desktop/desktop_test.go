@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -264,8 +265,8 @@ func TestListenerRoomModeSSE(t *testing.T) {
 }
 
 func TestDesktopBrandJianqiaoAndVersion(t *testing.T) {
-	if Version != "2.1.0" {
-		t.Fatalf("desktop Version = %q, want 2.1.0", Version)
+	if Version != "2.3.0" {
+		t.Fatalf("desktop Version = %q, want 2.3.0", Version)
 	}
 	if !strings.Contains(setupHTML, "<title>舰桥 · PC 托盘提醒设置</title>") || !strings.Contains(setupHTML, "<h1>舰桥 · PC 托盘提醒设置</h1>") {
 		t.Fatalf("setupHTML missing 舰桥 branding")
@@ -978,5 +979,237 @@ func TestSetupServerSmsLoginAdminRoleAndSessionIsolation(t *testing.T) {
 	}
 	if applied.AdminSessionToken != "" {
 		t.Fatalf("expected stale AdminSessionToken cleared on user SMS login, got %q", applied.AdminSessionToken)
+	}
+}
+
+func TestJianqiaoWindowTitleMatching(t *testing.T) {
+	// Standalone app windows (Edge/Chrome --app mode) must match accurately
+	chatMatches := []string{
+		"舰桥",
+		"舰桥管理台",
+		"舰桥 · 项目沟通",
+		"舰桥 - 对话列表",
+	}
+	for _, title := range chatMatches {
+		if !isJianqiaoChatWindowTitle(title) {
+			t.Errorf("expected chat window match for %q", title)
+		}
+		if isJianqiaoSetupWindowTitle(title) {
+			t.Errorf("expected setup window NOT to match chat title %q", title)
+		}
+	}
+
+	setupMatches := []string{
+		"舰桥 · PC 托盘提醒设置",
+		"  舰桥 · PC 托盘提醒设置  ",
+	}
+	for _, title := range setupMatches {
+		if !isJianqiaoSetupWindowTitle(title) {
+			t.Errorf("expected setup window match for %q", title)
+		}
+		if isJianqiaoChatWindowTitle(title) {
+			t.Errorf("expected chat window NOT to match setup title %q", title)
+		}
+	}
+
+	// Normal multi-tab Edge/Chrome browser windows must NEVER be hijacked
+	normalBrowserTitles := []string{
+		"舰桥管理台 - 个人 - Microsoft Edge",
+		"舰桥 - Google Chrome",
+		"舰桥 · PC 托盘提醒设置 - Microsoft Edge",
+		"舰桥 · PC 托盘提醒设置 - Google Chrome",
+		"舰桥 - Work - Chromium",
+		"舰桥 — Mozilla Firefox",
+		"GitHub - AI-BBM/jianqiao",
+		"",
+		"   ",
+	}
+	for _, title := range normalBrowserTitles {
+		if isJianqiaoChatWindowTitle(title) {
+			t.Errorf("normal browser or unrelated window %q must NOT match chat window", title)
+		}
+		if isJianqiaoSetupWindowTitle(title) {
+			t.Errorf("normal browser or unrelated window %q must NOT match setup window", title)
+		}
+	}
+}
+
+type fakeWindowOps struct {
+	mu            sync.Mutex
+	alive         map[uintptr]bool
+	discovered    map[WindowKind]uintptr
+	snapshot      map[uintptr]struct{}
+	focused       []uintptr
+	launchedURLs  []string
+	nextNewHwnd   uintptr
+	autoAppear    bool
+}
+
+func newFakeWindowOps() *fakeWindowOps {
+	return &fakeWindowOps{
+		alive:      make(map[uintptr]bool),
+		discovered: make(map[WindowKind]uintptr),
+		snapshot:   make(map[uintptr]struct{}),
+	}
+}
+
+func (f *fakeWindowOps) isWindowAlive(hwnd uintptr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.alive[hwnd]
+}
+
+func (f *fakeWindowOps) focusWindow(hwnd uintptr) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.alive[hwnd] {
+		return false
+	}
+	f.focused = append(f.focused, hwnd)
+	return true
+}
+
+func (f *fakeWindowOps) findExistingWindow(kind WindowKind) uintptr {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h := f.discovered[kind]
+	if h != 0 && f.alive[h] {
+		return h
+	}
+	return 0
+}
+
+func (f *fakeWindowOps) snapshotBrowserWindows() map[uintptr]struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[uintptr]struct{}, len(f.snapshot))
+	for k := range f.snapshot {
+		out[k] = struct{}{}
+	}
+	return out
+}
+
+func (f *fakeWindowOps) findNewStandaloneWindow(kind WindowKind, before map[uintptr]struct{}) uintptr {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h := f.discovered[kind]; h != 0 && f.alive[h] {
+		return h
+	}
+	for h := range f.snapshot {
+		if _, existed := before[h]; !existed && f.alive[h] {
+			return h
+		}
+	}
+	return 0
+}
+
+func (f *fakeWindowOps) launchBrowserApp(targetURL string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.launchedURLs = append(f.launchedURLs, targetURL)
+	if f.autoAppear && f.nextNewHwnd != 0 {
+		f.alive[f.nextNewHwnd] = true
+		f.snapshot[f.nextNewHwnd] = struct{}{}
+	}
+	return nil
+}
+
+func TestSingleWindowManagerReuseAndDebounce(t *testing.T) {
+	ops := newFakeWindowOps()
+	now := time.Date(2026, 12, 4, 20, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		nowMu.Lock()
+		now = now.Add(d)
+		nowMu.Unlock()
+	}
+
+	mgr := newSingleWindowManagerWithOptions(ops, clock, 1500*time.Millisecond, 10*time.Millisecond, 200*time.Millisecond)
+
+	// 1. First launch while Edge is still booting (window hasn't appeared yet)
+	act1 := mgr.OpenOrFocus(WindowKindChat, "https://chat.aibbm.cn/app")
+	if act1 != windowActionLaunched {
+		t.Fatalf("first open = %v, want launched", act1)
+	}
+	if len(ops.launchedURLs) != 1 {
+		t.Fatalf("expected 1 launch, got %d", len(ops.launchedURLs))
+	}
+
+	// 2. Rapid duplicate clicks within 1.5s cooldown must be debounced (zero extra launches!)
+	advance(400 * time.Millisecond)
+	act2 := mgr.OpenOrFocus(WindowKindChat, "https://chat.aibbm.cn/r/abc")
+	if act2 != windowActionDebounced {
+		t.Fatalf("rapid second open = %v, want debounced", act2)
+	}
+	if len(ops.launchedURLs) != 1 {
+		t.Fatalf("debounce failed: launched %d times", len(ops.launchedURLs))
+	}
+
+	// 3. Setup window kind is tracked independently from Chat window kind
+	ops.mu.Lock()
+	ops.nextNewHwnd = 0x2001
+	ops.autoAppear = true
+	ops.mu.Unlock()
+	actSetup := mgr.OpenOrFocus(WindowKindSetup, "http://127.0.0.1:12345")
+	if actSetup != windowActionLaunched {
+		t.Fatalf("setup open = %v, want launched", actSetup)
+	}
+
+	// Wait briefly for async HWND capture of Setup window
+	deadline := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if mgr.TrackedHWND(WindowKindSetup) == 0x2001 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := mgr.TrackedHWND(WindowKindSetup); got != 0x2001 {
+		t.Fatalf("expected async captured setup hwnd 0x2001, got 0x%x", got)
+	}
+
+	// 4. Subsequent Setup trigger focuses tracked HWND without launching a new window
+	advance(2 * time.Second)
+	actSetup2 := mgr.OpenOrFocus(WindowKindSetup, "http://127.0.0.1:12345")
+	if actSetup2 != windowActionFocusedTracked {
+		t.Fatalf("second setup open = %v, want focusedTracked", actSetup2)
+	}
+	if len(ops.launchedURLs) != 2 {
+		t.Fatalf("expected total launches still 2, got %d", len(ops.launchedURLs))
+	}
+
+	// 5. Fresh manager (simulating tray restart) discovers untracked existing Chat window via EnumWindows fallback
+	ops2 := newFakeWindowOps()
+	ops2.alive[0x1001] = true
+	ops2.discovered[WindowKindChat] = 0x1001
+	mgr2 := newSingleWindowManagerWithOptions(ops2, clock, 1500*time.Millisecond, 10*time.Millisecond, 200*time.Millisecond)
+	actChatReuse := mgr2.OpenOrFocus(WindowKindChat, "https://chat.aibbm.cn/admin")
+	if actChatReuse != windowActionFocusedDiscovered {
+		t.Fatalf("chat fallback reuse = %v, want focusedDiscovered", actChatReuse)
+	}
+	if mgr2.TrackedHWND(WindowKindChat) != 0x1001 {
+		t.Fatalf("expected discovered chat hwnd cached, got 0x%x", mgr2.TrackedHWND(WindowKindChat))
+	}
+	if len(ops2.launchedURLs) != 0 {
+		t.Fatalf("fallback discovery must not spawn a new window, launched=%d", len(ops2.launchedURLs))
+	}
+
+	// 6. After user closes Chat window (HWND dead & no discovered window), next click spawns cleanly
+	ops2.mu.Lock()
+	ops2.alive[0x1001] = false
+	ops2.discovered[WindowKindChat] = 0
+	ops2.nextNewHwnd = 0x1002
+	ops2.mu.Unlock()
+	advance(2 * time.Second)
+	actChatReopen := mgr2.OpenOrFocus(WindowKindChat, "https://chat.aibbm.cn/app")
+	if actChatReopen != windowActionLaunched {
+		t.Fatalf("reopen after close = %v, want launched", actChatReopen)
+	}
+	if len(ops2.launchedURLs) != 1 {
+		t.Fatalf("expected 1 launch after close+reopen, got %d", len(ops2.launchedURLs))
 	}
 }

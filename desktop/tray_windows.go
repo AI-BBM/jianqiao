@@ -28,11 +28,17 @@ const (
 	wmAppStatus         = wmUser + 3
 	wmAppBalloon        = wmUser + 4
 	wmAppUpgradeRestart = wmUser + 5
+	wmAppActivate       = wmUser + 6
 	wmCommand           = 0x0111
-	wmDestroy        = 0x0002
-	wmLButtonDblClk  = 0x0203
-	wmRButtonUp      = 0x0205
-	ninBalloonClick  = 0x0405
+	wmDestroy           = 0x0002
+	wmLButtonDblClk     = 0x0203
+	wmRButtonUp         = 0x0205
+	ninBalloonClick     = 0x0405
+
+	swShow    = 5
+	swRestore = 9
+
+	trayWindowClassName = "WebChatDesktopTrayClass"
 
 	nimAdd           = 0x00000000
 	nimModify        = 0x00000001
@@ -89,20 +95,35 @@ var (
 	procAppendMenuW         = modUser32.NewProc("AppendMenuW")
 	procTrackPopupMenu      = modUser32.NewProc("TrackPopupMenu")
 	procDestroyMenu         = modUser32.NewProc("DestroyMenu")
-	procGetCursorPos        = modUser32.NewProc("GetCursorPos")
-	procSetForegroundWindow = modUser32.NewProc("SetForegroundWindow")
-	procCreateIconIndirect  = modUser32.NewProc("CreateIconIndirect")
-	procDestroyIcon         = modUser32.NewProc("DestroyIcon")
+	procGetCursorPos             = modUser32.NewProc("GetCursorPos")
+	procSetForegroundWindow      = modUser32.NewProc("SetForegroundWindow")
+	procFindWindowW              = modUser32.NewProc("FindWindowW")
+	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
+	procAllowSetForegroundWindow = modUser32.NewProc("AllowSetForegroundWindow")
+	procIsWindow                 = modUser32.NewProc("IsWindow")
+	procIsWindowVisible          = modUser32.NewProc("IsWindowVisible")
+	procIsIconic                 = modUser32.NewProc("IsIconic")
+	procShowWindow               = modUser32.NewProc("ShowWindow")
+	procBringWindowToTop         = modUser32.NewProc("BringWindowToTop")
+	procGetForegroundWindow      = modUser32.NewProc("GetForegroundWindow")
+	procAttachThreadInput        = modUser32.NewProc("AttachThreadInput")
+	procEnumWindows              = modUser32.NewProc("EnumWindows")
+	procGetClassNameW            = modUser32.NewProc("GetClassNameW")
+	procGetWindowTextW           = modUser32.NewProc("GetWindowTextW")
+	procGetWindowTextLengthW     = modUser32.NewProc("GetWindowTextLengthW")
+	procCreateIconIndirect       = modUser32.NewProc("CreateIconIndirect")
+	procDestroyIcon              = modUser32.NewProc("DestroyIcon")
 
-	procShellNotifyIconW    = modShell32.NewProc("Shell_NotifyIconW")
-	procShellExecuteW       = modShell32.NewProc("ShellExecuteW")
+	procShellNotifyIconW = modShell32.NewProc("Shell_NotifyIconW")
+	procShellExecuteW    = modShell32.NewProc("ShellExecuteW")
 
-	procCreateDIBSection    = modGdi32.NewProc("CreateDIBSection")
-	procCreateBitmap        = modGdi32.NewProc("CreateBitmap")
-	procDeleteObject        = modGdi32.NewProc("DeleteObject")
+	procCreateDIBSection = modGdi32.NewProc("CreateDIBSection")
+	procCreateBitmap     = modGdi32.NewProc("CreateBitmap")
+	procDeleteObject     = modGdi32.NewProc("DeleteObject")
 
-	procGetModuleHandleW    = modKernel32.NewProc("GetModuleHandleW")
-	procPlaySoundW          = modWinmm.NewProc("PlaySoundW")
+	procGetModuleHandleW   = modKernel32.NewProc("GetModuleHandleW")
+	procGetCurrentThreadId = modKernel32.NewProc("GetCurrentThreadId")
+	procPlaySoundW         = modWinmm.NewProc("PlaySoundW")
 )
 
 type wndClassExW struct {
@@ -239,10 +260,190 @@ func SetAutoStart(enabled bool) error {
 	return k.SetStringValue(autoStartValName, fmt.Sprintf(`"%s"`, exe))
 }
 
-func OpenAppWindow(targetURL string) {
+func signalExistingInstance() bool {
+	return signalTrayWindowByClass(trayWindowClassName, 6, 100*time.Millisecond)
+}
+
+func signalTrayWindowByClass(className string, attempts int, retryDelay time.Duration) bool {
+	if attempts <= 0 {
+		attempts = 1
+	}
+	clsName, _ := windows.UTF16PtrFromString(className)
+	for i := 0; i < attempts; i++ {
+		hwnd, _, _ := procFindWindowW.Call(uintptr(unsafe.Pointer(clsName)), 0)
+		if hwnd != 0 {
+			var pid uint32
+			_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+			if pid != 0 {
+				_, _, _ = procAllowSetForegroundWindow.Call(uintptr(pid))
+			}
+			_, _, _ = procPostMessageW.Call(hwnd, wmAppActivate, 0, 0)
+			return true
+		}
+		if i+1 < attempts && retryDelay > 0 {
+			time.Sleep(retryDelay)
+		}
+	}
+	return false
+}
+
+func getWindowClassName(hwnd uintptr) string {
+	var buf [128]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:n])
+}
+
+func getWindowTitle(hwnd uintptr) string {
+	n, _, _ := procGetWindowTextLengthW.Call(hwnd)
+	if n == 0 {
+		return ""
+	}
+	buf := make([]uint16, n+1)
+	copied, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if copied == 0 {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:copied])
+}
+
+type win32WindowInfo struct {
+	hwnd  uintptr
+	title string
+}
+
+var (
+	enumWinMu              sync.Mutex
+	enumWinCollector       []win32WindowInfo
+	enumBrowserWinCallback = syscall.NewCallback(enumBrowserWindowsProc)
+)
+
+func enumBrowserWindowsProc(hwnd uintptr, _ uintptr) uintptr {
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	if getWindowClassName(hwnd) == "Chrome_WidgetWin_1" {
+		enumWinCollector = append(enumWinCollector, win32WindowInfo{
+			hwnd:  hwnd,
+			title: getWindowTitle(hwnd),
+		})
+	}
+	return 1
+}
+
+func listVisibleBrowserWindows() []win32WindowInfo {
+	enumWinMu.Lock()
+	defer enumWinMu.Unlock()
+	enumWinCollector = enumWinCollector[:0]
+	_, _, _ = procEnumWindows.Call(enumBrowserWinCallback, 0)
+	out := make([]win32WindowInfo, len(enumWinCollector))
+	copy(out, enumWinCollector)
+	return out
+}
+
+type win32WindowOps struct{}
+
+func (win32WindowOps) isWindowAlive(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	ok, _, _ := procIsWindow.Call(hwnd)
+	if ok == 0 {
+		return false
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	return vis != 0
+}
+
+func (win32WindowOps) focusWindow(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if iconic != 0 {
+		_, _, _ = procShowWindow.Call(hwnd, swRestore)
+	} else {
+		_, _, _ = procShowWindow.Call(hwnd, swShow)
+	}
+	_, _, _ = procBringWindowToTop.Call(hwnd)
+	fgOk, _, _ := procSetForegroundWindow.Call(hwnd)
+	if fgOk != 0 {
+		return true
+	}
+
+	// Fallback: temporarily attach input queue to current foreground thread to grant focus
+	fgHwnd, _, _ := procGetForegroundWindow.Call()
+	if fgHwnd != 0 && fgHwnd != hwnd {
+		curTid, _, _ := procGetCurrentThreadId.Call()
+		fgTid, _, _ := procGetWindowThreadProcessId.Call(fgHwnd, 0)
+		targetTid, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
+		if fgTid != 0 && fgTid != curTid {
+			_, _, _ = procAttachThreadInput.Call(curTid, fgTid, 1)
+			defer procAttachThreadInput.Call(curTid, fgTid, 0)
+		}
+		if targetTid != 0 && targetTid != curTid && targetTid != fgTid {
+			_, _, _ = procAttachThreadInput.Call(curTid, targetTid, 1)
+			defer procAttachThreadInput.Call(curTid, targetTid, 0)
+		}
+		_, _, _ = procBringWindowToTop.Call(hwnd)
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+	}
+	return true
+}
+
+func (win32WindowOps) findExistingWindow(kind WindowKind) uintptr {
+	for _, w := range listVisibleBrowserWindows() {
+		if matchesWindowKindTitle(kind, w.title) {
+			return w.hwnd
+		}
+	}
+	return 0
+}
+
+func (win32WindowOps) snapshotBrowserWindows() map[uintptr]struct{} {
+	wins := listVisibleBrowserWindows()
+	out := make(map[uintptr]struct{}, len(wins))
+	for _, w := range wins {
+		out[w.hwnd] = struct{}{}
+	}
+	return out
+}
+
+func (w win32WindowOps) findNewStandaloneWindow(kind WindowKind, before map[uintptr]struct{}) uintptr {
+	wins := listVisibleBrowserWindows()
+	// First prefer an exact title match for kind
+	for _, item := range wins {
+		if matchesWindowKindTitle(kind, item.title) {
+			return item.hwnd
+		}
+	}
+	// Next accept any brand new standalone Chrome_WidgetWin_1 window that wasn't present before launch
+	otherKind := WindowKindSetup
+	if kind == WindowKindSetup {
+		otherKind = WindowKindChat
+	}
+	for _, item := range wins {
+		if _, existed := before[item.hwnd]; existed {
+			continue
+		}
+		if isStandaloneBrowserAppTitle(item.title) && !matchesWindowKindTitle(otherKind, item.title) {
+			return item.hwnd
+		}
+	}
+	return 0
+}
+
+func (win32WindowOps) launchBrowserApp(targetURL string) error {
+	return launchAppWindowRaw(targetURL)
+}
+
+func launchAppWindowRaw(targetURL string) error {
 	u := strings.TrimSpace(targetURL)
 	if u == "" {
-		return
+		return nil
 	}
 	candidates := []string{
 		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
@@ -255,7 +456,7 @@ func OpenAppWindow(targetURL string) {
 			if _, err := os.Stat(bin); err == nil {
 				cmd := exec.Command(bin, "--app="+u)
 				if err := cmd.Start(); err == nil {
-					return
+					return nil
 				}
 			}
 		}
@@ -263,6 +464,19 @@ func OpenAppWindow(targetURL string) {
 	verb, _ := windows.UTF16PtrFromString("open")
 	urlPtr, _ := windows.UTF16PtrFromString(u)
 	_, _, _ = procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(urlPtr)), 0, 0, 1)
+	return nil
+}
+
+func OpenAppWindow(targetURL string) {
+	if globalApp != nil && globalApp.winMgr != nil {
+		kind := WindowKindChat
+		if globalApp.setupSrv != nil && strings.TrimSpace(targetURL) == strings.TrimSpace(globalApp.setupSrv.URL()) {
+			kind = WindowKindSetup
+		}
+		globalApp.winMgr.OpenOrFocus(kind, targetURL)
+		return
+	}
+	_ = launchAppWindowRaw(targetURL)
 }
 
 func createTrayIcon(unread bool) uintptr {
@@ -373,6 +587,7 @@ type desktopApp struct {
 	chimeWAV          []byte
 	listener          *Listener
 	setupSrv          *SetupServer
+	winMgr            *SingleWindowManager
 	ctx               context.Context
 	cancel            context.CancelFunc
 	lastURL           string
@@ -467,9 +682,14 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 
 	mutexHandle, ok := acquireSingleInstanceWithRetry(upgradedFrom != "")
 	if !ok {
-		// Already running: open the target chatroom/app/admin window directly and exit gracefully.
-		if u := initialCfg.DefaultTargetURL(); u != "" {
-			OpenAppWindow(u)
+		// Already running: notify the primary instance via Win32 IPC to restore/focus its single window, then exit cleanly.
+		if !signalExistingInstance() {
+			ops := win32WindowOps{}
+			if h := ops.findExistingWindow(WindowKindChat); h != 0 {
+				ops.focusWindow(h)
+			} else if h := ops.findExistingWindow(WindowKindSetup); h != 0 {
+				ops.focusWindow(h)
+			}
 		}
 		return nil
 	}
@@ -490,6 +710,7 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 		exePath:     exePath,
 		mutexHandle: mutexHandle,
 		chimeWAV:    BuildChimeWAV(),
+		winMgr:      NewSingleWindowManager(win32WindowOps{}),
 		ctx:         ctx,
 		cancel:      cancel,
 		statusText:  "正在连接...",
@@ -552,7 +773,7 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 	})
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
-	clsName, _ := windows.UTF16PtrFromString("WebChatDesktopTrayClass")
+	clsName, _ := windows.UTF16PtrFromString(trayWindowClassName)
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 		lpfnWndProc:   syscall.NewCallback(wndProc),
@@ -609,7 +830,7 @@ func runDesktop(cfgPath string, initialCfg Config, firstRun bool, upgradedFrom s
 	if upgradedFrom != "" {
 		app.showBalloon("舰桥已升级至 v"+Version, "已完成自动升级并重启，后台持续监听新消息。")
 	} else if firstRun || !initialCfg.IsReady() {
-		OpenAppWindow(setupSrv.URL())
+		app.openSetup()
 	} else {
 		app.showBalloon("舰桥 v"+Version+" 已就绪", "后台托盘运行中，收到新消息将实时弹出系统提醒并响铃。")
 	}
@@ -709,6 +930,24 @@ func (a *desktopApp) playChime() {
 	_, _, _ = procPlaySoundW.Call(uintptr(unsafe.Pointer(&wav[0])), 0, sndMemory|sndAsync|sndNoDefault)
 }
 
+func (a *desktopApp) openSetup() {
+	if a.setupSrv == nil {
+		return
+	}
+	a.winMgr.OpenOrFocus(WindowKindSetup, a.setupSrv.URL())
+}
+
+func (a *desktopApp) activatePrimaryWindow() {
+	a.mu.Lock()
+	ready := a.cfg.IsReady()
+	a.mu.Unlock()
+	if ready {
+		a.openLatest()
+		return
+	}
+	a.openSetup()
+}
+
 func (a *desktopApp) openLatest() {
 	a.mu.Lock()
 	target := a.lastURL
@@ -720,9 +959,14 @@ func (a *desktopApp) openLatest() {
 		target = cfg.DefaultTargetURL()
 	}
 	if target == "" && a.setupSrv != nil {
-		target = a.setupSrv.URL()
+		a.openSetup()
+		return
 	}
-	OpenAppWindow(target)
+	if a.setupSrv != nil && strings.TrimSpace(target) == strings.TrimSpace(a.setupSrv.URL()) {
+		a.openSetup()
+		return
+	}
+	a.winMgr.OpenOrFocus(WindowKindChat, target)
 }
 
 func (a *desktopApp) showContextMenu() {
@@ -821,6 +1065,10 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 		}
 		return 0
 
+	case wmAppActivate:
+		a.activatePrimaryWindow()
+		return 0
+
 	case wmAppUpgradeRestart:
 		a.mu.Lock()
 		exePath := a.pendingUpgradeExe
@@ -869,11 +1117,9 @@ func wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			a.unreadCount = 0
 			a.mu.Unlock()
 			a.updateTray()
-			OpenAppWindow(u)
+			a.winMgr.OpenOrFocus(WindowKindChat, u)
 		case cmdOpenSetup:
-			if a.setupSrv != nil {
-				OpenAppWindow(a.setupSrv.URL())
-			}
+			a.openSetup()
 		case cmdToggleSound:
 			a.mu.Lock()
 			a.cfg.SoundEnabled = !a.cfg.SoundEnabled
