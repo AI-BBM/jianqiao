@@ -56,6 +56,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".DocumentViewerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode"
+            android:exported="false" />
+
         <service
             android:name=".ChatPushService"
             android:exported="false"
