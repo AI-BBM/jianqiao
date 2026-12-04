@@ -7,15 +7,20 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
@@ -34,8 +39,59 @@ public final class ChatView extends LinearLayout {
         void onRefreshClick();
         void onLoadMoreClick(long beforeId);
         void onSendText(String text);
-        void onPickAttachment();
+        void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
+    }
+
+    private static final class ComposerTextWatcher implements TextWatcher {
+        private final ChatView view;
+
+        ComposerTextWatcher(ChatView view) {
+            this.view = view;
+        }
+
+        @Override
+        public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+        @Override
+        public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+        @Override
+        public void afterTextChanged(Editable s) {
+            view.syncActionButtonState(s != null ? s.toString() : "");
+        }
+    }
+
+    private static final class ListDismissTouchListener implements OnTouchListener {
+        private final ChatView view;
+
+        ListDismissTouchListener(ChatView view) {
+            this.view = view;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            if (event != null && event.getAction() == MotionEvent.ACTION_DOWN) {
+                view.hidePlusPanel();
+            }
+            return false;
+        }
+    }
+
+    private static final class PickTileClickListener implements OnClickListener {
+        private final ChatView view;
+        private final int pickKind;
+
+        PickTileClickListener(ChatView view, int pickKind) {
+            this.view = view;
+            this.pickKind = pickKind;
+        }
+
+        @Override
+        public void onClick(View v) {
+            view.hidePlusPanel();
+            view.callback.onPickAttachment(pickKind);
+        }
     }
 
     private final UiTheme theme;
@@ -50,9 +106,14 @@ public final class ChatView extends LinearLayout {
     private final Button loadMoreBtn;
     private final ListView listView;
     private final EditText inputEdit;
+    private final Button plusBtn;
     private final Button sendBtn;
-    private final Button attachBtn;
+    private final LinearLayout plusPanel;
+    private final View tileImage;
+    private final View tileVideo;
+    private final View tileFile;
     private final MessageAdapter adapter;
+    private boolean plusPanelVisible = false;
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
     private String roomToken = "";
@@ -159,32 +220,20 @@ public final class ChatView extends LinearLayout {
 
         adapter = new MessageAdapter(this);
         listView.setAdapter(adapter);
+        listView.setOnTouchListener(new ListDismissTouchListener(this));
         addView(listView, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         View botDiv = new View(ctx);
         botDiv.setBackgroundColor(theme.divider);
         addView(botDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 1)));
 
-        // Bottom composer
+        // Minimalist WeChat-style bottom composer: adaptive multi-line input + single dynamic + / Send button
         LinearLayout composer = new LinearLayout(ctx);
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.BOTTOM);
         composer.setBackgroundColor(theme.bgHeader);
-        composer.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 8));
+        composer.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8));
         addView(composer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        attachBtn = new Button(ctx);
-        attachBtn.setText("+");
-        attachBtn.setTextSize(20);
-        attachBtn.setTextColor(theme.textPrimary);
-        attachBtn.setBackground(UiTheme.rounded(theme.bgInput, UiTheme.dp(ctx, 10)));
-        attachBtn.setPadding(0, 0, 0, 0);
-        attachBtn.setMinWidth(0);
-        attachBtn.setMinimumWidth(0);
-        attachBtn.setOnClickListener(v -> callback.onPickAttachment());
-        LayoutParams attLp = new LayoutParams(UiTheme.dp(ctx, 40), UiTheme.dp(ctx, 40));
-        attLp.rightMargin = UiTheme.dp(ctx, 8);
-        composer.addView(attachBtn, attLp);
 
         inputEdit = new EditText(ctx);
         inputEdit.setHint("输入消息...");
@@ -192,12 +241,37 @@ public final class ChatView extends LinearLayout {
         inputEdit.setTextColor(theme.textPrimary);
         inputEdit.setHintTextColor(theme.textMuted);
         inputEdit.setMaxLines(4);
+        inputEdit.setMinHeight(UiTheme.dp(ctx, 40));
         inputEdit.setImeOptions(EditorInfo.IME_ACTION_SEND);
         inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 10)));
-        inputEdit.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8));
+        inputEdit.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8));
+        inputEdit.setOnClickListener(v -> hidePlusPanel());
+        inputEdit.setOnFocusChangeListener((v, hasFocus) -> {
+            if (hasFocus) hidePlusPanel();
+        });
+        inputEdit.addTextChangedListener(new ComposerTextWatcher(this));
         LayoutParams editLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         editLp.rightMargin = UiTheme.dp(ctx, 8);
         composer.addView(inputEdit, editLp);
+
+        FrameLayout actionSlot = new FrameLayout(ctx);
+        composer.addView(actionSlot, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 40)));
+
+        plusBtn = new Button(ctx);
+        plusBtn.setText("+");
+        plusBtn.setTextSize(22);
+        plusBtn.setTextColor(theme.textPrimary);
+        plusBtn.setGravity(Gravity.CENTER);
+        plusBtn.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 20)));
+        plusBtn.setPadding(0, 0, 0, 0);
+        plusBtn.setMinWidth(0);
+        plusBtn.setMinimumWidth(0);
+        plusBtn.setMinHeight(0);
+        plusBtn.setMinimumHeight(0);
+        plusBtn.setOnClickListener(v -> togglePlusPanel());
+        FrameLayout.LayoutParams plusLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 38), UiTheme.dp(ctx, 38));
+        plusLp.gravity = Gravity.CENTER;
+        actionSlot.addView(plusBtn, plusLp);
 
         sendBtn = new Button(ctx);
         sendBtn.setText("发送");
@@ -206,16 +280,136 @@ public final class ChatView extends LinearLayout {
         sendBtn.setAllCaps(false);
         sendBtn.setTextColor(Color.WHITE);
         sendBtn.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(ctx, 10)));
-        sendBtn.setPadding(UiTheme.dp(ctx, 14), 0, UiTheme.dp(ctx, 14), 0);
+        sendBtn.setPadding(UiTheme.dp(ctx, 16), 0, UiTheme.dp(ctx, 16), 0);
         sendBtn.setMinWidth(0);
         sendBtn.setMinimumWidth(0);
+        sendBtn.setMinHeight(0);
+        sendBtn.setMinimumHeight(0);
+        sendBtn.setVisibility(View.GONE);
         sendBtn.setOnClickListener(v -> {
             String txt = inputEdit.getText().toString().trim();
             if (!txt.isEmpty()) {
                 callback.onSendText(txt);
             }
         });
-        composer.addView(sendBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 40)));
+        FrameLayout.LayoutParams sendLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 38));
+        sendLp.gravity = Gravity.CENTER;
+        actionSlot.addView(sendBtn, sendLp);
+
+        // WeChat-style bottom '+' grid panel (Image / Video / File)
+        plusPanel = new LinearLayout(ctx);
+        plusPanel.setOrientation(LinearLayout.VERTICAL);
+        plusPanel.setBackgroundColor(theme.bgSecondary);
+        plusPanel.setVisibility(View.GONE);
+        addView(plusPanel, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View panelDiv = new View(ctx);
+        panelDiv.setBackgroundColor(theme.divider);
+        plusPanel.addView(panelDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 1)));
+
+        LinearLayout gridRow = new LinearLayout(ctx);
+        gridRow.setOrientation(LinearLayout.HORIZONTAL);
+        gridRow.setGravity(Gravity.CENTER_VERTICAL);
+        gridRow.setPadding(UiTheme.dp(ctx, 16), UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 16), UiTheme.dp(ctx, 22));
+        plusPanel.addView(gridRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        tileImage = createPlusTile(ctx, "图", "图片", Color.parseColor("#10B981"), ChatComposerState.PICK_IMAGE);
+        tileVideo = createPlusTile(ctx, "影", "视频", Color.parseColor("#3B82F6"), ChatComposerState.PICK_VIDEO);
+        tileFile = createPlusTile(ctx, "文", "文件", Color.parseColor("#F59E0B"), ChatComposerState.PICK_FILE);
+
+        LayoutParams tileLp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        gridRow.addView(tileImage, tileLp);
+        gridRow.addView(tileVideo, tileLp);
+        gridRow.addView(tileFile, tileLp);
+    }
+
+    private View createPlusTile(Context ctx, String badgeChar, String label, int badgeColor, int pickKind) {
+        LinearLayout tile = new LinearLayout(ctx);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER_HORIZONTAL);
+        tile.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 6));
+
+        TextView iconBox = new TextView(ctx);
+        iconBox.setText(badgeChar);
+        iconBox.setTextSize(20);
+        iconBox.setTypeface(Typeface.DEFAULT_BOLD);
+        iconBox.setTextColor(badgeColor);
+        iconBox.setGravity(Gravity.CENTER);
+        iconBox.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 14)));
+        int iconSz = UiTheme.dp(ctx, 56);
+        tile.addView(iconBox, new LayoutParams(iconSz, iconSz));
+
+        TextView labelTv = new TextView(ctx);
+        labelTv.setText(label);
+        labelTv.setTextSize(12);
+        labelTv.setTextColor(theme.textSecondary);
+        labelTv.setPadding(0, UiTheme.dp(ctx, 8), 0, 0);
+        tile.addView(labelTv);
+
+        tile.setOnClickListener(new PickTileClickListener(this, pickKind));
+        return tile;
+    }
+
+    private void syncActionButtonState(String rawText) {
+        int action = ChatComposerState.resolveActionButton(rawText);
+        boolean showSend = action == ChatComposerState.ACTION_SEND;
+        if (showSend) {
+            hidePlusPanel();
+            if (sendBtn.getVisibility() != View.VISIBLE) {
+                plusBtn.setVisibility(View.GONE);
+                sendBtn.setAlpha(0f);
+                sendBtn.setVisibility(View.VISIBLE);
+                sendBtn.animate().alpha(1f).setDuration(120L).start();
+            }
+        } else {
+            if (plusBtn.getVisibility() != View.VISIBLE) {
+                sendBtn.setVisibility(View.GONE);
+                plusBtn.setAlpha(0f);
+                plusBtn.setVisibility(View.VISIBLE);
+                plusBtn.animate().alpha(1f).setDuration(120L).start();
+            }
+        }
+    }
+
+    private void togglePlusPanel() {
+        boolean hasText = ChatComposerState.resolveActionButton(inputEdit.getText().toString()) == ChatComposerState.ACTION_SEND;
+        boolean nextOpen = ChatComposerState.panelVisibleAfterToggle(plusPanelVisible, hasText);
+        if (nextOpen) {
+            hideSoftKeyboard();
+            inputEdit.clearFocus();
+            plusPanelVisible = true;
+            plusPanel.setVisibility(View.VISIBLE);
+        } else {
+            hidePlusPanel();
+        }
+    }
+
+    private void hideSoftKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(getWindowToken(), 0);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public boolean isPlusPanelVisible() {
+        return plusPanelVisible;
+    }
+
+    public void hidePlusPanel() {
+        if (plusPanelVisible || plusPanel.getVisibility() == View.VISIBLE) {
+            plusPanelVisible = false;
+            plusPanel.setVisibility(View.GONE);
+        }
+    }
+
+    public boolean handleBackPress() {
+        if (ChatComposerState.shouldConsumeBackPress(plusPanelVisible)) {
+            hidePlusPanel();
+            return true;
+        }
+        return false;
     }
 
     public void configure(String roomToken, String title, String subtitle, boolean isAdmin) {
@@ -286,12 +480,17 @@ public final class ChatView extends LinearLayout {
 
     public void setSending(boolean sending) {
         sendBtn.setEnabled(!sending);
-        attachBtn.setEnabled(!sending);
+        plusBtn.setEnabled(!sending);
+        tileImage.setEnabled(!sending);
+        tileVideo.setEnabled(!sending);
+        tileFile.setEnabled(!sending);
         sendBtn.setAlpha(sending ? 0.6f : 1.0f);
+        plusBtn.setAlpha(sending ? 0.6f : 1.0f);
     }
 
     public void clearInput() {
         inputEdit.setText("");
+        syncActionButtonState("");
     }
 
     public long getOldestMessageId() {

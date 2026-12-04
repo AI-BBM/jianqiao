@@ -150,8 +150,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
-        public void onPickAttachment() {
-            act.launchFilePicker();
+        public void onPickAttachment(int pickKind) {
+            act.launchFilePicker(pickKind);
         }
 
         @Override
@@ -475,6 +475,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void closeChatToRoomList() {
         inChatScreen = false;
         AppState.activeRoomToken = "";
+        chatView.hidePlusPanel();
         chatView.setVisibility(View.GONE);
         roomListView.setVisibility(View.VISIBLE);
         refreshRooms(false);
@@ -563,12 +564,13 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
-    private void launchFilePicker() {
+    private void launchFilePicker(int pickKind) {
+        chatView.hidePlusPanel();
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
+        intent.setType(ChatComposerState.mimeTypeForPickKind(pickKind));
         try {
-            startActivityForResult(Intent.createChooser(intent, "选择图片或文件"), REQ_PICK_FILE);
+            startActivityForResult(Intent.createChooser(intent, ChatComposerState.chooserTitleForPickKind(pickKind)), REQ_PICK_FILE);
         } catch (Exception e) {
             Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
         }
@@ -577,6 +579,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void uploadAttachmentUri(Uri uri) {
         String roomToken = chatView.getRoomToken();
         if (uri == null || roomToken.isEmpty()) return;
+        chatView.hidePlusPanel();
         chatView.setSending(true);
         Toast.makeText(this, "正在发送附件...", Toast.LENGTH_SHORT).show();
         ioPool.execute(() -> {
@@ -778,6 +781,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         if (inChatScreen) {
+            if (chatView.handleBackPress()) {
+                return;
+            }
             closeChatToRoomList();
             return;
         }
