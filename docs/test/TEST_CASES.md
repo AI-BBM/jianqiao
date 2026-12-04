@@ -12,10 +12,10 @@
 | :--- | :--- | :--- | :--- | :--- |
 | TC-AUTH-01 | 原生登录与鉴权 | #4 | 管理员原生登录、身份校验与登出 | P0 |
 | TC-AUTH-02 | 原生登录与鉴权 | #4 | 客户（用户）原生登录、身份校验与登出 | P0 |
-| TC-AUTH-03 | Cookie 持久化 | #4 | 冷启动免重登及 `ChatPushService` 共享鉴权态 | P0 |
-| TC-ROOM-01 | 会话列表分区 | #4 | 常用 / 不常用会话列表分区展示与筛选（含归档过滤） | P0 |
+| TC-AUTH-03 | Cookie 与请求头鉴权持久化 | #4 | `X-Admin-Session` / `X-User-Session` + Cookie 冷启动免重登及 `ChatPushService` 共享鉴权态 | P0 |
+| TC-ROOM-01 | 会话列表分区 | #4 | 常用 / 不常用会话列表分区及 `last_read_msg_id`、`is_frequent`、`last_sender_*` 展示 | P0 |
 | TC-ROOM-02 | 未读红点与计数 | #4 | 常用 & 不常用两区未读小红点、`unread_count` 及 `99+` 展示 | P0 |
-| TC-ROOM-03 | 已读清零 | #4 | 进入会话触发已读上报，未读红点与条数清零 | P0 |
+| TC-ROOM-03 | 单调已读清零 | #4 | 进入会话触发单调已读上报，未读清零且低 ID 不回退 | P0 |
 | TC-SSE-01 | SSE 多端实时同步 | #4 | `event: message` 实时更新列表预览、红点与聊天页消息 | P0 |
 | TC-SSE-02 | SSE 多端实时同步 | #4 | `event: read` 多端同步清零未读状态 | P0 |
 | TC-CHAT-01 | 原生聊天消息 | #4 | 会话信息加载与历史消息分页（`before_id` / `after_id`） | P0 |
@@ -42,9 +42,9 @@
   2. 观察登录后是否进入会话列表，并检查 `GET /api/admin/me` 返回的坐席身份信息。
   3. 点击登出操作。
 - **预期结果**：
-  1. `POST /api/admin/login` 返回成功并下发 `webchat_admin_session` Cookie，原生界面直接跳转至会话列表（无 WebView 页面）。
-  2. `GET /api/admin/me` 校验通过，展示当前管理员身份。
-  3. 登出调用 `POST /api/admin/logout` 成功，本地登录态与会话 Cookie 清除，页面退回原生登录页。
+  1. `POST /api/admin/login` 返回成功并下发 `webchat_admin_session` Cookie / 会话凭证，原生界面直接跳转至会话列表（无 WebView 页面）。
+  2. 原生端携带 `X-Admin-Session` 请求头（及持久化 Cookie）请求 `GET /api/admin/me` 校验通过，展示当前管理员身份。
+  3. 登出调用 `POST /api/admin/logout` 成功，本地登录态、请求头 Token 与会话 Cookie 清除，页面退回原生登录页。
 
 #### TC-AUTH-02：客户原生登录、校验与登出
 - **前置条件**：App 处于未登录状态。
@@ -53,32 +53,32 @@
   2. 观察登录后页面及 `GET /api/users/me` 校验结果。
   3. 执行登出操作。
 - **预期结果**：
-  1. `POST /api/users/identify` 返回成功并下发 `webchat_user_session` Cookie。
-  2. `GET /api/users/me` 返回当前客户信息与 `rooms[]` 列表，原生界面正常渲染。
-  3. 登出调用 `POST /api/users/logout` 成功并清除本地鉴权状态，退回原生登录页。
+  1. `POST /api/users/identify` 返回成功并下发 `webchat_user_session` Cookie / 会话凭证。
+  2. 原生端携带 `X-User-Session` 请求头（及持久化 Cookie）请求 `GET /api/users/me` 返回当前客户信息与 `rooms[]` 列表，原生界面正常渲染。
+  3. 登出调用 `POST /api/users/logout` 成功并清除本地鉴权状态（含请求头 Token 与 Cookie），退回原生登录页。
 
-#### TC-AUTH-03：Cookie 持久化与后台服务鉴权共享
+#### TC-AUTH-03：Cookie 与 `X-*-Session` 请求头持久化及后台共享
 - **前置条件**：已在 TC-AUTH-01 或 TC-AUTH-02 成功登录。
 - **操作步骤**：
   1. 彻底杀掉 App 进程后重新冷启动。
-  2. 观察 `ChatPushService` 后台推送/保活服务状态及前台 HTTP 请求是否携带有效会话 Cookie。
+  2. 观察前台 HTTP / SSE 请求是否稳定携带 `X-Admin-Session` / `X-User-Session` 请求头（及持久化 Cookie），并检查 `ChatPushService` 后台服务鉴权状态。
 - **预期结果**：
-  1. 冷启动后 `CookieManager` + `SharedPreferences` 持久化生效，无需重新输入账号密码即可直接进入会话列表。
-  2. `ChatPushService` 与前台 HTTP 客户端共享同一套持久化 Cookie，鉴权请求不出现 `401 Unauthorized`。
+  1. 冷启动后 `SharedPreferences` / `CookieManager` 持久化生效，无需重新输入账号密码即可直接进入会话列表。
+  2. `ChatPushService` 与前台 HTTP / SSE 客户端共享同一套持久化会话凭证（`X-Admin-Session` / `X-User-Session` 及 Cookie），鉴权请求不出现 `401 Unauthorized`。
 
 ---
 
 ### 2. 会话列表、未读小红点与 99+ 计数（Issue #4）
 
-#### TC-ROOM-01：常用 / 不常用会话列表分区展示
+#### TC-ROOM-01：常用 / 不常用会话列表分区及字段契约展示
 - **前置条件**：账号下存在多条会话，分别包含 `is_frequent == true`、`message_count > 0`、`unread_count > 0`、本地置顶以及 `is_frequent == false && message_count == 0 && unread_count == 0` 的会话。
 - **操作步骤**：
   1. 管理员登录拉取 `GET /api/admin/rooms?include_archived=0`（客户登录拉取 `GET /api/users/me` 中的 `rooms[]`）。
-  2. 检查「常用」与「不常用」两个分区的会话归类及摘要信息（`last_preview`、`last_message_at`、`last_sender_name`）。
+  2. 检查接口返回的 `last_read_msg_id`、`unread_count`、`is_frequent`、`last_sender_*`（如 `last_sender_name`、`last_sender_role`）字段，以及「常用」与「不常用」两个分区的会话归类和摘要信息（`last_preview`、`last_message_at`、最后发送人）。
 - **预期结果**：
-  1. 归档会话（`archived == true`）不出现在默认列表中。
+  1. `GET /api/admin/rooms` 正确返回 `last_read_msg_id`、`unread_count`、`is_frequent`、`last_sender_*` 字段；归档会话（`archived == true`）不出现在默认列表中。
   2. 满足 `is_frequent == true` 或 `message_count > 0 || unread_count > 0` 或本地置顶的会话归入「常用」分区，其余归入「不常用」分区。
-  3. 两个分区均能正常展开/滚动并展示最新消息预览与发送时间。
+  3. 两个分区均能正常展开/滚动并展示最新消息预览、发送人及发送时间。
 
 #### TC-ROOM-02：常用 & 不常用两区未读小红点与 `99+` 条数展示
 - **前置条件**：构造或准备以下三类未读数会话，且分别出现在「常用」与「不常用」分区中：
@@ -92,14 +92,16 @@
   2. 当 `unread_count > 99` 时，角标展示 `99+` 而非截断或溢出。
   3. 当 `unread_count == 0` 时，不显示未读小红点。
 
-#### TC-ROOM-03：进入会话自动已读清零
-- **前置条件**：某会话当前 `unread_count > 0`，列表显示小红点与未读数。
+#### TC-ROOM-03：进入会话单调已读清零（`#IL0EIP` 契约）
+- **前置条件**：某会话当前 `unread_count > 0`（最新消息 ID 为 `M2`），列表显示小红点与未读数。
 - **操作步骤**：
-  1. 点击该会话进入原生聊天详情页。
-  2. 返回会话列表页，观察该会话未读角标变化。
+  1. 点击该会话进入原生聊天详情页，观察上报的 `last_read_msg_id`。
+  2. 返回会话列表页，观察该会话未读角标变化并再次刷新列表。
+  3. 验证单调性：通过接口或并发场景发送一个更小的 `last_read_msg_id`（`M1 < M2`）至 `POST /api/admin/rooms/read` 或 `POST /api/users/rooms/read`。
 - **预期结果**：
-  1. 进入会话后客户端调用 `POST /api/admin/rooms/read`（管理员）或 `POST /api/users/rooms/read`（客户），携带 `room_token` 与 `last_read_msg_id`。
-  2. 返回会话列表后，该会话小红点与未读计数立即清零；刷新列表后服务端状态保持已读。
+  1. 进入会话后客户端携带 `X-Admin-Session` / `X-User-Session`（及 Cookie）调用 `POST /api/admin/rooms/read`（管理员）或 `POST /api/users/rooms/read`（客户），传入 `room_token` 与当前最新 `last_read_msg_id`（`M2`），服务端执行单调已读清零并广播 SSE `event: read`。
+  2. 返回会话列表后，该会话小红点与未读计数立即清零；刷新列表后服务端 `unread_count == 0` 且 `last_read_msg_id == M2`。
+  3. 提交较小的 `M1 < M2` 时，服务端 `last_read_msg_id` 保持单调不回退，已读会话不会重新变成未读。
 
 ---
 
@@ -115,12 +117,12 @@
   2. 在聊天详情页时，新消息实时追加到对话流中，不重复渲染、不丢消息。
 
 #### TC-SSE-02：`event: read` 多端已读同步
-- **前置条件**：App 端停留在会话列表页，某会话显示未读数 `> 0`。
+- **前置条件**：App 端已建立 SSE 连接（管理员 `GET /api/admin/events` / 客户 `GET /api/users/events`）并停留在会话列表页，某会话显示未读数 `> 0`。
 - **操作步骤**：
-  1. 在另一端（如 Web 后台或同一账号另一设备）打开该会话并完成已读。
+  1. 在另一端（如 Web 后台或同一账号另一设备）打开该会话并触发 `POST /api/admin/rooms/read` 或 `POST /api/users/rooms/read`。
   2. 观察 App 端会话列表变化。
 - **预期结果**：
-  1. App 端收到 `event: read` 后，自动将该会话未读小红点与条数清零，与另一端保持一致。
+  1. App 端收到服务端广播的 `event: read` 后，自动更新本地 `last_read_msg_id` 并将该会话未读小红点与条数清零，与另一端保持一致。
 
 ---
 
