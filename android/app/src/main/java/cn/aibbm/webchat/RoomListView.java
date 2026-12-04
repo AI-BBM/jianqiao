@@ -24,9 +24,7 @@ import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 public final class RoomListView extends LinearLayout {
     public interface Callback {
@@ -59,42 +57,18 @@ public final class RoomListView extends LinearLayout {
         }
     }
 
-    private static final class TabClickListener implements OnClickListener {
-        private final RoomListView view;
-        private final int tab;
-
-        TabClickListener(RoomListView view, int tab) {
-            this.view = view;
-            this.tab = tab;
-        }
-
-        @Override
-        public void onClick(View v) {
-            view.selectTab(tab);
-        }
-    }
-
     private final UiTheme theme;
     private final Callback callback;
     private final LinearLayout searchBar;
     private final EditText searchInput;
-    private final LinearLayout tabAllBox;
-    private final LinearLayout tabFreqBox;
-    private final LinearLayout tabInfreqBox;
-    private final TextView tabAllLabel;
-    private final TextView tabFreqLabel;
-    private final TextView tabFreqBadge;
-    private final TextView tabInfreqLabel;
-    private final TextView tabInfreqBadge;
     private final TextView emptyView;
     private final ListView listView;
     private final RoomAdapter adapter;
 
     private final List<Models.RoomInfo> allRooms = new ArrayList<>();
-    private final Set<String> pinnedTokens = new HashSet<>();
+    private final List<String> pinnedOrder = new ArrayList<>();
     private final List<Models.RoomInfo> visibleRooms = new ArrayList<>();
     private final List<String> selfMentionNames = new ArrayList<>();
-    private int activeTab = Models.TAB_ALL;
     private String searchQuery = "";
     private boolean searchVisible = false;
 
@@ -106,7 +80,7 @@ public final class RoomListView extends LinearLayout {
         setOrientation(LinearLayout.VERTICAL);
         setBackgroundColor(theme.bgCard);
 
-        // Top header bar matching web_ref_2.png: centered bold title + 2 right linear icons (Search, Plus-Circle)
+        // Top header bar: centered bold title + 2 right linear icons (Search, Plus-Circle)
         FrameLayout header = new FrameLayout(ctx);
         header.setBackgroundColor(theme.bgHeader);
         int headerH = UiTheme.dp(ctx, 50);
@@ -144,12 +118,12 @@ public final class RoomListView extends LinearLayout {
         headerDiv.setBackgroundColor(theme.divider);
         addView(headerDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
-        // Expandable inline search bar
+        // Expandable inline search bar directly above room list (no frequent/infrequent tabs)
         searchBar = new LinearLayout(ctx);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
         searchBar.setBackgroundColor(theme.bgSecondary);
-        searchBar.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4));
+        searchBar.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8));
         searchBar.setVisibility(View.GONE);
         addView(searchBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -171,47 +145,6 @@ public final class RoomListView extends LinearLayout {
         cancelSearch.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 6));
         cancelSearch.setOnClickListener(v -> hideSearchBar());
         searchBar.addView(cancelSearch, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 3-segment pill tab bar: 全部(N) | 常用(N) | 不常用(N)
-        LinearLayout tabOuter = new LinearLayout(ctx);
-        tabOuter.setOrientation(LinearLayout.VERTICAL);
-        tabOuter.setBackgroundColor(theme.bgSecondary);
-        tabOuter.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8));
-        addView(tabOuter, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout pillTrack = new LinearLayout(ctx);
-        pillTrack.setOrientation(LinearLayout.HORIZONTAL);
-        pillTrack.setGravity(Gravity.CENTER_VERTICAL);
-        pillTrack.setBackground(UiTheme.rounded(theme.bgPillTrack, UiTheme.dp(ctx, 10)));
-        int trackPad = UiTheme.dp(ctx, 3);
-        pillTrack.setPadding(trackPad, trackPad, trackPad, trackPad);
-        tabOuter.addView(pillTrack, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(ctx, 36)));
-
-        tabAllBox = makeSegmentBox(ctx);
-        tabAllLabel = makeSegmentLabel(ctx, "全部(0)");
-        tabAllBox.addView(tabAllLabel, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        tabAllBox.setOnClickListener(new TabClickListener(this, Models.TAB_ALL));
-        pillTrack.addView(tabAllBox, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        tabFreqBox = makeSegmentBox(ctx);
-        tabFreqLabel = makeSegmentLabel(ctx, "常用(0)");
-        tabFreqBox.addView(tabFreqLabel, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        tabFreqBadge = makeTabBadge(ctx);
-        tabFreqBox.addView(tabFreqBadge, makeTabBadgeLp(ctx));
-        tabFreqBox.setOnClickListener(new TabClickListener(this, Models.TAB_FREQUENT));
-        pillTrack.addView(tabFreqBox, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        tabInfreqBox = makeSegmentBox(ctx);
-        tabInfreqLabel = makeSegmentLabel(ctx, "不常用(0)");
-        tabInfreqBox.addView(tabInfreqLabel, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        tabInfreqBadge = makeTabBadge(ctx);
-        tabInfreqBox.addView(tabInfreqBadge, makeTabBadgeLp(ctx));
-        tabInfreqBox.setOnClickListener(new TabClickListener(this, Models.TAB_INFREQUENT));
-        pillTrack.addView(tabInfreqBox, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-
-        View tabDiv = new View(ctx);
-        tabDiv.setBackgroundColor(theme.divider);
-        addView(tabDiv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         // Room ListView
         FrameLayout content = new FrameLayout(ctx);
@@ -248,8 +181,6 @@ public final class RoomListView extends LinearLayout {
         emptyView.setVisibility(View.GONE);
         content.addView(emptyView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        applySegmentVisuals();
     }
 
     private FrameLayout makeHeaderIconButton(Context ctx, int iconType) {
@@ -262,41 +193,6 @@ public final class RoomListView extends LinearLayout {
         lp.gravity = Gravity.CENTER;
         box.addView(iv, lp);
         return box;
-    }
-
-    private LinearLayout makeSegmentBox(Context ctx) {
-        LinearLayout box = new LinearLayout(ctx);
-        box.setOrientation(LinearLayout.HORIZONTAL);
-        box.setGravity(Gravity.CENTER);
-        return box;
-    }
-
-    private TextView makeSegmentLabel(Context ctx, String text) {
-        TextView tv = new TextView(ctx);
-        tv.setText(text);
-        tv.setTextSize(13);
-        tv.setSingleLine(true);
-        tv.setTextColor(theme.textSecondary);
-        return tv;
-    }
-
-    private TextView makeTabBadge(Context ctx) {
-        TextView b = new TextView(ctx);
-        b.setTextSize(10);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setTextColor(Color.WHITE);
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(UiTheme.rounded(theme.badgeRed, UiTheme.dp(ctx, 8)));
-        b.setMinWidth(UiTheme.dp(ctx, 16));
-        b.setPadding(UiTheme.dp(ctx, 4), 0, UiTheme.dp(ctx, 4), 0);
-        b.setVisibility(View.GONE);
-        return b;
-    }
-
-    private LayoutParams makeTabBadgeLp(Context ctx) {
-        LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 16));
-        lp.leftMargin = UiTheme.dp(ctx, 4);
-        return lp;
     }
 
     private void showHeaderMenu(View anchor) {
@@ -347,32 +243,6 @@ public final class RoomListView extends LinearLayout {
         rebuildVisibleRows();
     }
 
-    private void selectTab(int tab) {
-        if (activeTab == tab) return;
-        activeTab = tab;
-        applySegmentVisuals();
-        rebuildVisibleRows();
-    }
-
-    private void applySegmentVisuals() {
-        int radius = UiTheme.dp(getContext(), 8);
-        styleTab(tabAllBox, tabAllLabel, activeTab == Models.TAB_ALL, radius);
-        styleTab(tabFreqBox, tabFreqLabel, activeTab == Models.TAB_FREQUENT, radius);
-        styleTab(tabInfreqBox, tabInfreqLabel, activeTab == Models.TAB_INFREQUENT, radius);
-    }
-
-    private void styleTab(LinearLayout box, TextView label, boolean active, int radius) {
-        if (active) {
-            box.setBackground(UiTheme.rounded(theme.bgPillActive, radius));
-            label.setTextColor(theme.textPrimary);
-            label.setTypeface(Typeface.DEFAULT_BOLD);
-        } else {
-            box.setBackground(null);
-            label.setTextColor(theme.textSecondary);
-            label.setTypeface(Typeface.DEFAULT);
-        }
-    }
-
     public boolean handleBackPress() {
         if (searchVisible) {
             hideSearchBar();
@@ -388,43 +258,23 @@ public final class RoomListView extends LinearLayout {
         }
     }
 
-    public void updateRooms(List<Models.RoomInfo> rooms, Set<String> localPinned) {
+    public void updateRooms(List<Models.RoomInfo> rooms, List<String> orderedPinnedTokens) {
         allRooms.clear();
         if (rooms != null) {
             allRooms.addAll(rooms);
         }
-        pinnedTokens.clear();
-        if (localPinned != null) {
-            pinnedTokens.addAll(localPinned);
+        pinnedOrder.clear();
+        if (orderedPinnedTokens != null) {
+            pinnedOrder.addAll(orderedPinnedTokens);
         }
-
-        Models.RoomTabSummary sum = Models.summarizeRoomTabs(allRooms, pinnedTokens);
-        tabAllLabel.setText("全部(" + sum.allCount + ")");
-        tabFreqLabel.setText("常用(" + sum.frequentCount + ")");
-        tabInfreqLabel.setText("不常用(" + sum.infrequentCount + ")");
-
-        if (sum.frequentUnread > 0) {
-            tabFreqBadge.setText(Models.formatUnreadBadge(sum.frequentUnread));
-            tabFreqBadge.setVisibility(View.VISIBLE);
-        } else {
-            tabFreqBadge.setVisibility(View.GONE);
-        }
-
-        if (sum.infrequentUnread > 0) {
-            tabInfreqBadge.setText(Models.formatUnreadBadge(sum.infrequentUnread));
-            tabInfreqBadge.setVisibility(View.VISIBLE);
-        } else {
-            tabInfreqBadge.setVisibility(View.GONE);
-        }
-
         rebuildVisibleRows();
     }
 
     private void rebuildVisibleRows() {
         visibleRooms.clear();
-        visibleRooms.addAll(Models.filterRoomsForTab(allRooms, pinnedTokens, activeTab, searchQuery));
+        visibleRooms.addAll(RoomListSortHelper.filterAndSortRooms(allRooms, pinnedOrder, searchQuery));
         if (visibleRooms.isEmpty()) {
-            emptyView.setText(searchQuery.isEmpty() ? "当前分组暂无会话" : "未找到匹配的会话");
+            emptyView.setText(searchQuery.isEmpty() ? "暂无会话" : "未找到匹配的会话");
             emptyView.setVisibility(View.VISIBLE);
         } else {
             emptyView.setVisibility(View.GONE);
@@ -459,10 +309,11 @@ public final class RoomListView extends LinearLayout {
             Context ctx = parent.getContext();
             UiTheme theme = owner.theme;
             Models.RoomInfo r = owner.visibleRooms.get(position);
+            boolean isPinned = RoomListSortHelper.isPinned(owner.pinnedOrder, r.token);
 
             LinearLayout outer = new LinearLayout(ctx);
             outer.setOrientation(LinearLayout.VERTICAL);
-            outer.setBackgroundColor(theme.bgCard);
+            outer.setBackgroundColor(isPinned ? theme.bgPinnedRow : theme.bgCard);
 
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -470,7 +321,7 @@ public final class RoomListView extends LinearLayout {
             row.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 11), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 11));
             outer.addView(row, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            // 48dp rounded-square multi-color 2-char avatar + top-right unread red badge
+            // 46dp rounded-square multi-color 2-char avatar + top-right unread red badge
             FrameLayout avatarWrap = new FrameLayout(ctx);
             int wrapW = UiTheme.dp(ctx, 54);
             int wrapH = UiTheme.dp(ctx, 52);
@@ -527,6 +378,19 @@ public final class RoomListView extends LinearLayout {
             nameTv.setSingleLine(true);
             nameTv.setEllipsize(TextUtils.TruncateAt.END);
             topLine.addView(nameTv, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (isPinned) {
+                TextView pinBadge = new TextView(ctx);
+                pinBadge.setText("置顶");
+                pinBadge.setTextSize(10);
+                pinBadge.setTypeface(Typeface.DEFAULT_BOLD);
+                pinBadge.setTextColor(theme.assistantBadgeText);
+                pinBadge.setBackground(UiTheme.rounded(theme.assistantBadgeBg, UiTheme.dp(ctx, 4)));
+                pinBadge.setPadding(UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1));
+                LayoutParams pinLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pinLp.leftMargin = UiTheme.dp(ctx, 6);
+                topLine.addView(pinBadge, pinLp);
+            }
 
             TextView timeTv = new TextView(ctx);
             if (r.hasMessagesForPreview()) {
