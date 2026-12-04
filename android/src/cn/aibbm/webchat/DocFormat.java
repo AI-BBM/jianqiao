@@ -42,6 +42,9 @@ public final class DocFormat {
                 case "jpeg":
                 case "gif":
                 case "webp":
+                case "bmp":
+                case "heic":
+                case "heif":
                     return KIND_IMAGE;
                 case "txt":
                 case "md":

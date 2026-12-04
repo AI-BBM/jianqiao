@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -21,10 +22,13 @@ import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,6 +41,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private static final int REQ_NOTIF_PERMISSION = 1002;
     private static final long AUTO_UPDATE_INTERVAL_MS = 30L * 60L * 1000L;
     private static final int PAGE_LIMIT = 50;
+    private static final int BOTTOM_TAB_MESSAGES = 0;
+    private static final int BOTTOM_TAB_CONFIG = 1;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioPool = Executors.newFixedThreadPool(3);
@@ -108,6 +114,36 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         public void onRefreshClick() {
             act.refreshRooms(true);
         }
+    }
+
+    private static final class ConfigCallbacks implements ConfigView.Callback {
+        private final MainActivity act;
+
+        ConfigCallbacks(MainActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onScanQrClick() {
+            if (act.authState.authenticated) {
+                QrScanActivity.start(act, act.authState.isAdmin);
+            }
+        }
+
+        @Override
+        public void onReconnectPushClick() {
+            ChatPushService.startOrReconnect(act.getApplicationContext(), true);
+            if (act.authState.authenticated) {
+                act.sseClient.start(act.authState.isAdmin);
+            }
+            Toast.makeText(act, "已重连实时推送通道", Toast.LENGTH_SHORT).show();
+            act.configView.refreshDynamicStatuses();
+        }
+
+        @Override
+        public void onClearCacheClick() {
+            act.confirmClearCache();
+        }
 
         @Override
         public void onUpdateCheckClick() {
@@ -137,6 +173,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             if (!act.chatView.getRoomToken().isEmpty()) {
                 act.loadRoomMessages(act.chatView.getRoomToken(), 0L, false);
             }
+        }
+
+        @Override
+        public void onClearCacheClick() {
+            act.confirmClearCache();
         }
 
         @Override
@@ -171,10 +212,20 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private FrameLayout rootLayout;
     private ProgressBar bootSpinner;
     private LoginView loginView;
+    private LinearLayout mainShell;
     private RoomListView roomListView;
+    private ConfigView configView;
     private ChatView chatView;
-    private ForegroundSseClient sseClient;
 
+    // Bottom navigation views
+    private UiIcons.IconView navMsgIcon;
+    private TextView navMsgLabel;
+    private TextView navMsgBadge;
+    private UiIcons.IconView navConfigIcon;
+    private TextView navConfigLabel;
+    private int activeBottomTab = BOTTOM_TAB_MESSAGES;
+
+    private ForegroundSseClient sseClient;
     private Models.AuthState authState = new Models.AuthState();
     private final List<Models.RoomInfo> cachedRooms = new ArrayList<>();
     private String pendingRoomToken = "";
@@ -193,23 +244,51 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
         loginView = new LoginView(this, theme, new LoginCallbacks(this));
         loginView.setVisibility(View.GONE);
-        rootLayout.addView(loginView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(loginView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Authenticated main shell: content tabs (消息 / 配置) + fixed classic bottom navigation bar
+        mainShell = new LinearLayout(this);
+        mainShell.setOrientation(LinearLayout.VERTICAL);
+        mainShell.setBackgroundColor(theme.bgPrimary);
+        mainShell.setVisibility(View.GONE);
+        rootLayout.addView(mainShell, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrameLayout tabContent = new FrameLayout(this);
+        mainShell.addView(tabContent, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         roomListView = new RoomListView(this, theme, new RoomListCallbacks(this));
-        roomListView.setVisibility(View.GONE);
-        rootLayout.addView(roomListView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        tabContent.addView(roomListView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        configView = new ConfigView(this, theme, new ConfigCallbacks(this));
+        configView.setVisibility(View.GONE);
+        tabContent.addView(configView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        View navDiv = new View(this);
+        navDiv.setBackgroundColor(theme.divider);
+        mainShell.addView(navDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        LinearLayout bottomNav = buildBottomNavBar();
+        mainShell.addView(bottomNav, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 56)));
 
         chatView = new ChatView(this, theme, new ChatCallbacks(this));
         chatView.setVisibility(View.GONE);
-        rootLayout.addView(chatView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(chatView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         bootSpinner = new ProgressBar(this);
-        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         spLp.gravity = Gravity.CENTER;
         rootLayout.addView(bootSpinner, spLp);
 
         setContentView(rootLayout);
         applySystemBarTheme(night);
+        selectBottomTab(BOTTOM_TAB_MESSAGES);
         requestNotificationPermissionIfNeeded();
 
         sseClient = new ForegroundSseClient(this, this);
@@ -226,6 +305,98 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         uiHandler.postDelayed(periodicUpdateTask, AUTO_UPDATE_INTERVAL_MS);
 
         bootstrapAuth();
+    }
+
+    private LinearLayout buildBottomNavBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(theme.bgBottomBar);
+
+        // Left tab: 消息
+        LinearLayout msgTab = new LinearLayout(this);
+        msgTab.setOrientation(LinearLayout.VERTICAL);
+        msgTab.setGravity(Gravity.CENTER);
+        msgTab.setOnClickListener(v -> selectBottomTab(BOTTOM_TAB_MESSAGES));
+        bar.addView(msgTab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        FrameLayout msgIconWrap = new FrameLayout(this);
+        msgTab.addView(msgIconWrap, new LinearLayout.LayoutParams(UiTheme.dp(this, 44), UiTheme.dp(this, 28)));
+
+        navMsgIcon = UiIcons.create(this, UiIcons.ICON_NAV_MSG, theme.accentGreen, 1.8f);
+        FrameLayout.LayoutParams miLp = new FrameLayout.LayoutParams(UiTheme.dp(this, 24), UiTheme.dp(this, 24));
+        miLp.gravity = Gravity.CENTER;
+        msgIconWrap.addView(navMsgIcon, miLp);
+
+        navMsgBadge = new TextView(this);
+        navMsgBadge.setTextSize(10);
+        navMsgBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        navMsgBadge.setTextColor(Color.WHITE);
+        navMsgBadge.setGravity(Gravity.CENTER);
+        navMsgBadge.setBackground(UiTheme.rounded(theme.badgeRed, UiTheme.dp(this, 8)));
+        navMsgBadge.setMinWidth(UiTheme.dp(this, 16));
+        navMsgBadge.setPadding(UiTheme.dp(this, 4), 0, UiTheme.dp(this, 4), 0);
+        navMsgBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams mbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 16));
+        mbLp.gravity = Gravity.TOP | Gravity.END;
+        msgIconWrap.addView(navMsgBadge, mbLp);
+
+        navMsgLabel = new TextView(this);
+        navMsgLabel.setText("消息");
+        navMsgLabel.setTextSize(11);
+        navMsgLabel.setTextColor(theme.accentGreen);
+        navMsgLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams mlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlLp.topMargin = UiTheme.dp(this, 1);
+        msgTab.addView(navMsgLabel, mlLp);
+
+        // Right tab: 配置
+        LinearLayout cfgTab = new LinearLayout(this);
+        cfgTab.setOrientation(LinearLayout.VERTICAL);
+        cfgTab.setGravity(Gravity.CENTER);
+        cfgTab.setOnClickListener(v -> selectBottomTab(BOTTOM_TAB_CONFIG));
+        bar.addView(cfgTab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        FrameLayout cfgIconWrap = new FrameLayout(this);
+        cfgTab.addView(cfgIconWrap, new LinearLayout.LayoutParams(UiTheme.dp(this, 44), UiTheme.dp(this, 28)));
+
+        navConfigIcon = UiIcons.create(this, UiIcons.ICON_NAV_CONFIG, theme.textSecondary, 1.8f);
+        FrameLayout.LayoutParams ciLp = new FrameLayout.LayoutParams(UiTheme.dp(this, 24), UiTheme.dp(this, 24));
+        ciLp.gravity = Gravity.CENTER;
+        cfgIconWrap.addView(navConfigIcon, ciLp);
+
+        navConfigLabel = new TextView(this);
+        navConfigLabel.setText("配置");
+        navConfigLabel.setTextSize(11);
+        navConfigLabel.setTextColor(theme.textSecondary);
+        navConfigLabel.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clLp.topMargin = UiTheme.dp(this, 1);
+        cfgTab.addView(navConfigLabel, clLp);
+
+        return bar;
+    }
+
+    private void selectBottomTab(int tab) {
+        activeBottomTab = tab;
+        boolean isMsg = tab == BOTTOM_TAB_MESSAGES;
+        roomListView.setVisibility(isMsg ? View.VISIBLE : View.GONE);
+        configView.setVisibility(isMsg ? View.GONE : View.VISIBLE);
+
+        navMsgIcon.setIconColor(isMsg ? theme.accentGreen : theme.textSecondary);
+        navMsgLabel.setTextColor(isMsg ? theme.accentGreen : theme.textSecondary);
+        navMsgLabel.setTypeface(isMsg ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+
+        navConfigIcon.setIconColor(!isMsg ? theme.accentGreen : theme.textSecondary);
+        navConfigLabel.setTextColor(!isMsg ? theme.accentGreen : theme.textSecondary);
+        navConfigLabel.setTypeface(!isMsg ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+
+        if (!isMsg) {
+            configView.bind(authState);
+        }
     }
 
     private void bootstrapAuth() {
@@ -250,15 +421,15 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         AppState.activeRoomToken = "";
         sseClient.stop();
         loginView.setVisibility(View.VISIBLE);
-        roomListView.setVisibility(View.GONE);
+        mainShell.setVisibility(View.GONE);
         chatView.setVisibility(View.GONE);
     }
 
     private void enterAuthenticatedApp(Models.AuthState st) {
-        roomListView.setIdentity(st.displayIdentity());
+        configView.bind(st);
         loginView.setVisibility(View.GONE);
         if (!inChatScreen) {
-            roomListView.setVisibility(View.VISIBLE);
+            mainShell.setVisibility(View.VISIBLE);
             chatView.setVisibility(View.GONE);
         }
         ChatPushService.startOrReconnect(getApplicationContext(), true);
@@ -353,6 +524,24 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         loginView.showError(message != null && !message.trim().isEmpty() ? message : "登录状态已过期，请重新登录");
     }
 
+    private void confirmClearCache() {
+        long bytes = FileDownloader.getCacheSizeBytes(this);
+        String msg = bytes > 0
+                ? ("当前本地附件缓存占用 " + Models.formatFileSize(bytes) + "，确定清理吗？")
+                : "当前缓存已为空，确定清理内存缩略图缓存吗？";
+        new AlertDialog.Builder(this)
+                .setTitle("清理本地缓存")
+                .setMessage(msg)
+                .setPositiveButton("清理", (d, w) -> {
+                    int n = FileDownloader.clearCache(getApplicationContext());
+                    chatView.clearMemoryThumbCache();
+                    configView.refreshDynamicStatuses();
+                    Toast.makeText(this, "缓存已清理（移除 " + n + " 个文件）", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void confirmLogout() {
         new AlertDialog.Builder(this)
                 .setTitle("退出登录")
@@ -364,6 +553,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                         uiHandler.post(() -> {
                             authState = new Models.AuthState();
                             cachedRooms.clear();
+                            selectBottomTab(BOTTOM_TAB_MESSAGES);
                             ChatPushService.startOrReconnect(getApplicationContext(), true);
                             showLoginScreen();
                         });
@@ -402,6 +592,13 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void renderRoomList() {
         Set<String> pinned = ApiClient.getPinnedRoomTokens(this);
         roomListView.updateRooms(cachedRooms, pinned);
+        Models.RoomTabSummary sum = Models.summarizeRoomTabs(cachedRooms, pinned);
+        if (sum.allUnread > 0) {
+            navMsgBadge.setText(Models.formatUnreadBadge(sum.allUnread));
+            navMsgBadge.setVisibility(View.VISIBLE);
+        } else {
+            navMsgBadge.setVisibility(View.GONE);
+        }
     }
 
     private void openRoom(String roomToken, String titleHint, String subtitleHint) {
@@ -425,10 +622,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         chatView.setHasMore(false);
 
         loginView.setVisibility(View.GONE);
-        roomListView.setVisibility(View.GONE);
+        mainShell.setVisibility(View.GONE);
         chatView.setVisibility(View.VISIBLE);
 
-        // Fetch latest room info & history
         ioPool.execute(() -> {
             try {
                 Models.RoomInfo info = ApiClient.fetchRoomInfo(MainActivity.this, roomToken);
@@ -447,7 +643,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         AppState.activeRoomToken = "";
         chatView.hidePlusPanel();
         chatView.setVisibility(View.GONE);
-        roomListView.setVisibility(View.VISIBLE);
+        mainShell.setVisibility(View.VISIBLE);
         refreshRooms(false);
     }
 
@@ -477,7 +673,6 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void markRoomReadAsync(String roomToken, long lastReadMsgId) {
         if (roomToken == null || roomToken.isEmpty()) return;
-        // Optimistically clear local unread count monotonically
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
                 r.applyReadMonotonic(lastReadMsgId, 0);
@@ -553,24 +748,25 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         chatView.setSending(true);
         Toast.makeText(this, "正在发送附件...", Toast.LENGTH_SHORT).show();
         ioPool.execute(() -> {
+            File tempFile = null;
             try {
                 String fileName = queryFileName(uri);
                 String mime = getContentResolver().getType(uri);
                 if (mime == null || mime.isEmpty()) {
                     mime = AppState.resolveMimeType(fileName, "application/octet-stream");
                 }
-                byte[] data;
+                tempFile = File.createTempFile("jq_upload_", ".bin", getCacheDir());
                 try (InputStream in = getContentResolver().openInputStream(uri);
-                     ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                     FileOutputStream fos = new FileOutputStream(tempFile)) {
                     if (in == null) throw new IllegalStateException("无法读取所选文件");
                     byte[] buf = new byte[16384];
                     int n;
                     while ((n = in.read(buf)) > 0) {
-                        bos.write(buf, 0, n);
+                        fos.write(buf, 0, n);
                     }
-                    data = bos.toByteArray();
+                    fos.flush();
                 }
-                Models.ChatMessage sent = ApiClient.sendFileMessage(MainActivity.this, roomToken, fileName, mime, data, authState.isAdmin);
+                Models.ChatMessage sent = ApiClient.sendFileMessage(MainActivity.this, roomToken, fileName, mime, tempFile, authState.isAdmin);
                 uiHandler.post(() -> {
                     chatView.setSending(false);
                     if (sent != null) {
@@ -585,11 +781,17 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     chatView.setSending(false);
                     handleAuthExpired(e.getMessage());
                 });
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                String err = e.getMessage() != null ? e.getMessage() : "文件读取或上传失败";
                 uiHandler.post(() -> {
                     chatView.setSending(false);
-                    Toast.makeText(MainActivity.this, "附件发送失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "附件发送失败：" + err, Toast.LENGTH_SHORT).show();
                 });
+            } finally {
+                if (tempFile != null && tempFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    tempFile.delete();
+                }
             }
         });
     }
@@ -617,7 +819,6 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             markRoomReadAsync(roomToken, message.id);
         }
 
-        // Update cached room entry for instant badge & preview refresh
         Models.RoomInfo target = null;
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
@@ -631,7 +832,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
         String preview = (message.content != null && !message.content.trim().isEmpty())
                 ? message.content.trim()
-                : (message.hasAttachment() ? ("[附件] " + message.attachmentName) : "新消息");
+                : (message.hasAttachment()
+                        ? (message.isImageAttachment() ? "[图片]" : ("[文件] " + message.attachmentName))
+                        : "新消息");
         target.lastPreview = preview;
         target.lastSenderName = message.senderName;
         target.lastSenderRole = message.senderRole;
@@ -649,7 +852,6 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             target.applyReadMonotonic(message.id, 0);
         }
 
-        // Move updated room to top of list
         cachedRooms.remove(target);
         cachedRooms.add(0, target);
         renderRoomList();
@@ -715,6 +917,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (authState.authenticated) {
             sseClient.start(authState.isAdmin);
             refreshRooms(false);
+            if (activeBottomTab == BOTTOM_TAB_CONFIG) {
+                configView.refreshDynamicStatuses();
+            }
         }
         AppUpdater.resumePendingInstallIfAuthorized(this);
         long now = System.currentTimeMillis();
@@ -757,6 +962,13 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             closeChatToRoomList();
             return;
         }
+        if (activeBottomTab == BOTTOM_TAB_CONFIG) {
+            selectBottomTab(BOTTOM_TAB_MESSAGES);
+            return;
+        }
+        if (roomListView.handleBackPress()) {
+            return;
+        }
         moveTaskToBack(true);
     }
 
@@ -767,20 +979,22 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     @SuppressWarnings("deprecation")
     private void applySystemBarTheme(boolean isDark) {
-        int bgColor = Color.parseColor(isDark ? "#111111" : "#EDEDED");
-        int navColor = Color.parseColor(isDark ? "#191919" : "#F7F7F7");
+        int bgColor = Color.parseColor(isDark ? "#181818" : "#EDEDED");
+        int navColor = Color.parseColor(isDark ? "#181818" : "#F7F7F7");
         Window w = getWindow();
         if (w == null) return;
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         w.setStatusBarColor(bgColor);
         w.setNavigationBarColor(navColor);
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = w.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
-            }
+            try {
+                WindowInsetsController controller = w.getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+                }
+            } catch (Throwable ignored) {}
         } else {
             View decor = w.getDecorView();
             if (decor != null) {
@@ -804,9 +1018,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
-        if (loginView != null) loginView.destroy();
-        if (sseClient != null) sseClient.stop();
-        if (chatView != null) chatView.destroy();
+        sseClient.stop();
+        chatView.destroy();
         ioPool.shutdownNow();
         super.onDestroy();
     }

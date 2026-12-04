@@ -185,7 +185,6 @@ public final class QrScanActivity extends Activity {
 
         boolean night = isSystemNightMode();
         theme = new UiTheme(night);
-        applySystemBarTheme(true);
 
         rootLayout = new FrameLayout(this);
         rootLayout.setBackgroundColor(Color.BLACK);
@@ -198,6 +197,7 @@ public final class QrScanActivity extends Activity {
         confirmStage.setVisibility(View.GONE);
 
         setContentView(rootLayout);
+        applySystemBarTheme(true);
         ensureCameraPermission();
     }
 
@@ -799,12 +799,14 @@ public final class QrScanActivity extends Activity {
         w.setStatusBarColor(bgColor);
         w.setNavigationBarColor(navColor);
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = w.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
-            }
+            try {
+                WindowInsetsController controller = w.getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+                }
+            } catch (Throwable ignored) {}
         }
     }
 

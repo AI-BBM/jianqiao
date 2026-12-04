@@ -10,10 +10,12 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.pdf.PdfRenderer;
+import android.media.ExifInterface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -155,7 +157,6 @@ public final class DocumentViewerActivity extends Activity {
 
         boolean night = isSystemNightMode();
         theme = new UiTheme(night);
-        applySystemBarTheme(night);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -219,6 +220,7 @@ public final class DocumentViewerActivity extends Activity {
         contentContainer.addView(loadingPanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
+        applySystemBarTheme(night);
         beginLoadFromIntent(getIntent());
     }
 
@@ -641,7 +643,7 @@ public final class DocumentViewerActivity extends Activity {
                     return;
                 }
 
-                Bitmap bmp = decodeSampledBitmapFile(file, 2048);
+                Bitmap bmp = decodeSafeImageBitmap(file, 1600);
                 if (bmp == null) {
                     throw new IllegalStateException("图片解码失败");
                 }
@@ -649,7 +651,7 @@ public final class DocumentViewerActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     showImageBitmap(bmp);
                 });
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     renderUnsupportedFallback(file, "图片加载失败（" + safeErr(e) + "）");
@@ -825,6 +827,7 @@ public final class DocumentViewerActivity extends Activity {
             Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
             return;
         }
+        FileDownloader.exportCachedToPublicDownloads(getApplicationContext(), currentFile, currentDisplayName, currentMime);
         FileDownloader.openLocalFileWithSystemApp(getApplicationContext(), currentFile.getName(), currentMime);
     }
 
@@ -838,13 +841,77 @@ public final class DocumentViewerActivity extends Activity {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
     }
 
-    private static Bitmap decodeSampledBitmapFile(File file, int maxDim) {
+    private static Bitmap decodeSafeImageBitmap(File file, int maxDim) {
+        Bitmap bmp = null;
+        try {
+            bmp = decodeSampledBitmapFile(file, maxDim, Bitmap.Config.ARGB_8888);
+        } catch (OutOfMemoryError oom) {
+            try {
+                bmp = decodeSampledBitmapFile(file, 1024, Bitmap.Config.RGB_565);
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+        if (bmp == null && Build.VERSION.SDK_INT >= 28) {
+            try {
+                ImageDecoder.Source src = ImageDecoder.createSource(file);
+                bmp = ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {
+                    int w = info.getSize().getWidth();
+                    int h = info.getSize().getHeight();
+                    int sample = computeSampleSize(w, h, maxDim);
+                    if (sample > 1) {
+                        decoder.setTargetSampleSize(sample);
+                    }
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
+            } catch (Throwable ignored) {}
+        }
+        if (bmp != null) {
+            bmp = applyExifOrientation(file, bmp);
+        }
+        return bmp;
+    }
+
+    private static Bitmap applyExifOrientation(File file, Bitmap bmp) {
+        try {
+            ExifInterface exif = new ExifInterface(file.getAbsolutePath());
+            int orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            Matrix m = new Matrix();
+            switch (orient) {
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    m.postRotate(90f);
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    m.postRotate(180f);
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    m.postRotate(270f);
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    m.postScale(-1f, 1f);
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    m.postScale(1f, -1f);
+                    break;
+                default:
+                    return bmp;
+            }
+            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            if (rotated != bmp) {
+                bmp.recycle();
+            }
+            return rotated;
+        } catch (Throwable ignored) {
+            return bmp;
+        }
+    }
+
+    private static Bitmap decodeSampledBitmapFile(File file, int maxDim, Bitmap.Config cfg) {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
         int sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim);
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sample;
+        opts.inPreferredConfig = cfg;
         return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
     }
 
@@ -857,7 +924,7 @@ public final class DocumentViewerActivity extends Activity {
         return sample;
     }
 
-    private static String safeErr(Exception e) {
+    private static String safeErr(Throwable e) {
         String m = e != null ? e.getMessage() : "";
         return (m != null && !m.trim().isEmpty()) ? m.trim() : "格式异常";
     }
@@ -877,12 +944,14 @@ public final class DocumentViewerActivity extends Activity {
         w.setStatusBarColor(bgColor);
         w.setNavigationBarColor(navColor);
         if (Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = w.getInsetsController();
-            if (controller != null) {
-                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
-            }
+            try {
+                WindowInsetsController controller = w.getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+                }
+            } catch (Throwable ignored) {}
         } else {
             View decor = w.getDecorView();
             if (decor != null) {
