@@ -457,6 +457,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             chatView.setVisibility(View.GONE);
         }
         ChatPushService.startOrReconnect(getApplicationContext(), true);
+        PushKeepAliveJobService.schedule(getApplicationContext());
         sseClient.start(st.isAdmin);
 
         if (!st.isAdmin && !st.userRooms.isEmpty()) {
@@ -800,6 +801,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void handleAuthExpired(String message) {
         if (isFinishing() || isDestroyed()) return;
         ApiClient.clearSession(this);
+        PushKeepAliveJobService.cancel(getApplicationContext());
         authState = new Models.AuthState();
         cachedRooms.clear();
         ChatPushService.startOrReconnect(getApplicationContext(), true);
@@ -837,6 +839,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                             authState = new Models.AuthState();
                             cachedRooms.clear();
                             selectBottomTab(BOTTOM_TAB_MESSAGES);
+                            PushKeepAliveJobService.cancel(getApplicationContext());
                             ChatPushService.startOrReconnect(getApplicationContext(), true);
                             showLoginScreen();
                         });
@@ -1207,9 +1210,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (authState.authenticated) {
             sseClient.start(authState.isAdmin);
             refreshRooms(false);
-            if (activeBottomTab == BOTTOM_TAB_CONFIG) {
-                configView.refreshDynamicStatuses();
-            }
+            configView.refreshDynamicStatuses();
         }
         AppUpdater.resumePendingInstallIfAuthorized(this);
         long now = System.currentTimeMillis();

@@ -1,14 +1,15 @@
 package cn.aibbm.webchat;
 
+import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
-import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -17,6 +18,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
 
 public final class ConfigView extends LinearLayout {
     public interface Callback {
@@ -136,7 +140,7 @@ public final class ConfigView extends LinearLayout {
 
         notifStatusView = addSettingRow(ctx, pushCard, "系统通知权限", "允许声音与横幅提醒", "检查中", false, v -> openNotificationSettings(ctx));
         addInnerDivider(ctx, pushCard);
-        batteryStatusView = addSettingRow(ctx, pushCard, "后台保活与电池优化", "建议在系统电池设置中设为无限制", "检查中", false, v -> openBatterySettings(ctx));
+        batteryStatusView = addSettingRow(ctx, pushCard, "后台保活与电池优化", "一键忽略电池优化、小米等厂商自启动与加锁引导", "检查中", false, v -> showKeepAliveWizardDialog(ctx));
         addInnerDivider(ctx, pushCard);
         pushStatusView = addSettingRow(ctx, pushCard, "实时消息通道", "前台与后台长连接状态，点击重连", "在线", true, v -> callback.onReconnectPushClick());
 
@@ -277,8 +281,8 @@ public final class ConfigView extends LinearLayout {
         notifStatusView.setText(notifEnabled ? "已开启" : "未开启");
         notifStatusView.setTextColor(notifEnabled ? theme.accentGreen : theme.badgeRed);
 
-        boolean batteryIgnored = isIgnoringBatteryOptimizations(ctx);
-        batteryStatusView.setText(batteryIgnored ? "已无限制" : "建议设置");
+        boolean batteryIgnored = KeepAliveHelper.isIgnoringBatteryOptimizations(ctx);
+        batteryStatusView.setText(batteryIgnored ? "已放行" : "建议设置");
         batteryStatusView.setTextColor(batteryIgnored ? theme.accentGreen : Color.parseColor("#D97706"));
 
         pushStatusView.setText("实时在线");
@@ -298,15 +302,6 @@ public final class ConfigView extends LinearLayout {
         }
     }
 
-    private static boolean isIgnoringBatteryOptimizations(Context ctx) {
-        try {
-            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
-            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private static String resolveVersionName(Context ctx) {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
@@ -314,7 +309,7 @@ public final class ConfigView extends LinearLayout {
                 return pi.versionName;
             }
         } catch (Exception ignored) {}
-        return "2.3.0";
+        return "2.4.3";
     }
 
     private static void openNotificationSettings(Context ctx) {
@@ -333,20 +328,77 @@ public final class ConfigView extends LinearLayout {
         }
     }
 
-    private static void openBatterySettings(Context ctx) {
-        try {
-            Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-            ctx.startActivity(i);
-        } catch (Exception ignored) {
-            openAppDetails(ctx);
+    private void showKeepAliveWizardDialog(Context ctx) {
+        boolean batteryIgnored = KeepAliveHelper.isIgnoringBatteryOptimizations(ctx);
+        String[] items = new String[]{
+                "1. 一键忽略电池优化（" + (batteryIgnored ? "已放行" : "未放行") + "）",
+                "2. 去开启自启动 / 无限制省电（适配小米等机型）",
+                "3. 查看多任务加锁提示"
+        };
+        new AlertDialog.Builder(ctx)
+                .setTitle("后台保活与电池优化")
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        requestBatteryWhitelist(ctx);
+                    } else if (which == 1) {
+                        openVendorAutoStartSettings(ctx);
+                    } else if (which == 2) {
+                        showLockTaskGuideDialog(ctx);
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    private static void requestBatteryWhitelist(Context ctx) {
+        if (KeepAliveHelper.isIgnoringBatteryOptimizations(ctx)) {
+            Toast.makeText(ctx, "已加入电池优化白名单，无需重复设置", Toast.LENGTH_SHORT).show();
+            return;
         }
+        try {
+            ctx.startActivity(KeepAliveHelper.buildBatteryWhitelistIntent(ctx.getPackageName()));
+            return;
+        } catch (Exception ignored) {}
+        try {
+            ctx.startActivity(KeepAliveHelper.buildBatterySettingsFallbackIntent());
+            return;
+        } catch (Exception ignored) {}
+        openAppDetails(ctx);
+    }
+
+    private static void openVendorAutoStartSettings(Context ctx) {
+        List<Intent> intents = KeepAliveHelper.buildVendorAutoStartIntents(
+                KeepAliveHelper.currentManufacturer(),
+                ctx.getPackageName()
+        );
+        PackageManager pm = ctx.getPackageManager();
+        for (int idx = 0; idx < intents.size(); idx++) {
+            Intent intent = intents.get(idx);
+            try {
+                if (pm != null && intent.resolveActivity(pm) != null) {
+                    ctx.startActivity(intent);
+                    if (idx == intents.size() - 1) {
+                        Toast.makeText(ctx, "请在应用信息中将省电策略设为无限制并开启自启动", Toast.LENGTH_LONG).show();
+                    }
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
+        openAppDetails(ctx);
+    }
+
+    private static void showLockTaskGuideDialog(Context ctx) {
+        String guide = KeepAliveHelper.buildLockTaskGuideText(KeepAliveHelper.currentManufacturer());
+        new AlertDialog.Builder(ctx)
+                .setTitle("多任务加锁与保活指引")
+                .setMessage(guide)
+                .setPositiveButton("我知道了", null)
+                .show();
     }
 
     private static void openAppDetails(Context ctx) {
         try {
-            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-            i.setData(Uri.parse("package:" + ctx.getPackageName()));
-            ctx.startActivity(i);
+            ctx.startActivity(KeepAliveHelper.buildAppDetailsIntent(ctx.getPackageName()));
         } catch (Exception ignored) {}
     }
 }
