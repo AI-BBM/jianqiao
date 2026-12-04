@@ -304,6 +304,7 @@ public final class Models {
         public long id = 0L;
         public String roomToken = "";
         public String senderRole = "";
+        public String msgType = "";
         public String senderName = "";
         public String senderId = "";
         public String content = "";
@@ -323,6 +324,10 @@ public final class Models {
         public boolean isImageAttachment() {
             String mime = AppState.resolveMimeType(attachmentName, attachmentMime);
             return mime.startsWith("image/");
+        }
+
+        public boolean isSystemNotice() {
+            return SystemNoticeHelper.isSystemNotice(senderRole, msgType);
         }
 
         public boolean isAssistantRole() {
@@ -441,6 +446,7 @@ public final class Models {
         m.id = obj.optLong("id", 0L);
         m.roomToken = obj.optString("room_token", fallbackRoomToken != null ? fallbackRoomToken : "");
         m.senderRole = obj.optString("sender_role", "");
+        m.msgType = obj.optString("msg_type", "");
         m.senderName = obj.optString("sender_name", "");
         m.senderId = obj.optString("sender_id", "");
         m.content = obj.optString("content", "");

@@ -11,6 +11,7 @@ import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.Layout;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.LruCache;
@@ -224,6 +225,7 @@ public final class ChatView extends LinearLayout {
     private String activeQuotePrefix = "";
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
+    private final Set<String> expandedSystemNoticeIds = new HashSet<>();
     private final List<String> selfMentionNames = new ArrayList<>();
     private final List<ChatMentionHelper.MentionCandidate> allMentionCandidates = new ArrayList<>();
     private final List<ChatMentionHelper.MentionCandidate> filteredMentionCandidates = new ArrayList<>();
@@ -771,10 +773,25 @@ public final class ChatView extends LinearLayout {
         this.roomToken = roomToken != null ? roomToken : "";
         this.isAdmin = isAdmin;
         this.roomBotName = ChatMentionHelper.DEFAULT_BOT_NAME;
+        expandedSystemNoticeIds.clear();
         titleView.setText(title != null && !title.isEmpty() ? title : "会话");
         hideMentionPanel();
         clearQuote();
         rebuildMentionPool();
+    }
+
+    private void toggleSystemNoticeExpanded(String noticeKey, boolean isLastItem) {
+        boolean wasAtBottom = ChatAutoScrollPolicy.resolveEffectiveAtBottom(
+                pinnedToBottom,
+                isCurrentlyNearBottom(),
+                autoScrollInFlight
+        );
+        boolean nowExpanded = SystemNoticeHelper.toggleExpanded(expandedSystemNoticeIds, noticeKey);
+        adapter.notifyDataSetChanged();
+        if (nowExpanded && isLastItem && wasAtBottom) {
+            pinnedToBottom = true;
+            scheduleScrollToTrueBottom();
+        }
     }
 
     public void setBotName(String botName) {
@@ -1230,18 +1247,80 @@ public final class ChatView extends LinearLayout {
             UiTheme theme = owner.theme;
             Models.ChatMessage msg = owner.messages.get(position);
 
-            if ("system".equalsIgnoreCase(msg.senderRole)) {
+            if (msg.isSystemNotice()) {
                 LinearLayout sysWrap = new LinearLayout(ctx);
                 sysWrap.setOrientation(LinearLayout.VERTICAL);
                 sysWrap.setGravity(Gravity.CENTER_HORIZONTAL);
-                sysWrap.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 6));
+                sysWrap.setPadding(UiTheme.dp(ctx, 26), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 26), UiTheme.dp(ctx, 6));
+
+                String noticeKey = SystemNoticeHelper.noticeKey(msg, position);
+                boolean expanded = owner.expandedSystemNoticeIds.contains(noticeKey);
+                boolean isLastItem = position == owner.messages.size() - 1;
+                String noticeBody = msg.content != null ? msg.content.trim() : "";
+
+                LinearLayout capsule = new LinearLayout(ctx);
+                capsule.setOrientation(LinearLayout.VERTICAL);
+                capsule.setGravity(Gravity.CENTER_HORIZONTAL);
+                capsule.setBackground(UiTheme.rounded(theme.bubbleSystem, UiTheme.dp(ctx, 10)));
+                capsule.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6));
+                sysWrap.addView(capsule, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
                 TextView sysTv = new TextView(ctx);
-                sysTv.setText(msg.content);
                 sysTv.setTextSize(12);
+                sysTv.setLineSpacing(UiTheme.dpf(ctx, 2f), 1.12f);
                 sysTv.setTextColor(theme.textSecondary);
-                sysTv.setBackground(UiTheme.rounded(theme.bubbleSystem, UiTheme.dp(ctx, 12)));
-                sysTv.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 4));
-                sysWrap.addView(sysTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                sysTv.setLinkTextColor(theme.night ? Color.parseColor("#60A5FA") : Color.parseColor("#2563EB"));
+                sysTv.setGravity(Gravity.START);
+                if (expanded) {
+                    sysTv.setMaxLines(Integer.MAX_VALUE);
+                    sysTv.setEllipsize(null);
+                } else {
+                    sysTv.setMaxLines(SystemNoticeHelper.COLLAPSED_MAX_LINES);
+                    sysTv.setEllipsize(TextUtils.TruncateAt.END);
+                }
+                MarkdownRenderer.renderSystemNotice(sysTv, noticeBody, theme);
+                capsule.addView(sysTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                TextView toggleTv = new TextView(ctx);
+                toggleTv.setText(expanded ? SystemNoticeHelper.COLLAPSE_LABEL : SystemNoticeHelper.EXPAND_LABEL);
+                toggleTv.setTextSize(11);
+                toggleTv.setTypeface(Typeface.DEFAULT_BOLD);
+                toggleTv.setTextColor(theme.night ? Color.parseColor("#60A5FA") : Color.parseColor("#2563EB"));
+                toggleTv.setGravity(Gravity.CENTER);
+                toggleTv.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 1));
+
+                boolean initialToggleVisible = expanded || SystemNoticeHelper.needsCollapseByTextHeuristic(noticeBody);
+                toggleTv.setVisibility(initialToggleVisible ? View.VISIBLE : View.GONE);
+                capsule.addView(toggleTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                OnClickListener toggleListener = v -> owner.toggleSystemNoticeExpanded(noticeKey, isLastItem);
+                if (initialToggleVisible) {
+                    capsule.setOnClickListener(toggleListener);
+                    sysTv.setOnClickListener(toggleListener);
+                    toggleTv.setOnClickListener(toggleListener);
+                }
+
+                // Refine expand/collapse visibility using actual post-layout line count & ellipsis metrics
+                sysTv.post(() -> {
+                    Layout layout = sysTv.getLayout();
+                    if (layout == null) return;
+                    int lineCount = layout.getLineCount();
+                    int lastVisibleLine = Math.min(lineCount, SystemNoticeHelper.COLLAPSED_MAX_LINES) - 1;
+                    int ellipsisCount = lastVisibleLine >= 0 ? layout.getEllipsisCount(lastVisibleLine) : 0;
+                    boolean showToggle = SystemNoticeHelper.shouldShowToggle(expanded, lineCount, ellipsisCount);
+                    toggleTv.setVisibility(showToggle ? View.VISIBLE : View.GONE);
+                    if (showToggle) {
+                        capsule.setOnClickListener(toggleListener);
+                        sysTv.setOnClickListener(toggleListener);
+                        toggleTv.setOnClickListener(toggleListener);
+                    } else {
+                        capsule.setOnClickListener(null);
+                        sysTv.setOnClickListener(null);
+                        toggleTv.setOnClickListener(null);
+                        capsule.setClickable(false);
+                    }
+                });
+
                 return sysWrap;
             }
 

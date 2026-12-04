@@ -71,7 +71,7 @@ object ChatMentionHelper {
         if (messages != null) {
             for (i in messages.size - 1 downTo 0) {
                 val msg = messages[i] ?: continue
-                if ("system".equals(msg.senderRole?.trim(), ignoreCase = true)) continue
+                if (SystemNoticeHelper.isSystemSender(msg.senderRole, msg.msgType, msg.senderName)) continue
                 val name = msg.senderName?.trim() ?: ""
                 if (name.isEmpty()) continue
                 val role = when {
