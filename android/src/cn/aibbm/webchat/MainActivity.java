@@ -1,50 +1,50 @@
 package cn.aibbm.webchat;
 
 import android.Manifest;
-import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
+import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
-import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Button;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.TextView;
+import android.widget.Toast;
 
-public final class MainActivity extends Activity {
-    private static final int REQ_FILE_CHOOSER = 1001;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity implements ForegroundSseClient.Listener {
+    private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_NOTIF_PERMISSION = 1002;
     private static final long AUTO_UPDATE_INTERVAL_MS = 30L * 60L * 1000L;
+    private static final int PAGE_LIMIT = 50;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService ioPool = Executors.newFixedThreadPool(3);
     private long lastUpdateCheckMs = 0L;
     private final Runnable periodicUpdateTask = new PeriodicUpdateTask(this);
 
-    static final class PeriodicUpdateTask implements Runnable {
+    private static final class PeriodicUpdateTask implements Runnable {
         private final MainActivity act;
 
         PeriodicUpdateTask(MainActivity act) {
@@ -61,55 +61,153 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private FrameLayout rootLayout;
-    private WebView webView;
-    private ViewportResizeListener viewportResizeListener;
-    private ProgressBar progressBar;
-    private LinearLayout errorOverlay;
-    private TextView errorMsgView;
-    private ValueCallback<Uri[]> filePathCallback;
+    private static final class LoginCallbacks implements LoginView.Callback {
+        private final MainActivity act;
 
-    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+        LoginCallbacks(MainActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onSubmitUser(String phone, String nickname) {
+            act.performUserLogin(phone, nickname);
+        }
+
+        @Override
+        public void onSubmitAdmin(String staffName, String password) {
+            act.performAdminLogin(staffName, password);
+        }
+    }
+
+    private static final class RoomListCallbacks implements RoomListView.Callback {
+        private final MainActivity act;
+
+        RoomListCallbacks(MainActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onRoomClick(Models.RoomInfo room) {
+            act.openRoom(room.token, room.displayName(), room.customerPhone);
+        }
+
+        @Override
+        public void onRoomLongClick(Models.RoomInfo room) {
+            boolean pinned = ApiClient.togglePinnedRoom(act, room.token);
+            Toast.makeText(act, pinned ? "已置入常用会话" : "已取消常用置顶", Toast.LENGTH_SHORT).show();
+            act.renderRoomList();
+        }
+
+        @Override
+        public void onRefreshClick() {
+            act.refreshRooms(true);
+        }
+
+        @Override
+        public void onUpdateCheckClick() {
+            AppUpdater.checkForUpdate(act, true);
+        }
+
+        @Override
+        public void onLogoutClick() {
+            act.confirmLogout();
+        }
+    }
+
+    private static final class ChatCallbacks implements ChatView.Callback {
+        private final MainActivity act;
+
+        ChatCallbacks(MainActivity act) {
+            this.act = act;
+        }
+
+        @Override
+        public void onBackClick() {
+            act.closeChatToRoomList();
+        }
+
+        @Override
+        public void onRefreshClick() {
+            if (!act.chatView.getRoomToken().isEmpty()) {
+                act.loadRoomMessages(act.chatView.getRoomToken(), 0L, false);
+            }
+        }
+
+        @Override
+        public void onLoadMoreClick(long beforeId) {
+            if (!act.chatView.getRoomToken().isEmpty()) {
+                act.loadRoomMessages(act.chatView.getRoomToken(), beforeId, true);
+            }
+        }
+
+        @Override
+        public void onSendText(String text) {
+            act.sendText(text);
+        }
+
+        @Override
+        public void onPickAttachment() {
+            act.launchFilePicker();
+        }
+
+        @Override
+        public void onOpenAttachment(Models.ChatMessage msg) {
+            String url = msg.resolvedAttachmentUrl(act.chatView.getRoomToken());
+            if (url.isEmpty()) {
+                Toast.makeText(act, "附件链接不可用", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            FileDownloader.downloadAndOpen(act.getApplicationContext(), url, msg.attachmentName, msg.attachmentMime, true);
+        }
+    }
+
+    private UiTheme theme;
+    private FrameLayout rootLayout;
+    private ProgressBar bootSpinner;
+    private LoginView loginView;
+    private RoomListView roomListView;
+    private ChatView chatView;
+    private ForegroundSseClient sseClient;
+
+    private Models.AuthState authState = new Models.AuthState();
+    private final List<Models.RoomInfo> cachedRooms = new ArrayList<>();
+    private String pendingRoomToken = "";
+    private boolean inChatScreen = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        rootLayout = new FrameLayout(this);
+        ApiClient.restoreCookiesFromPrefs(this);
         boolean night = isSystemNightMode();
-        rootLayout.setBackgroundColor(Color.parseColor(night ? "#111111" : "#EDEDED"));
+        theme = new UiTheme(night);
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.parseColor(night ? "#111111" : "#EDEDED"));
-        webView.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        rootLayout.addView(webView);
+        rootLayout = new FrameLayout(this);
+        rootLayout.setBackgroundColor(theme.bgPrimary);
 
-        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progressBar.setMax(100);
-        progressBar.setVisibility(View.GONE);
-        FrameLayout.LayoutParams pbLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(3)
-        );
-        pbLp.gravity = Gravity.TOP;
-        rootLayout.addView(progressBar, pbLp);
+        loginView = new LoginView(this, theme, new LoginCallbacks(this));
+        loginView.setVisibility(View.GONE);
+        rootLayout.addView(loginView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        errorOverlay = buildErrorOverlay();
-        errorOverlay.setVisibility(View.GONE);
-        rootLayout.addView(errorOverlay);
+        roomListView = new RoomListView(this, theme, new RoomListCallbacks(this));
+        roomListView.setVisibility(View.GONE);
+        rootLayout.addView(roomListView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        chatView = new ChatView(this, theme, new ChatCallbacks(this));
+        chatView.setVisibility(View.GONE);
+        rootLayout.addView(chatView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        bootSpinner = new ProgressBar(this);
+        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spLp.gravity = Gravity.CENTER;
+        rootLayout.addView(bootSpinner, spLp);
 
         setContentView(rootLayout);
         applySystemBarTheme(night);
-        setupWebView();
-        viewportResizeListener = new ViewportResizeListener(webView);
-        webView.getViewTreeObserver().addOnGlobalLayoutListener(viewportResizeListener);
         requestNotificationPermissionIfNeeded();
 
-        String initialUrl = resolveIntentUrl(getIntent());
-        AppState.activeRoomToken = AppState.extractRoomToken(initialUrl);
-        webView.loadUrl(initialUrl);
+        sseClient = new ForegroundSseClient(this, this);
+        pendingRoomToken = extractTokenFromIntent(getIntent());
 
         ChatPushService.startOrReconnect(this, false);
         AppUpdater.cleanupStaleApks(getApplicationContext());
@@ -120,178 +218,433 @@ public final class MainActivity extends Activity {
             }
         }, 1500L);
         uiHandler.postDelayed(periodicUpdateTask, AUTO_UPDATE_INTERVAL_MS);
+
+        bootstrapAuth();
     }
 
-    private LinearLayout buildErrorOverlay() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER);
-        box.setBackgroundColor(Color.parseColor("#F3F5F8"));
-        int pad = dp(28);
-        box.setPadding(pad, pad, pad, pad);
-
-        TextView title = new TextView(this);
-        title.setText("网络连接异常");
-        title.setTextSize(18);
-        title.setTextColor(Color.parseColor("#0F172A"));
-        title.setGravity(Gravity.CENTER);
-        box.addView(title);
-
-        errorMsgView = new TextView(this);
-        errorMsgView.setText("请检查手机网络后点击重试");
-        errorMsgView.setTextSize(13);
-        errorMsgView.setTextColor(Color.parseColor("#64748B"));
-        errorMsgView.setGravity(Gravity.CENTER);
-        errorMsgView.setPadding(0, dp(8), 0, dp(18));
-        box.addView(errorMsgView);
-
-        Button retryBtn = new Button(this);
-        retryBtn.setText("重新加载");
-        retryBtn.setTextColor(Color.WHITE);
-        retryBtn.setBackgroundColor(Color.parseColor("#07C160"));
-        retryBtn.setPadding(dp(26), dp(10), dp(26), dp(10));
-        retryBtn.setOnClickListener(v -> {
-            errorOverlay.setVisibility(View.GONE);
-            webView.reload();
+    private void bootstrapAuth() {
+        bootSpinner.setVisibility(View.VISIBLE);
+        ioPool.execute(() -> {
+            Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                bootSpinner.setVisibility(View.GONE);
+                authState = st;
+                if (st.authenticated) {
+                    enterAuthenticatedApp(st);
+                } else {
+                    showLoginScreen();
+                }
+            });
         });
-        box.addView(retryBtn);
-        return box;
     }
 
-    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
-    private void setupWebView() {
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setDatabaseEnabled(true);
-        ws.setAllowFileAccess(false);
-        ws.setAllowContentAccess(true);
-        ws.setMediaPlaybackRequiresUserGesture(false);
-        ws.setUseWideViewPort(true);
-        ws.setLoadWithOverviewMode(true);
-        ws.setSupportZoom(false);
-        ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-        ws.setUserAgentString(ws.getUserAgentString() + " WebChatAndroid/" + AppUpdater.getInstalledVersionName(this));
-
-        CookieManager cm = CookieManager.getInstance();
-        cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(webView, true);
-
-        webView.addJavascriptInterface(new NativeBridge(this), "WebChatAndroid");
-
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
-                FileDownloader.downloadAndOpen(getApplicationContext(), url, "", mimetype, true)
-        );
-
-        webView.setWebViewClient(new ChatWebViewClient(this));
-        webView.setWebChromeClient(new ChatWebChromeClient(this));
+    private void showLoginScreen() {
+        inChatScreen = false;
+        AppState.activeRoomToken = "";
+        sseClient.stop();
+        loginView.setVisibility(View.VISIBLE);
+        roomListView.setVisibility(View.GONE);
+        chatView.setVisibility(View.GONE);
     }
 
-    static final class ChatWebViewClient extends WebViewClient {
-        private final MainActivity act;
-
-        ChatWebViewClient(MainActivity act) {
-            this.act = act;
+    private void enterAuthenticatedApp(Models.AuthState st) {
+        roomListView.setIdentity(st.displayIdentity());
+        loginView.setVisibility(View.GONE);
+        if (!inChatScreen) {
+            roomListView.setVisibility(View.VISIBLE);
+            chatView.setVisibility(View.GONE);
         }
+        ChatPushService.startOrReconnect(getApplicationContext(), true);
+        sseClient.start(st.isAdmin);
 
-        @Override
-        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            Uri uri = request.getUrl();
-            if (uri == null) return false;
-            String url = uri.toString();
-            String host = uri.getHost() != null ? uri.getHost() : "";
-            String path = uri.getPath() != null ? uri.getPath() : "";
-
-            if ("chat.aibbm.cn".equalsIgnoreCase(host)) {
-                if (path.contains("/attachments/")) {
-                    boolean forceDl = "1".equals(uri.getQueryParameter("download"));
-                    FileDownloader.downloadAndOpen(act.getApplicationContext(), url, "", "", !forceDl);
-                    return true;
-                }
-                if (path.startsWith("/download/")) {
-                    act.openExternal(uri);
-                    return true;
-                }
-                AppState.activeRoomToken = AppState.extractRoomToken(url);
-                return false;
-            }
-            act.openExternal(uri);
-            return true;
+        if (!st.isAdmin && !st.userRooms.isEmpty()) {
+            cachedRooms.clear();
+            cachedRooms.addAll(st.userRooms);
+            renderRoomList();
         }
+        refreshRooms(false);
 
-        @Override
-        public void onPageFinished(WebView view, String url) {
-            super.onPageFinished(view, url);
-            AppState.activeRoomToken = AppState.extractRoomToken(url);
-            CookieManager.getInstance().flush();
-        }
-
-        @Override
-        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            super.onReceivedError(view, request, error);
-            if (request != null && request.isForMainFrame()) {
-                act.errorOverlay.setVisibility(View.VISIBLE);
-            }
+        if (pendingRoomToken != null && !pendingRoomToken.isEmpty()) {
+            String tok = pendingRoomToken;
+            pendingRoomToken = "";
+            openRoom(tok, "", "");
         }
     }
 
-    static final class ChatWebChromeClient extends WebChromeClient {
-        private final MainActivity act;
-
-        ChatWebChromeClient(MainActivity act) {
-            this.act = act;
-        }
-
-        @Override
-        public void onProgressChanged(WebView view, int newProgress) {
-            if (newProgress >= 100) {
-                act.progressBar.setVisibility(View.GONE);
-            } else {
-                act.progressBar.setVisibility(View.VISIBLE);
-                act.progressBar.setProgress(newProgress);
-            }
-        }
-
-        @Override
-        public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
-            if (act.filePathCallback != null) {
-                act.filePathCallback.onReceiveValue(null);
-            }
-            act.filePathCallback = filePathCallback;
-
-            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
-            pick.addCategory(Intent.CATEGORY_OPENABLE);
-            pick.setType("*/*");
-            Intent chooser = Intent.createChooser(pick, "选择图片或文件");
+    private void performUserLogin(String phone, String nickname) {
+        loginView.setLoading(true);
+        ioPool.execute(() -> {
             try {
-                act.startActivityForResult(chooser, REQ_FILE_CHOOSER);
+                ApiClient.HttpResult res = ApiClient.userIdentify(MainActivity.this, phone, nickname);
+                if (!res.isOk()) {
+                    String err = res.optErrorMessage("登录失败");
+                    uiHandler.post(() -> {
+                        loginView.setLoading(false);
+                        loginView.showError(err);
+                    });
+                    return;
+                }
+                Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
+                uiHandler.post(() -> {
+                    loginView.setLoading(false);
+                    if (st.authenticated) {
+                        authState = st;
+                        enterAuthenticatedApp(st);
+                    } else {
+                        loginView.showError("登录凭证校验失败，请重试");
+                    }
+                });
             } catch (Exception e) {
-                act.filePathCallback = null;
-                return false;
+                uiHandler.post(() -> {
+                    loginView.setLoading(false);
+                    loginView.showError("网络异常：" + e.getMessage());
+                });
             }
-            return true;
-        }
+        });
     }
 
-    private void openExternal(Uri uri) {
+    private void performAdminLogin(String staffName, String password) {
+        loginView.setLoading(true);
+        ioPool.execute(() -> {
+            try {
+                ApiClient.HttpResult res = ApiClient.adminLogin(MainActivity.this, staffName, password);
+                if (!res.isOk()) {
+                    String err = res.optErrorMessage("管理员登录失败");
+                    uiHandler.post(() -> {
+                        loginView.setLoading(false);
+                        loginView.showError(err);
+                    });
+                    return;
+                }
+                Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
+                uiHandler.post(() -> {
+                    loginView.setLoading(false);
+                    if (st.authenticated) {
+                        authState = st;
+                        enterAuthenticatedApp(st);
+                    } else {
+                        loginView.showError("管理员会话校验失败，请重试");
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    loginView.setLoading(false);
+                    loginView.showError("网络异常：" + e.getMessage());
+                });
+            }
+        });
+    }
+
+    private void confirmLogout() {
+        new AlertDialog.Builder(this)
+                .setTitle("退出登录")
+                .setMessage("确定要退出当前账号吗？")
+                .setPositiveButton("退出", (d, w) -> {
+                    boolean wasAdmin = authState.isAdmin;
+                    ioPool.execute(() -> {
+                        ApiClient.logout(MainActivity.this, wasAdmin);
+                        uiHandler.post(() -> {
+                            authState = new Models.AuthState();
+                            cachedRooms.clear();
+                            ChatPushService.startOrReconnect(getApplicationContext(), true);
+                            showLoginScreen();
+                        });
+                    });
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void refreshRooms(boolean showToast) {
+        if (!authState.authenticated) return;
+        ioPool.execute(() -> {
+            try {
+                List<Models.RoomInfo> rooms = ApiClient.fetchRooms(MainActivity.this, authState.isAdmin);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    cachedRooms.clear();
+                    cachedRooms.addAll(rooms);
+                    renderRoomList();
+                    if (showToast) {
+                        Toast.makeText(MainActivity.this, "会话列表已刷新", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (showToast) {
+                        Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void renderRoomList() {
+        Set<String> pinned = ApiClient.getPinnedRoomTokens(this);
+        roomListView.updateRooms(cachedRooms, pinned);
+    }
+
+    private void openRoom(String roomToken, String titleHint, String subtitleHint) {
+        if (roomToken == null || roomToken.isEmpty()) return;
+        inChatScreen = true;
+        AppState.activeRoomToken = roomToken;
+
+        String title = titleHint;
+        String subtitle = subtitleHint;
+        if (title == null || title.isEmpty()) {
+            for (Models.RoomInfo r : cachedRooms) {
+                if (roomToken.equals(r.token)) {
+                    title = r.displayName();
+                    subtitle = r.customerPhone;
+                    break;
+                }
+            }
+        }
+        chatView.configure(roomToken, title != null && !title.isEmpty() ? title : "会话", subtitle, authState.isAdmin);
+        chatView.setMessages(new ArrayList<>(), false);
+        chatView.setHasMore(false);
+
+        loginView.setVisibility(View.GONE);
+        roomListView.setVisibility(View.GONE);
+        chatView.setVisibility(View.VISIBLE);
+
+        // Fetch latest room info & history
+        ioPool.execute(() -> {
+            try {
+                Models.RoomInfo info = ApiClient.fetchRoomInfo(MainActivity.this, roomToken);
+                uiHandler.post(() -> {
+                    if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                        chatView.configure(roomToken, info.displayName(), info.customerPhone, authState.isAdmin);
+                    }
+                });
+            } catch (Exception ignored) {}
+        });
+        loadRoomMessages(roomToken, 0L, false);
+    }
+
+    private void closeChatToRoomList() {
+        inChatScreen = false;
+        AppState.activeRoomToken = "";
+        chatView.setVisibility(View.GONE);
+        roomListView.setVisibility(View.VISIBLE);
+        refreshRooms(false);
+    }
+
+    private void loadRoomMessages(String roomToken, long beforeId, boolean prepend) {
+        ioPool.execute(() -> {
+            try {
+                List<Models.ChatMessage> list = ApiClient.fetchMessages(MainActivity.this, roomToken, PAGE_LIMIT, beforeId, 0L);
+                uiHandler.post(() -> {
+                    if (!inChatScreen || !roomToken.equals(chatView.getRoomToken())) return;
+                    if (prepend) {
+                        chatView.prependMessages(list);
+                        chatView.setHasMore(list.size() >= PAGE_LIMIT);
+                    } else {
+                        chatView.setMessages(list, true);
+                        chatView.setHasMore(list.size() >= PAGE_LIMIT);
+                        long latestId = chatView.getLatestMessageId();
+                        markRoomReadAsync(roomToken, latestId);
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> Toast.makeText(MainActivity.this, "加载消息失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void markRoomReadAsync(String roomToken, long lastReadMsgId) {
+        if (roomToken == null || roomToken.isEmpty()) return;
+        // Optimistically clear local unread count
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token)) {
+                r.unreadCount = 0;
+                if (lastReadMsgId > r.lastReadMsgId) {
+                    r.lastReadMsgId = lastReadMsgId;
+                }
+                break;
+            }
+        }
+        renderRoomList();
+        ioPool.execute(() -> ApiClient.markRoomRead(MainActivity.this, authState.isAdmin, roomToken, lastReadMsgId));
+    }
+
+    private void sendText(String text) {
+        String roomToken = chatView.getRoomToken();
+        if (roomToken.isEmpty()) return;
+        chatView.setSending(true);
+        ioPool.execute(() -> {
+            try {
+                Models.ChatMessage sent = ApiClient.sendTextMessage(MainActivity.this, roomToken, text, authState.isAdmin);
+                uiHandler.post(() -> {
+                    chatView.setSending(false);
+                    chatView.clearInput();
+                    if (sent != null) {
+                        chatView.appendOrUpdateMessage(sent);
+                        markRoomReadAsync(roomToken, sent.id);
+                    } else {
+                        loadRoomMessages(roomToken, 0L, false);
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    chatView.setSending(false);
+                    Toast.makeText(MainActivity.this, "发送失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void launchFilePicker() {
+        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
         try {
-            Intent i = new Intent(Intent.ACTION_VIEW, uri);
-            startActivity(i);
-        } catch (Exception ignored) {}
+            startActivityForResult(Intent.createChooser(intent, "选择图片或文件"), REQ_PICK_FILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+        }
     }
 
-    private String resolveIntentUrl(Intent intent) {
-        if (intent != null) {
-            String extra = intent.getStringExtra(AppState.EXTRA_TARGET_URL);
-            if (extra != null && extra.startsWith(AppState.BASE_URL)) {
-                return extra;
+    private void uploadAttachmentUri(Uri uri) {
+        String roomToken = chatView.getRoomToken();
+        if (uri == null || roomToken.isEmpty()) return;
+        chatView.setSending(true);
+        Toast.makeText(this, "正在发送附件...", Toast.LENGTH_SHORT).show();
+        ioPool.execute(() -> {
+            try {
+                String fileName = queryFileName(uri);
+                String mime = getContentResolver().getType(uri);
+                if (mime == null || mime.isEmpty()) {
+                    mime = AppState.resolveMimeType(fileName, "application/octet-stream");
+                }
+                byte[] data;
+                try (InputStream in = getContentResolver().openInputStream(uri);
+                     ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                    if (in == null) throw new IllegalStateException("无法读取所选文件");
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        bos.write(buf, 0, n);
+                    }
+                    data = bos.toByteArray();
+                }
+                Models.ChatMessage sent = ApiClient.sendFileMessage(MainActivity.this, roomToken, fileName, mime, data, authState.isAdmin);
+                uiHandler.post(() -> {
+                    chatView.setSending(false);
+                    if (sent != null) {
+                        chatView.appendOrUpdateMessage(sent);
+                        markRoomReadAsync(roomToken, sent.id);
+                    } else {
+                        loadRoomMessages(roomToken, 0L, false);
+                    }
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    chatView.setSending(false);
+                    Toast.makeText(MainActivity.this, "附件发送失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                });
             }
-            Uri data = intent.getData();
-            if (data != null && "https".equalsIgnoreCase(data.getScheme()) && "chat.aibbm.cn".equalsIgnoreCase(data.getHost())) {
-                return data.toString();
+        });
+    }
+
+    private String queryFileName(Uri uri) {
+        String name = "attachment";
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String v = c.getString(0);
+                if (v != null && !v.trim().isEmpty()) {
+                    name = v.trim();
+                }
+            }
+        } catch (Exception ignored) {}
+        return name;
+    }
+
+    @Override
+    public void onMessageEvent(String roomToken, String roomName, Models.ChatMessage message) {
+        if (isFinishing() || isDestroyed()) return;
+
+        boolean viewingThisRoom = inChatScreen && roomToken.equals(chatView.getRoomToken());
+        if (viewingThisRoom) {
+            chatView.appendOrUpdateMessage(message);
+            markRoomReadAsync(roomToken, message.id);
+        }
+
+        // Update cached room entry for instant badge & preview refresh
+        Models.RoomInfo target = null;
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token)) {
+                target = r;
+                break;
             }
         }
-        return AppState.APP_ENTRY_URL;
+        if (target == null) {
+            refreshRooms(false);
+            return;
+        }
+        String preview = (message.content != null && !message.content.trim().isEmpty())
+                ? message.content.trim()
+                : (message.hasAttachment() ? ("[附件] " + message.attachmentName) : "新消息");
+        target.lastPreview = preview;
+        target.lastSenderName = message.senderName;
+        target.lastSenderRole = message.senderRole;
+        target.lastMessageAt = message.createdAt;
+        target.lastMessageId = Math.max(target.lastMessageId, message.id);
+        target.messageCount += 1;
+
+        boolean isSelf = (authState.isAdmin && "staff".equalsIgnoreCase(message.senderRole) && message.senderName.equals(authState.staffName))
+                || (!authState.isAdmin && "customer".equalsIgnoreCase(message.senderRole) && !authState.userId.isEmpty() && message.senderId.equals(authState.userId));
+        if (!viewingThisRoom && !isSelf) {
+            target.unreadCount += 1;
+        } else if (viewingThisRoom) {
+            target.unreadCount = 0;
+        }
+
+        // Move updated room to top of list
+        cachedRooms.remove(target);
+        cachedRooms.add(0, target);
+        renderRoomList();
+    }
+
+    @Override
+    public void onReadEvent(String roomToken, long lastReadMsgId, int unreadCount) {
+        if (isFinishing() || isDestroyed()) return;
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token)) {
+                r.lastReadMsgId = Math.max(r.lastReadMsgId, lastReadMsgId);
+                r.unreadCount = Math.max(0, unreadCount);
+                renderRoomList();
+                return;
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String token = extractTokenFromIntent(intent);
+        if (!token.isEmpty()) {
+            if (authState.authenticated) {
+                openRoom(token, "", "");
+            } else {
+                pendingRoomToken = token;
+            }
+        }
+    }
+
+    private String extractTokenFromIntent(Intent intent) {
+        if (intent == null) return "";
+        String extraUrl = intent.getStringExtra(AppState.EXTRA_TARGET_URL);
+        if (extraUrl != null && !extraUrl.isEmpty()) {
+            return AppState.extractRoomToken(extraUrl);
+        }
+        Uri data = intent.getData();
+        if (data != null) {
+            return AppState.extractRoomToken(data.toString());
+        }
+        return "";
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -303,51 +656,12 @@ public final class MainActivity extends Activity {
     }
 
     @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        String target = resolveIntentUrl(intent);
-        if (target != null && !target.equals(AppState.APP_ENTRY_URL)) {
-            String tok = AppState.extractRoomToken(target);
-            AppState.activeRoomToken = tok;
-            errorOverlay.setVisibility(View.GONE);
-            String curUrl = webView != null ? webView.getUrl() : null;
-            boolean isSpaRoute = curUrl != null && (
-                    curUrl.startsWith(AppState.BASE_URL + "/r/") ||
-                    curUrl.startsWith(AppState.BASE_URL + "/app")
-            );
-            if (webView != null && !tok.isEmpty() && tok.matches("^[A-Za-z0-9_-]{8,64}$") && isSpaRoute) {
-                webView.evaluateJavascript(
-                        "window.__webchatSwitchRoom ? window.__webchatSwitchRoom('" + tok + "') : false",
-                        val -> {
-                            if (!"true".equals(val)) {
-                                webView.loadUrl(target);
-                            }
-                        }
-                );
-            } else if (webView != null) {
-                webView.loadUrl(target);
-            }
-        }
-    }
-
-    @Override
     protected void onResume() {
         super.onResume();
         AppState.isForeground = true;
-        if (webView != null) {
-            webView.onResume();
-            String cur = webView.getUrl();
-            if (cur != null) {
-                String tok = AppState.extractRoomToken(cur);
-                if (!tok.isEmpty()) AppState.activeRoomToken = tok;
-            }
-            webView.evaluateJavascript("window.__webchatOnForeground && window.__webchatOnForeground()", null);
-            uiHandler.postDelayed(() -> {
-                if (webView != null && !isFinishing() && !isDestroyed()) {
-                    webView.evaluateJavascript("window.__webchatOnForeground && window.__webchatOnForeground()", null);
-                }
-            }, 150L);
+        if (authState.authenticated) {
+            sseClient.start(authState.isAdmin);
+            refreshRooms(false);
         }
         AppUpdater.resumePendingInstallIfAuthorized(this);
         long now = System.currentTimeMillis();
@@ -360,10 +674,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         AppState.isForeground = false;
-        CookieManager.getInstance().flush();
-        if (webView != null) {
-            webView.onPause();
-        }
+        sseClient.stop();
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {}
         super.onPause();
     }
 
@@ -374,46 +688,22 @@ public final class MainActivity extends Activity {
             AppUpdater.onUnknownSourcesResult(this);
             return;
         }
-        if (requestCode == REQ_FILE_CHOOSER && filePathCallback != null) {
-            Uri[] result = null;
-            if (resultCode == RESULT_OK && data != null) {
-                Uri uri = data.getData();
-                if (uri != null) {
-                    result = new Uri[]{uri};
-                } else if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
-                    int n = data.getClipData().getItemCount();
-                    result = new Uri[n];
-                    for (int i = 0; i < n; i++) {
-                        result[i] = data.getClipData().getItemAt(i).getUri();
-                    }
-                }
+        if (requestCode == REQ_PICK_FILE && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null) {
+                uploadAttachmentUri(uri);
             }
-            filePathCallback.onReceiveValue(result);
-            filePathCallback = null;
         }
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (webView == null) {
-            super.onBackPressed();
+        if (inChatScreen) {
+            closeChatToRoomList();
             return;
         }
-        webView.evaluateJavascript("window.__webchatHandleBack ? window.__webchatHandleBack() : 'fallback'", value -> {
-            if ("\"handled\"".equals(value) || "true".equals(value)) {
-                return;
-            }
-            if ("\"exit\"".equals(value)) {
-                moveTaskToBack(true);
-                return;
-            }
-            if (webView.canGoBack()) {
-                webView.goBack();
-            } else {
-                moveTaskToBack(true);
-            }
-        });
+        moveTaskToBack(true);
     }
 
     private boolean isSystemNightMode() {
@@ -425,12 +715,6 @@ public final class MainActivity extends Activity {
     private void applySystemBarTheme(boolean isDark) {
         int bgColor = Color.parseColor(isDark ? "#111111" : "#EDEDED");
         int navColor = Color.parseColor(isDark ? "#191919" : "#F7F7F7");
-        if (rootLayout != null) {
-            rootLayout.setBackgroundColor(bgColor);
-        }
-        if (webView != null) {
-            webView.setBackgroundColor(bgColor);
-        }
         Window w = getWindow();
         if (w == null) return;
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -466,90 +750,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
-        if (webView != null) {
-            if (viewportResizeListener != null && webView.getViewTreeObserver().isAlive()) {
-                webView.getViewTreeObserver().removeOnGlobalLayoutListener(viewportResizeListener);
-            }
-            webView.destroy();
-        }
+        if (sseClient != null) sseClient.stop();
+        if (chatView != null) chatView.destroy();
+        ioPool.shutdownNow();
         super.onDestroy();
-    }
-
-    static final class ViewportResizeListener implements ViewTreeObserver.OnGlobalLayoutListener {
-        private final WebView webView;
-        private int lastHeight = -1;
-
-        ViewportResizeListener(WebView webView) {
-            this.webView = webView;
-        }
-
-        @Override
-        public void onGlobalLayout() {
-            int h = webView.getHeight();
-            if (h <= 0) return;
-            if (lastHeight > 0 && h != lastHeight) {
-                webView.evaluateJavascript("window.__webchatOnViewportResize && window.__webchatOnViewportResize()", null);
-            }
-            lastHeight = h;
-        }
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
-
-    static final class NativeBridge {
-        private final MainActivity act;
-
-        NativeBridge(MainActivity act) {
-            this.act = act;
-        }
-
-        @JavascriptInterface
-        public boolean isNativeApp() {
-            return true;
-        }
-
-        @JavascriptInterface
-        public void downloadAndOpen(String url, String fileName, String mimeType, boolean openAfter) {
-            FileDownloader.downloadAndOpen(act.getApplicationContext(), url, fileName, mimeType, openAfter);
-        }
-
-        @JavascriptInterface
-        public void setActiveRoom(String token) {
-            AppState.activeRoomToken = token != null ? token.trim() : "";
-        }
-
-        @JavascriptInterface
-        public void onAuthChanged() {
-            CookieManager.getInstance().flush();
-            ChatPushService.startOrReconnect(act.getApplicationContext(), true);
-        }
-
-        @JavascriptInterface
-        public void openNotificationSettings() {
-            act.runOnUiThread(() -> {
-                Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
-                i.putExtra(Settings.EXTRA_APP_PACKAGE, act.getPackageName());
-                try {
-                    act.startActivity(i);
-                } catch (Exception ignored) {}
-            });
-        }
-
-        @JavascriptInterface
-        public void checkForUpdate() {
-            act.runOnUiThread(() -> AppUpdater.checkForUpdate(act, true));
-        }
-
-        @JavascriptInterface
-        public String getAppVersion() {
-            return AppUpdater.getInstalledVersionName(act.getApplicationContext());
-        }
-
-        @JavascriptInterface
-        public void setThemeAppearance(boolean isDark) {
-            act.runOnUiThread(() -> act.applySystemBarTheme(isDark));
-        }
     }
 }

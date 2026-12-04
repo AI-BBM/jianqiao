@@ -145,7 +145,7 @@ public final class ChatPushService extends Service {
         long backoffMs = 2000;
         while (running) {
             try {
-                String cookies = CookieManager.getInstance().getCookie(AppState.BASE_URL);
+                String cookies = ApiClient.getCookieHeader(this);
                 boolean isAdmin = cookies != null && cookies.contains("webchat_admin_session=");
                 boolean isUser = !isAdmin && cookies != null && cookies.contains("webchat_user_session=");
 
