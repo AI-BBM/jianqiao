@@ -1,11 +1,12 @@
 'use strict';
 
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DEFAULT_SERVER_URL } = require('./config');
 
-const MAX_DESKTOP_DOWNLOAD_BYTES = 256 * 1024 * 1024; // 256 MB safety ceiling for Electron portable EXE
+const MAX_DESKTOP_DOWNLOAD_BYTES = 256 * 1024 * 1024; // 256 MB safety ceiling for Electron NSIS installer EXE
 
 function parseSemverParts(raw) {
   let s = String(raw || '').trim().replace(/^[vV]/, '');
@@ -208,6 +209,68 @@ async function downloadAndVerify({
   }
 }
 
+function buildInstallerLaunchArgs({ silent = true, relaunch = true } = {}) {
+  const args = [];
+  if (silent) {
+    args.push('/S');
+  }
+  if (relaunch) {
+    args.push('--force-run');
+  }
+  return args;
+}
+
+function prepareInstallerFile(verifiedTmpPath, version, destDir) {
+  const st = fs.statSync(verifiedTmpPath);
+  if (!st.isFile() || st.size === 0) {
+    throw new Error(`Invalid downloaded installer binary: ${verifiedTmpPath}`);
+  }
+  const safeVer = String(version || 'latest').replace(/[^0-9A-Za-z._-]/g, '_');
+  const targetDir = destDir || path.dirname(verifiedTmpPath);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const finalPath = path.join(targetDir, `jianqiao-desktop-setup-${safeVer}.exe`);
+  try { fs.unlinkSync(finalPath); } catch {}
+  fs.renameSync(verifiedTmpPath, finalPath);
+  return finalPath;
+}
+
+function launchInstallerUpdate(installerExePath, {
+  spawnImpl = spawn,
+  silent = true,
+  relaunch = true
+} = {}) {
+  const resolved = path.resolve(String(installerExePath || ''));
+  if (!resolved.toLowerCase().endsWith('.exe')) {
+    throw new Error(`Installer path must be an .exe file: ${resolved}`);
+  }
+  const st = fs.statSync(resolved);
+  if (!st.isFile() || st.size === 0) {
+    throw new Error(`Installer executable missing or empty: ${resolved}`);
+  }
+  const args = buildInstallerLaunchArgs({ silent, relaunch });
+  const child = spawnImpl(resolved, args, { detached: true, stdio: 'ignore' });
+  if (child && typeof child.unref === 'function') {
+    child.unref();
+  }
+  return { installerPath: resolved, args };
+}
+
+function cleanupOldInstallers(updatesDir) {
+  const dir = String(updatesDir || '').trim();
+  if (!dir) return;
+  try {
+    const entries = fs.readdirSync(dir);
+    for (const name of entries) {
+      if (
+        (name.startsWith('jianqiao-desktop-setup-') && name.endsWith('.exe')) ||
+        (name.startsWith('jianqiao-desktop.exe.new.') && name.endsWith('.tmp'))
+      ) {
+        try { fs.unlinkSync(path.join(dir, name)); } catch {}
+      }
+    }
+  } catch {}
+}
+
 function atomicReplaceExecutable(currentExePath, verifiedNewPath) {
   const st = fs.statSync(verifiedNewPath);
   if (!st.isFile() || st.size === 0) {
@@ -256,6 +319,10 @@ module.exports = {
   isAllowedUpdateUrl,
   checkDesktopUpdate,
   downloadAndVerify,
+  buildInstallerLaunchArgs,
+  prepareInstallerFile,
+  launchInstallerUpdate,
+  cleanupOldInstallers,
   atomicReplaceExecutable,
   cleanupOldExecutable
 };

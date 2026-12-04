@@ -1,6 +1,6 @@
 {
   "name": "jianqiao-desktop",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Jianqiao Desktop Client",
   "author": "AI-BBM",
   "license": "MIT",
@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
-    "build:win": "electron-builder --win portable --x64"
+    "build:win": "electron-builder --win nsis --x64"
   },
   "build": {
     "appId": "cn.aibbm.jianqiao.desktop",
@@ -25,7 +25,7 @@
     "win": {
       "target": [
         {
-          "target": "portable",
+          "target": "nsis",
           "arch": [
             "x64"
           ]
@@ -36,9 +36,17 @@
       "requestedExecutionLevel": "asInvoker",
       "signAndEditExecutable": true
     },
-    "portable": {
-      "artifactName": "jianqiao-desktop.exe",
-      "unpackDirName": "jianqiao-desktop"
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "舰桥",
+      "runAfterFinish": true,
+      "include": "build/installer.nsh",
+      "artifactName": "jianqiao-desktop.exe"
     }
   },
   "devDependencies": {

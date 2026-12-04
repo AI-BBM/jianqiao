@@ -84,8 +84,8 @@ jobs:
           $exe = Get-Item "dist\unsigned\jianqiao-desktop.exe"
           $vi = $exe.VersionInfo
           $vi | Format-List ProductName, FileDescription, FileVersion, ProductVersion, CompanyName, LegalCopyright, OriginalFilename
-          if (-not $vi.ProductName -or -not $vi.FileDescription) {
-            throw "Embedded PE VersionInfo missing on release binary!"
+          if (-not $vi.ProductName -or -not $vi.FileDescription -or -not $vi.OriginalFilename) {
+            throw "Embedded PE VersionInfo (ProductName/FileDescription/OriginalFilename) missing on release binary!"
           }
 
       - name: Build and sign Android jianqiao-android.apk
@@ -279,7 +279,7 @@ jobs:
             "- **Android APK**: $androidSignStatus"
             ""
             "### Assets"
-            '- `jianqiao-desktop.exe` — Windows (x64) standalone Electron desktop client with embedded Jianqiao icon and PE VersionInfo'
+            '- `jianqiao-desktop.exe` — Windows (x64) standalone Electron desktop one-click installer with embedded Jianqiao icon, PE VersionInfo, and sandbox ACL grant'
             '- `webchat-desktop.exe` — Compatibility alias of `jianqiao-desktop.exe`'
             '- `desktop-version.json` — Windows desktop auto-updater metadata manifest'
             '- `jianqiao-android.apk` — Android client APK'

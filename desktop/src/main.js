@@ -1,17 +1,18 @@
 'use strict';
 
 const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, screen, session, shell } = require('electron');
-const { spawn } = require('node:child_process');
 const path = require('node:path');
 
 const pkg = require('../package.json');
 const configMod = require('./config');
 const navPolicy = require('./navigation-policy');
 const windowStateMod = require('./window-state');
+const windowModeMod = require('./window-mode');
+const desktopStyles = require('./desktop-styles');
 const updater = require('./updater');
 const trayMod = require('./tray');
 
-const APP_VERSION = pkg.version || '2.4.0';
+const APP_VERSION = pkg.version || '2.4.1';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -26,8 +27,12 @@ if (!gotSingleInstanceLock) {
 } else {
   let mainWindow = null;
   let trayController = null;
+  let modeController = null;
   let isQuitting = false;
   let isCheckingUpdate = false;
+  let isApplyingModeBounds = false;
+  let hasShownInitialWindow = false;
+  let initialShowTimer = null;
   let updateTimer = null;
   let appConfig = configMod.defaultConfig();
 
@@ -40,6 +45,10 @@ if (!gotSingleInstanceLock) {
 
   function getWindowStateFilePath() {
     return path.join(app.getPath('userData'), 'window-state.json');
+  }
+
+  function getUpdatesDir() {
+    return path.join(app.getPath('userData'), 'updates');
   }
 
   function getAllowedOrigin() {
@@ -206,19 +215,157 @@ if (!gotSingleInstanceLock) {
     win.webContents.executeJavaScript(hookScript, true).catch(() => {});
   }
 
+  function injectDesktopLoginCss(win) {
+    if (!win || win.isDestroyed()) return Promise.resolve();
+    const currentUrl = win.webContents.getURL();
+    if (!desktopStyles.shouldInjectDesktopLoginCss(currentUrl, getAllowedOrigin())) {
+      return Promise.resolve();
+    }
+    return win.webContents.insertCSS(desktopStyles.LOGIN_DESKTOP_CSS).catch(() => {});
+  }
+
+  async function inspectDomModeSignals(win) {
+    if (!win || win.isDestroyed()) {
+      return { hasLoginCard: false, hasChatWorkspace: false };
+    }
+    const probeScript = `
+      (function () {
+        var isVisible = function (el) {
+          if (!el) return false;
+          var style = window.getComputedStyle(el);
+          if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+          var rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+        var loginCard = document.querySelector('.app-entry-card');
+        var chatWorkspace = document.querySelector('.chat-shell, .admin-shell, .room-shell, #messages, #chatMessages, .room-layout, .admin-layout');
+        return {
+          hasLoginCard: isVisible(loginCard),
+          hasChatWorkspace: isVisible(chatWorkspace)
+        };
+      })();
+    `;
+    try {
+      const res = await win.webContents.executeJavaScript(probeScript, true);
+      if (res && typeof res === 'object') {
+        return {
+          hasLoginCard: Boolean(res.hasLoginCard),
+          hasChatWorkspace: Boolean(res.hasChatWorkspace)
+        };
+      }
+    } catch {}
+    return { hasLoginCard: false, hasChatWorkspace: false };
+  }
+
+  function snapshotMainWindowBounds(win) {
+    if (!win || win.isDestroyed()) return null;
+    const isMaximized = win.isMaximized();
+    const rect = isMaximized ? win.getNormalBounds() : win.getBounds();
+    return {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      isMaximized
+    };
+  }
+
+  function applyWindowModeResult(win, transition) {
+    if (!win || win.isDestroyed() || !transition || !transition.changed) {
+      return;
+    }
+    const b = transition.bounds;
+    isApplyingModeBounds = true;
+    try {
+      if (transition.mode === windowModeMod.MODE_LOGIN) {
+        if (win.isMaximized()) {
+          win.unmaximize();
+        }
+        win.setMinimumSize(b.minWidth, b.minHeight);
+        win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, true);
+      } else {
+        if (win.isMaximized()) {
+          win.unmaximize();
+        }
+        win.setMinimumSize(b.minWidth, b.minHeight);
+        win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, true);
+        if (b.isMaximized) {
+          win.maximize();
+        }
+      }
+    } finally {
+      setTimeout(() => {
+        isApplyingModeBounds = false;
+      }, 150);
+    }
+  }
+
+  function revealInitialWindowIfNeeded(win) {
+    if (hasShownInitialWindow || !win || win.isDestroyed()) return;
+    hasShownInitialWindow = true;
+    if (initialShowTimer) {
+      clearTimeout(initialShowTimer);
+      initialShowTimer = null;
+    }
+    win.show();
+  }
+
+  async function syncWindowModeForPage(win, { isInitialReveal = false } = {}) {
+    if (!win || win.isDestroyed() || !modeController) return;
+    const currentUrl = win.webContents.getURL();
+    let targetMode = windowModeMod.detectWindowModeFromUrl(currentUrl);
+    if (!targetMode) {
+      if (navPolicy.isExactLocalFileUrl(currentUrl, offlinePagePath)) {
+        targetMode = windowModeMod.MODE_LOGIN;
+      } else {
+        await injectDesktopLoginCss(win);
+        const signals = await inspectDomModeSignals(win);
+        targetMode = windowModeMod.detectWindowMode({
+          url: currentUrl,
+          hasLoginCard: signals.hasLoginCard,
+          hasChatWorkspace: signals.hasChatWorkspace
+        });
+      }
+    }
+    const mainSnapshot = modeController.getMode() === windowModeMod.MODE_MAIN
+      ? snapshotMainWindowBounds(win)
+      : null;
+    const transition = modeController.transitionTo(targetMode, mainSnapshot);
+    applyWindowModeResult(win, transition);
+    if (isInitialReveal) {
+      revealInitialWindowIfNeeded(win);
+    }
+  }
+
   function createMainWindow() {
+    hasShownInitialWindow = false;
+    modeController = windowModeMod.createWindowModeController({
+      loadMainState: (displays) => windowStateMod.loadWindowState(getWindowStateFilePath(), displays, {
+        defaultWidth: windowModeMod.MAIN_DEFAULT_WIDTH,
+        defaultHeight: windowModeMod.MAIN_DEFAULT_HEIGHT,
+        minWidth: windowModeMod.MAIN_MIN_WIDTH,
+        minHeight: windowModeMod.MAIN_MIN_HEIGHT
+      }),
+      saveMainState: (state) => {
+        try {
+          windowStateMod.saveWindowState(getWindowStateFilePath(), state);
+        } catch {}
+      },
+      getDisplays: () => screen.getAllDisplays()
+    });
+
     const displays = screen.getAllDisplays();
-    const bounds = windowStateMod.loadWindowState(getWindowStateFilePath(), displays);
+    const initialBounds = windowModeMod.computeLoginBounds(displays);
 
     mainWindow = new BrowserWindow({
       title: configMod.PRODUCT_NAME,
       icon: nativeImage.createFromPath(iconPath),
-      x: bounds.x,
-      y: bounds.y,
-      width: bounds.width,
-      height: bounds.height,
-      minWidth: windowStateMod.MIN_WINDOW_WIDTH,
-      minHeight: windowStateMod.MIN_WINDOW_HEIGHT,
+      x: initialBounds.x,
+      y: initialBounds.y,
+      width: initialBounds.width,
+      height: initialBounds.height,
+      minWidth: initialBounds.minWidth,
+      minHeight: initialBounds.minHeight,
       autoHideMenuBar: true,
       show: false,
       backgroundColor: '#181818',
@@ -233,29 +380,24 @@ if (!gotSingleInstanceLock) {
       }
     });
 
-    if (bounds.isMaximized) {
-      mainWindow.maximize();
-    }
-
     let saveBoundsTimer = null;
     const saveWindowStateNow = () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (!mainWindow || mainWindow.isDestroyed() || isApplyingModeBounds || !modeController) return;
       clearTimeout(saveBoundsTimer);
       saveBoundsTimer = null;
-      const isMaximized = mainWindow.isMaximized();
-      const rect = isMaximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
-      try {
-        windowStateMod.saveWindowState(getWindowStateFilePath(), {
-          x: rect.x,
-          y: rect.y,
-          width: rect.width,
-          height: rect.height,
-          isMaximized
-        });
-      } catch {}
+      if (!windowModeMod.shouldPersistWindowState(modeController.getMode())) {
+        return;
+      }
+      const snapshot = snapshotMainWindowBounds(mainWindow);
+      if (snapshot) {
+        modeController.recordMainBounds(snapshot);
+      }
     };
     const scheduleSaveWindowState = () => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (!mainWindow || mainWindow.isDestroyed() || isApplyingModeBounds || !modeController) return;
+      if (!windowModeMod.shouldPersistWindowState(modeController.getMode())) {
+        return;
+      }
       clearTimeout(saveBoundsTimer);
       saveBoundsTimer = setTimeout(saveWindowStateNow, 250);
     };
@@ -265,11 +407,10 @@ if (!gotSingleInstanceLock) {
     mainWindow.on('maximize', scheduleSaveWindowState);
     mainWindow.on('unmaximize', scheduleSaveWindowState);
 
-    mainWindow.once('ready-to-show', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-      }
-    });
+    // Fallback safety timer: always reveal window even if server is slow
+    initialShowTimer = setTimeout(() => {
+      revealInitialWindowIfNeeded(mainWindow);
+    }, 3000);
 
     mainWindow.on('focus', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -287,6 +428,10 @@ if (!gotSingleInstanceLock) {
 
     mainWindow.on('closed', () => {
       clearTimeout(saveBoundsTimer);
+      if (initialShowTimer) {
+        clearTimeout(initialShowTimer);
+        initialShowTimer = null;
+      }
       mainWindow = null;
     });
 
@@ -316,9 +461,28 @@ if (!gotSingleInstanceLock) {
       }
     });
 
+    mainWindow.webContents.on('dom-ready', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        injectDesktopLoginCss(mainWindow);
+      }
+    });
+
+    mainWindow.webContents.on('did-navigate', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        syncWindowModeForPage(mainWindow, { isInitialReveal: false });
+      }
+    });
+
+    mainWindow.webContents.on('did-navigate-in-page', () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        syncWindowModeForPage(mainWindow, { isInitialReveal: false });
+      }
+    });
+
     mainWindow.webContents.on('did-finish-load', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         installNotificationBridge(mainWindow);
+        syncWindowModeForPage(mainWindow, { isInitialReveal: true });
       }
     });
 
@@ -407,33 +571,17 @@ if (!gotSingleInstanceLock) {
         return;
       }
 
-      const currentExe = configMod.resolveLaunchExecutable(process.env, process.execPath);
-      const isPortableMode = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
-      const destDir = isPortableMode ? path.dirname(currentExe) : app.getPath('downloads');
-
+      const updatesDir = getUpdatesDir();
       try {
-        const verifiedPath = await updater.downloadAndVerify({
+        const verifiedTmpPath = await updater.downloadAndVerify({
           downloadUrl: info.download_url,
           expectedSha256: info.sha256,
-          destDir
+          destDir: updatesDir
         });
-
-        if (isPortableMode) {
-          updater.atomicReplaceExecutable(currentExe, verifiedPath);
-          isQuitting = true;
-          spawn(currentExe, [], { detached: true, stdio: 'ignore' }).unref();
-          app.quit();
-        } else {
-          // Non-portable fallback: launch downloaded executable directly
-          const finalPath = path.join(destDir, `jianqiao-desktop-${info.version}.exe`);
-          try {
-            require('node:fs').renameSync(verifiedPath, finalPath);
-          } catch {}
-          const launchPath = require('node:fs').existsSync(finalPath) ? finalPath : verifiedPath;
-          isQuitting = true;
-          spawn(launchPath, [], { detached: true, stdio: 'ignore' }).unref();
-          app.quit();
-        }
+        const installerPath = updater.prepareInstallerFile(verifiedTmpPath, info.version, updatesDir);
+        isQuitting = true;
+        updater.launchInstallerUpdate(installerPath, { silent: true, relaunch: true });
+        app.quit();
       } catch (err) {
         const fallback = await showMessageBoxSafe({
           type: 'warning',
@@ -504,10 +652,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(() => {
     appConfig = configMod.loadConfig(getConfigFilePath());
-    const launchExe = configMod.resolveLaunchExecutable(process.env, process.execPath);
-    if (process.env.PORTABLE_EXECUTABLE_FILE) {
-      setTimeout(() => updater.cleanupOldExecutable(launchExe), 3000);
-    }
+    setTimeout(() => updater.cleanupOldInstallers(getUpdatesDir()), 3000);
 
     setupPermissions();
     setupMinimalApplicationMenu();
