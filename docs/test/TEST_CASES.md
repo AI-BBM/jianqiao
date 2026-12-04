@@ -2,7 +2,7 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)），以及 **`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导**（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)），以及 **`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮**（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
 > - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、**1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69) 与微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
@@ -24,11 +24,12 @@
 | TC-AUTH-05 | Android 统一短信登录界面 | #23 | 移除客户/管理员 Tab 与管理密码框，单一「手机号+验证码」登录屏与「自动识别身份」引导 | P0 |
 | TC-AUTH-06 | Android 自动角色分流与会话隔离 | #23 | `/api/users/sms/login` 按 `role:"admin"\|"user"` 自动写入对应会话并清理对端旧凭证，联动 SSE/扫一扫 | P0 |
 | TC-AUTH-07 | Android 极简弹窗引导与单项目直进 | #56 / #57 | `LoginOnboardingPolicy` 判定 `missing_invite`/`invalid_invite` 弹窗补链接、首次登录弹窗补昵称、单项目普通用户直进聊天 | P0 |
-| TC-ROOM-01 | 会话列表分区 | #4 | 常用 / 不常用会话列表分区及 `last_read_msg_id`、`is_frequent`、`last_sender_*` 展示 | P0 |
-| TC-ROOM-02 | 未读红点与计数 | #4 | 常用 & 不常用两区未读小红点、`unread_count` 及 `99+` 展示 | P0 |
+| TC-ROOM-01 | 会话列表分区（v2.4.3 前历史） | #4 | 常用 / 不常用会话列表分区及 `last_read_msg_id`、`is_frequent`、`last_sender_*` 展示（v2.4.4 由 `TC-ROOM-06` 取消分类） | P0 |
+| TC-ROOM-02 | 未读红点与计数 | #4 | 列表未读小红点、`unread_count`、底栏汇总及 `99+` 展示 | P0 |
 | TC-ROOM-03 | 单调已读清零 | #4 | 进入会话触发单调已读上报，未读清零且低 ID 不回退 | P0 |
 | TC-ROOM-04 | 对话列表 1:1 网页端视觉与去重 | #29 | 搜索/⊕ 线性图标、三段胶囊 Tab、48dp 双字多色头像、去重发送人前缀、`HH:mm/昨天/MM-dd`、双 Tab 底栏 | P0 |
 | TC-ROOM-05 | 列表摘要去 Markdown 与空房隐时间 | #37 / #41 | `MarkdownPreviewFormatter.formatPreview` 剥离语法符、行内 `### ` 与截断孤立 `*`（保留 `#41`/`C#`/`snake_case`）；空房隐时间 | P0 |
+| TC-ROOM-06 | 移除常用不常用与微信式多会话有序置顶 | #74 / #75 | 彻底移除「全部/常用/不常用」Tab；长按会话「置顶聊天/取消置顶」，后置顶排在早置顶上面（`[B,A]`）并冷启持久化，普通区新消息排最顶 | P0 |
 | TC-CFG-01 | 独立「配置」页与保活管理 | #29 | 底部「配置」Tab 账号卡片、通知/电池保活跳转、版本号/更新、缓存清理、扫一扫入口与退出 | P0 |
 | TC-CFG-02 | 后台保活与厂商自启动/加锁引导 | #65 / #66 | 「配置」页「后台保活与电池优化」实时状态（「已放行/建议设置」），三步向导拉起免电池优化、小米等自启动与多任务加锁提示 | P0 |
 | TC-SSE-01 | SSE 多端实时同步 | #4 | `event: message` 实时更新列表预览、红点与聊天页消息 | P0 |
@@ -56,7 +57,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 / #74 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
@@ -220,6 +221,18 @@
 - **预期结果**：
   1. 标准 Markdown 修饰符（`###`、行内空白/中文标点后置 `### `、`**`、`` ` ``、`~~`、`>`、`[text](url)`）及服务端截断残留的孤立尾 `*` 在单行摘要中洁净剥离为纯文本，同时 `#41`、`C#`、`2 * 3 = 6` 与 `snake_case_name` 保持完整不被误删。
   2. `暂无消息`（`!hasMessagesForPreview()`）的空消息房间隐藏右侧时间戳（`View.GONE`），不再显示 `昨天` 等陈旧日期。
+
+#### TC-ROOM-06：移除「常用/不常用」分类与微信式多会话有序置顶、持久化及新消息上浮（#74 / PR #75）
+- **前置条件**：Android `v2.4.4`（`versionCode=14`）已登录多会话账号（至少存在 `A/B` 两个非顶部会话），核验 `RoomListSortHelper.kt`、`RoomListSortHelperTest.kt`、`RoomListView.java`、`ApiClient.java` 与 `MainActivity.java`。
+- **操作步骤**：
+  1. 检查「消息」列表首页顶部栏与列表区域，确认已彻底移除「全部 / 常用 / 不常用」三段胶囊 Tab 栏，仅保留居中「舰桥」与搜索/`⊕` 图标，同时检查底栏「消息」红点是否汇总全部未归档会话未读数。
+  2. 长按会话 `A` 弹出对话框并点击「置顶聊天」，观察列表顺序、行底色（`bgPinnedRow`）与「置顶」徽章；随后再长按另一非置顶会话 `B` 点击「置顶聊天」，核对 `[B, A]` 先后顺序。
+  3. 对应用执行强行停止（`am force-stop cn.aibbm.webchat`）后冷启动 `MainActivity`，确认 `[B, A]` 置顶排序是否持久保留（`pinned_rooms_ordered_v2` JSON `{version:2,order}`，并兼容迁移历史无序 `Set<String>`）；再依次长按 `B` 与 `A` 选择「取消置顶」恢复原始列表。
+  4. 在 `RoomListSortHelperTest` 及列表搜索、`MainActivity` 收/发消息更新路径核验普通区新消息实时上浮与搜索置顶分区逻辑。
+- **预期结果**：
+  1. 页面不存在任何「全部 / 常用 / 不常用」分类 Tab，底栏「消息」红点准确等于全部未归档房间未读数之和；点击右上角放大镜展开行内搜索框，点「取消」收起恢复列表。
+  2. 置顶 `A` 后 `A` 立即升至第 0 行并呈现柔和置顶底色（浅色 `#F3F3F3` / 深色 `#242424`）及绿色「置顶」标识；再置顶 `B` 后，**`B` 严格排在 `A` 上方（`[B, A]`，后置顶排在早置顶上面）**；再行长按已置顶会话弹出「取消置顶」，取消后恢复普通区时间排序。
+  3. 强停冷启动后 `[B, A]` 顺位保持不变（同时 `ChatPushService` 恢复前台常驻）；`RoomListSortHelper.filterAndSortRooms` 在普通区收/发消息（`applyMessageUpdate` + `last_message_at` / `last_message_id` 倒序）后将最新会话实时排到普通区第 1 位（严格位于置顶区下方），关键词搜索同样维持置顶区与普通区两区序。
 
 #### TC-CFG-01：独立「配置」页面功能、底部导航常驻与保活设置（#29）
 - **前置条件**：已登录状态下停留在「消息」列表首页，底部显示「消息 / 配置」双 Tab 导航栏。
@@ -508,7 +521,7 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56 & #65）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56, #65 & #74）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
