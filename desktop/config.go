@@ -12,17 +12,23 @@ import (
 const (
 	DefaultServerURL = "https://chat.aibbm.cn"
 	ModeRoom         = "room"
+	ModeUser         = "user"
 	ModeAdmin        = "admin"
 )
 
 type Config struct {
-	Mode            string `json:"mode"`              // "room" | "admin"
-	ServerURL       string `json:"server_url"`        // e.g. https://chat.aibbm.cn
-	RoomURL         string `json:"room_url"`          // e.g. https://chat.aibbm.cn/r/<token>
-	AdminPassword   string `json:"admin_password"`    // used in ModeAdmin
-	IgnoreStaffName string `json:"ignore_staff_name"` // optional: skip notifying on own staff messages
-	SoundEnabled    bool   `json:"sound_enabled"`
-	AutoStart       bool   `json:"auto_start"`
+	Mode              string `json:"mode"`                          // "room" | "user" | "admin"
+	ServerURL         string `json:"server_url"`                    // e.g. https://chat.aibbm.cn
+	RoomURL           string `json:"room_url"`                      // e.g. https://chat.aibbm.cn/r/<token>
+	AdminPassword     string `json:"admin_password"`                // used in ModeAdmin
+	AdminSessionToken string `json:"admin_session_token,omitempty"` // optional X-Admin-Session compatibility
+	IgnoreStaffName   string `json:"ignore_staff_name"`             // optional: skip notifying on own staff messages
+	UserSessionToken  string `json:"user_session_token,omitempty"`  // used in ModeUser (X-User-Session)
+	UserID            string `json:"user_id,omitempty"`             // used to suppress self-sent customer messages
+	UserPhoneMasked   string `json:"user_phone_masked,omitempty"`   // e.g. 138****8000
+	UserNickname      string `json:"user_nickname,omitempty"`       // optional customer display name
+	SoundEnabled      bool   `json:"sound_enabled"`
+	AutoStart         bool   `json:"auto_start"`
 }
 
 func DefaultConfig() Config {
@@ -56,7 +62,7 @@ func LoadConfig(path string) (Config, bool) {
 		cfg.ServerURL = DefaultServerURL
 	}
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
-	if cfg.Mode != ModeAdmin && cfg.Mode != ModeRoom {
+	if cfg.Mode != ModeAdmin && cfg.Mode != ModeRoom && cfg.Mode != ModeUser {
 		cfg.Mode = ModeRoom
 	}
 	return cfg, true
@@ -79,10 +85,45 @@ func SaveConfig(path string, cfg Config) error {
 
 func (c Config) IsReady() bool {
 	if c.Mode == ModeAdmin {
-		return strings.TrimSpace(c.ServerURL) != "" && strings.TrimSpace(c.AdminPassword) != ""
+		return strings.TrimSpace(c.ServerURL) != "" &&
+			(strings.TrimSpace(c.AdminPassword) != "" || strings.TrimSpace(c.AdminSessionToken) != "")
+	}
+	if c.Mode == ModeUser {
+		return strings.TrimSpace(c.ServerURL) != "" && strings.TrimSpace(c.UserSessionToken) != ""
 	}
 	_, tok := ParseRoomURL(c.RoomURL)
 	return tok != ""
+}
+
+func (c Config) DisplayUserIdentity() string {
+	if s := strings.TrimSpace(c.UserNickname); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(c.UserPhoneMasked); s != "" {
+		return s
+	}
+	return "客户"
+}
+
+func (c Config) DefaultTargetURL() string {
+	base := strings.TrimRight(strings.TrimSpace(c.ServerURL), "/")
+	if base == "" {
+		base = DefaultServerURL
+	}
+	switch c.Mode {
+	case ModeAdmin:
+		return base + "/admin"
+	case ModeUser:
+		return base + "/app"
+	default:
+		return strings.TrimSpace(c.RoomURL)
+	}
+}
+
+var chinaMobileRe = regexp.MustCompile(`^1[3-9][0-9]{9}$`)
+
+func IsValidChinaMobile(raw string) bool {
+	return chinaMobileRe.MatchString(strings.TrimSpace(raw))
 }
 
 // ParseRoomURL extracts base server URL and room token from a full room URL or raw token.
