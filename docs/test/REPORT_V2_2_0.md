@@ -1,11 +1,11 @@
 # 舰桥（Jianqiao）v2.2.0 回归测试、产物验签与发版验收报告
 
-- **关联 Issue**：[Issue #30](https://github.com/AI-BBM/jianqiao/issues/30)（覆盖 [Issue #29](https://github.com/AI-BBM/jianqiao/issues/29) / [PR #31](https://github.com/AI-BBM/jianqiao/pull/31)）
+- **关联 Issue**：[Issue #30](https://github.com/AI-BBM/jianqiao/issues/30)（覆盖 [Issue #29](https://github.com/AI-BBM/jianqiao/issues/29) / [PR #31](https://github.com/AI-BBM/jianqiao/pull/31)）、[Issue #33](https://github.com/AI-BBM/jianqiao/issues/33)（已登录 USB 真机 E2E 实机验收）
 - **发布基线提交**：`091132d2ddd05b3d39039aa81aa5ed8dda803dcc`（`main`）
 - **测试用例库**：[`docs/test/TEST_CASES.md`](./TEST_CASES.md)（共 39 条可追溯用例，含本次新增 `TC-ROOM-04`、`TC-CFG-01`、`TC-CHAT-07~09`）
 - **正式 Release 页面**：[https://github.com/AI-BBM/jianqiao/releases/tag/v2.2.0](https://github.com/AI-BBM/jianqiao/releases/tag/v2.2.0)
 - **执行日期**：2026-12-04
-- **验收结论**：**通过（附真机物理限制说明，可按既定方案交付）** —— 基于 `main`（`091132d`）已完成 #29 核心修复与 1:1 网页端视觉代码审计（含「配置」页底部导航栏常驻防消失核查）、Android 55/55 纯 Java 契约断言、Windows 桌面端 `go vet` 与 15/15 单元测试、零 `WebView` / 零密钥红线核查、以及 GitHub Release `v2.2.0` 全部 6 项官方产物本地下载验签与 SHA-256 核验；USB 真机 `WKT4FIBULVQONFOJ`（Redmi K50）因小米系统 `INSTALL_FAILED_USER_RESTRICTED` 物理安装确认限制未完成 QA 侧二次实装复测，已获项目协调确认如实归档说明。
+- **验收结论**：**全面通过（含已登录 USB 真机全链路 E2E 实机验收与逐屏视觉审查）** —— 基于 `main`（`091132d`）已完成 #29 核心修复与 1:1 网页端视觉代码审计、Android 55/55 纯 Java 契约断言、Windows 桌面端 `go vet` 与 15/15 单元测试、零 `WebView` / 零密钥红线核查、GitHub Release `v2.2.0` 全部 6 项官方产物本地下载验签与 SHA-256 核验、现网 OSS 与 `/api/client/version` 生效确认，以及 USB 真机 `WKT4FIBULVQONFOJ`（Redmi K50 / Android 14）管理员已登录态下的全链路真机交互、逐屏视觉对齐与 `DocumentViewerActivity` 点图缩放零崩溃实测。
 
 ---
 
@@ -55,10 +55,29 @@
 
 ---
 
-## 四、USB 真机阻塞边界记录与上线同步说明
+## 四、现网 OSS 与 `/api/client/version` 刷新核验
 
-1. **USB 真机（`WKT4FIBULVQONFOJ`）QA 二次实装复测边界**：
-   - 目标设备为 Xiaomi Redmi K50（`model:22011211C`，Android 14）。测试前设备停留在未登录 `LoginView`，卸载旧版应用后两次标准 `adb -s WKT4FIBULVQONFOJ install -r jianqiao-android.apk` 均在等待约 17 秒后返回 `Failure [INSTALL_FAILED_USER_RESTRICTED: Install canceled by user]`（设备状态截图显示小米系统「设备解锁状态 / 当前设备已锁定」）。
-   - QA 严格遵守不绕过或不模拟操作 MIUI 安全与权限确认弹窗的准则，因此**USB 真机 `WKT4FIBULVQONFOJ` 因小米系统 `INSTALL_FAILED_USER_RESTRICTED` 物理确认弹窗限制未完成 QA 侧二次实装复测**；开发阶段已在同基线（`091132d` / PR #31）完成 Redmi K50 真机实装与聊天图片点击零崩溃验证，建议交付发版后由客户手机通过正式签名包或 OSS 下载安装做最终实机抽检（含已登录状态下从「消息」切入「配置」并切回、以及聊天点图预览）。
-2. **线上 `/api/client/version` 现网探测参考**：
-   - 本报告生成前查询 `https://chat.aibbm.cn/api/client/version?platform=android` 与 `platform=desktop` 仍返回 `2.1.0`（Android `version_code: 7`）；待服务端 OSS 与 `/api/client/version` 刷新完成后，客户端内置检查更新将指向 `v2.2.0`（Android `version_code: 8` / SHA-256 `326b1bb5710f36a8548cca1ba3448652afc1b8c5de8ad7339131fffbf0cbd52d`；Desktop `version: "2.2.0"` / SHA-256 `88f589d9d4de8401c44abd117e9371a1f3fd7dd3bfe43d73c4ae8d07435864be`）。
+- **早期阻塞解除说明**：Issue #30 结单阶段真机曾因小米 `INSTALL_FAILED_USER_RESTRICTED` 物理确认弹窗限制未完成二次实装复测；随后已由管理员放开 USB 安装授权、将正式签名版 `v2.2.0`（`versionCode=8`）装入真机并完成管理员真实登录，相关全链路实机验收记录归档见下方第五节。
+- **现网 `/api/client/version` 与 OSS 一致性实测（2026-12-04 21:08 CST）**：
+  - `GET https://chat.aibbm.cn/api/client/version?platform=android`：返回 `version_code: 8`、`version_name: "2.2.0"`、`min_supported_code: 1`、`sha256: "326b1bb5710f36a8548cca1ba3448652afc1b8c5de8ad7339131fffbf0cbd52d"`；OSS 下载地址 `HEAD` 响应 `Content-Length: 148417` bytes，与 Release `v2.2.0` APK 完全一致。
+  - `GET https://chat.aibbm.cn/api/client/version?platform=desktop`：返回 `version: "2.2.0"`、`min_supported_version: "1.0.0"`、`sha256: "88f589d9d4de8401c44abd117e9371a1f3fd7dd3bfe43d73c4ae8d07435864be"`；OSS 下载地址 `HEAD` 响应 `Content-Length: 7237632` bytes，与 Release `v2.2.0` EXE 完全一致。
+
+---
+
+## 五、已登录 USB 真机全链路 E2E 实机验收与逐屏视觉审查（Issue #33）
+
+- **测试设备与包体**：`WKT4FIBULVQONFOJ`（Xiaomi Redmi K50 / `22011211C` / Android 14 / `1080x2400`，`420 dpi`）；已安装正式签名包 `cn.aibbm.webchat` `v2.2.0`（`versionCode=8`，`lastUpdateTime=2026-12-04 21:10:07`）；已由管理员账号 `客服 · 小旭`（`官方管理员`）真实登录。
+- **操作红线遵守**：全程严守绝不点击「退出登录」或清除应用数据、绝不向其他任何业务群发送消息的纪律；进入聊天室仅限「舰桥」房间并执行只读滚动、展开/收起面板与点图预览等非破坏性交互。
+
+| 验收模块 / 用例 | 实机操作与对照基准 | 实测结果与视觉审查结论 |
+| :--- | :--- | :--- |
+| 对话列表 1:1 视觉（`TC-ROOM-04`） | 对照 `web_ref_2.png` 核查 `全部(41)` / `常用(8)`（红点 `2`）/ `不常用(33)`、头像、摘要、时间、分割线与底部双 Tab | **PASS**：居中 `舰桥` + 右侧线性搜索/⊕；三段胶囊 Tab 点击切换与白底高亮精准；46–48dp 圆角双字多色头像（`CA`/`舰桥`/`AG`/`AI`/`山人`/`杭州`/`外贸`/`期货`）+ 右上角红点；彻底无 `项目助手: 项目助手:` 重复前缀；`HH:mm` / `昨天` 时间格式与文本列对齐 1px 分割线还原度 1:1 |
+| 对话列表搜索与 `⊕` 菜单（`TC-ROOM-04`） | 点击搜索图标输入 `CAD` 过滤后点 `取消`；点击 `⊕` 弹出菜单并执行 `刷新会话列表` | **PASS**：输入 `CAD` 即时过滤出 `CAD 制图`，点 `取消` 收起搜索栏与键盘并还原全部 41 个会话；`⊕` 弹出 `扫一扫登录电脑端` 与 `刷新会话列表`，刷新无异常 |
+| 「配置」页与底栏常驻切回（`TC-CFG-01`） | 检查配置页全项内容、点击 `检查版本更新`；分别测试点击底部「消息」Tab 与系统 `Back` 键切回列表 | **PASS**：身份卡（`客服`、`客服 · 小旭`、`官方管理员`、`当前会话已通过安全认证`）、`系统通知权限（已开启）`、`后台保活与电池优化（建议设置）`、`实时消息通道（实时在线）`、`扫一扫登录电脑端`、`清理本地附件缓存`（由看图前 `0 B` 动态更新为看图后 `52.3 KB`）、`检查版本更新`（Toast 提示 `舰桥当前已是最新版本 (v2.2.0)`）与底部「退出登录」（未触发）展示正常；进入配置页后底部「消息 / 配置」双 Tab 常驻可见，点「消息」与系统返回键均可丝滑切回对话列表 |
+| 「舰桥」聊天页与 `+` 面板（`TC-CHAT-07`, `TC-CHAT-09`） | 对照 `web_ref_1.png` 进入「舰桥」审查顶栏、气泡对齐、`...` 菜单与底部 `+` 面板展开/收起 | **PASS**：无框 `<`、绿点 `●` + 加粗 `舰桥`、无框 `...`（弹出 `刷新当前会话` / `清理图片与附件缓存`）；己方 `小旭 [官方] 12-04 21:12` 与 `引用回复` 严格右对齐，对方 `项目助手 [项目助手] 12-04 21:12` 与 `引用回复` 严格左对齐，URL 链接蓝色可点；底部 `+` 展开三列均分矢量线性图标（绿 `图片` / 蓝 `视频` / 琥珀 `文件`）严格居中对齐，再点 `+` 正常收起；进入查看后 `舰桥` 未读数自动清零（总未读由 `2` 降至 `1`） |
+| P0 纯净缩略图与点图预览零崩溃（`TC-CHAT-08`, `TC-DOC-03`） | 上滑定位真实图片消息（`[659,210][1043,532]` / `[657,1095][1043,1778]`），`logcat -c` 后点击图片中心 `(851, 371)` 拉起 `DocumentViewerActivity`，双击放大后按 `Back` 返回并查崩溃日志 | **PASS**：图片呈纯净圆角缩略图，无外层绿色气泡框、无下方重复 `[附件]` 黑卡片；点击瞬间拉起 `cn.aibbm.webchat/.DocumentViewerActivity`（顶部显示 `← 返回`、`image.png`、`52.3 KB · 已下载`、`其他应用打开`），原图渲染完整；双击 `ZoomableImageView` 清晰放大，`Back` 返回 `MainActivity` 原聊天位置；`adb logcat -d -b crash` 及 `FATAL EXCEPTION` / `AndroidRuntime` 过滤全程 **0 条崩溃** |
+
+### 非阻塞视觉与体验微调建议（供后续小版本参考）
+1. **图片异步加载前后高度变化导致的轻度位移**：未缓存图片在列表刚滚入时先显示约 `341px` 高的「图片加载中...」占位卡，异步解码完成后按原图宽高比展开至约 `683px`，若用户正在浏览其附近消息会感受到一次垂直重排；后续若服务端附件对象补充下发 `width/height` 元信息，客户端即可在占位阶段直接按目标宽高比预留高度。
+2. **对话列表摘要保留 Markdown 符号**：含加粗标记的最后一条消息（如 `**图舵...**`）在对话列表单行摘要中直接显示 `**`（当前与网页端行为一致），后续可按需统一在预览摘要中剥离 Markdown 标记提升阅读纯净度。
+3. **空消息房间日期展示**：部分摘要为 `暂无消息` 的不常用房间右侧仍展示房间时间戳（如 `昨天`），可按需优化为空消息时隐藏日期或统一占位样式。
