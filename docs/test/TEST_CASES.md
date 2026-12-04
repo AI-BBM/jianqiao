@@ -2,11 +2,13 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48) / [PR #50](https://github.com/AI-BBM/jianqiao/pull/50)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)），以及 **`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页**（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
+> - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60) & 路由递归修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
 > - Desktop：Windows Electron 独立桌面客户端（`desktop/`，Electron 45 + `electron-builder` NSIS 一键安装器 x64，附带 `build/installer.nsh` 沙箱 ACL 授权与 `scripts/patch-pe-metadata.js`），须通过 `cd desktop && npm ci && npm test` 与 `desktop/build.ps1` 构建验证（含 `assets/jianqiao.ico` 与完整 PE VersionInfo）；历史 `v1.x~v2.3.1` Go 托盘能力归档于 `TC-DESK-01~10`。
+> - Web：独立 Vue 3 + Vite SPA 工程（`web/`，`base: '/'`、`assetsDir: 'assets'`，产物输出 `web/dist/` 供 Nginx 托管），须通过 `cd web && npm ci && npm test && npm run build` 与 CI 检查，禁用原始 HTML 渲染以防范 XSS。
 > - 安全基线：开源客户端源码严禁包含任何阿里云短信密钥或直连阿里云短信 API，所有验证码发送与校验一律走服务端 `https://chat.aibbm.cn`。
 
 ---
@@ -21,6 +23,7 @@
 | TC-AUTH-04 | Android 短信发送与风控 | #5 / #23 | `/api/users/sms/send` 倒计时防重连、错误码展示（`400/429/502/503`）与锁定处理 | P0 |
 | TC-AUTH-05 | Android 统一短信登录界面 | #23 | 移除客户/管理员 Tab 与管理密码框，单一「手机号+验证码」登录屏与「自动识别身份」引导 | P0 |
 | TC-AUTH-06 | Android 自动角色分流与会话隔离 | #23 | `/api/users/sms/login` 按 `role:"admin"\|"user"` 自动写入对应会话并清理对端旧凭证，联动 SSE/扫一扫 | P0 |
+| TC-AUTH-07 | Android 极简弹窗引导与单项目直进 | #56 / #57 | `LoginOnboardingPolicy` 判定 `missing_invite`/`invalid_invite` 弹窗补链接、首次登录弹窗补昵称、单项目普通用户直进聊天 | P0 |
 | TC-ROOM-01 | 会话列表分区 | #4 | 常用 / 不常用会话列表分区及 `last_read_msg_id`、`is_frequent`、`last_sender_*` 展示 | P0 |
 | TC-ROOM-02 | 未读红点与计数 | #4 | 常用 & 不常用两区未读小红点、`unread_count` 及 `99+` 展示 | P0 |
 | TC-ROOM-03 | 单调已读清零 | #4 | 进入会话触发单调已读上报，未读清零且低 ID 不回退 | P0 |
@@ -51,7 +54,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
@@ -71,6 +74,10 @@
 | TC-DESK-17 | Electron 自动更新（256MB+SHA-256）、CLI 与构建验签 | #44 / #49 | SemVer 检查、`256MB` + SHA-256 校验后 `/S --force-run` 静默调起 NSIS 安装器升级与清理、`--version`、`build.ps1` | P0 |
 | TC-DESK-18 | Windows NSIS 安装器沙箱 ACL 授权与二次启动秒退 | #49 | `installer.nsh` 授予 `$INSTDIR` `*S-1-15-2-1:(OI)(CI)(RX)` 根治 `0x80000003`、默认 `%TEMP%` 零崩溃、双开秒退与 `OriginalFilename` | P0 |
 | TC-DESK-19 | Electron 微信 PC 风 `430×590` 紧凑登录窗与平滑扩窗 | #49 | 未登录隐藏 iOS 引导卡与留白以 `430×590` 居中（不覆盖 `window-state.json`），登录后扩至宽屏主窗、登出回缩 | P0 |
+| TC-WEB-01 | Vue 3 网页端路由、构建产物与桌面兼容 | #59 / #62 / #63 | `/`, `/app`, `/app/`, `/app?view=workspace`, `/r/:token`, 兜底跳转 `/app` 零死循环；`/assets/` 构建路径与 Electron 选择器兼容 | P0 |
+| TC-WEB-02 | Vue 3 网页端极简首屏、扫码与弹窗引导 | #59 / #60 | 移除常驻昵称/URL 框及 iOS 引导卡；QR 扫码轮询；`missing_invite` 弹窗填链接透传与 `need_nickname` 首次补昵称弹窗 | P0 |
+| TC-WEB-03 | Vue 3 网页端单/多项目自适应布局 | #59 / #60 | 桌面宽屏单项目隐藏左栏且顶栏保留设置/退出控制；多项目/管理员双栏自适应；移动端单项目直进聊天页 | P0 |
+| TC-WEB-04 | Vue 3 网页端安全 Markdown 防 XSS 与聊天交互 | #59 / #60 | `markdown-it` 禁用原始 HTML 与 `javascript:`/`data:`/`vbscript:` 链接；双侧头像、`@` 浮层胶囊、3 行折叠系统通知与主题 | P0 |
 
 ---
 
@@ -141,6 +148,17 @@
   1. `Models.parseSmsLoginResult` 正确解析 `role`（缺失时默认兼容 `user`）；当 `role == "admin"` 时 `ApiClient.userSmsLogin` 清除旧客户会话（`clearRoleSession(ctx, true/false)` 及客户本地信息）、持久化 `X-Admin-Session` 与 `webchat_admin_session`，调用 `GET /api/admin/me` / `/api/admin/rooms` 并启动 `/api/admin/events` SSE 与推送服务（展示常用/不常用分区与未读红点）。
   2. 当 `role == "user"` 时清除旧管理员会话、持久化 `X-User-Session` 与 `webchat_user_session`，调用 `GET /api/users/me` 并启动 `/api/users/events` SSE。
   3. 两种身份进入 `QrScanActivity` 均携带对应 `as_role`（`"admin"`/`"user"`）与有效会话头完成扫码授权。
+
+#### TC-AUTH-07：Android 极简弹窗登录引导、首次昵称弹窗与普通用户单项目直进（#56 / PR #57）
+- **前置条件**：App 升级至 `v2.4.2`（`versionCode=12`）；核验 `LoginOnboardingPolicy.kt`、`LoginOnboardingPolicyTest.kt`、`LoginView.java` 与真机无损升级行为。
+- **操作步骤**：
+  1. 检查登录首屏输入框布局，并在短信发送失败返回 `403`（`missing_invite` 或 `invalid_invite`）时观察专属项目链接弹窗。
+  2. 验证填写专属项目/房间 URL 确认后携带 `invite_token` 重新提交短信发送，以及首次登录返回 `need_nickname=true` 时弹窗调用 `POST /api/users/nickname` 保存昵称。
+  3. 分别以「普通用户且仅 1 个房间」与「管理员或多房间用户」账号登录，观察落地页面流向（`LoginOnboardingPolicy` 单项目直进判断）。
+- **预期结果**：
+  1. 首屏精简为手机号 + 验证码输入，仅在命中 `missing_invite`/`invalid_invite` 时弹出专属项目链接框（`resolveSmsInvitePromptDecision`），填写合法链接或 token 后透传自动重发。
+  2. 命中 `need_nickname` 时弹窗要求补填昵称后再进入工作区。
+  3. 普通用户且仅加入 1 个房间时跳过列表页直进聊天页（`shouldAutoEnterSingleRoom` 返回 `true`），管理员与多房间用户保留列表页分区视图。
 
 ---
 
@@ -462,7 +480,7 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37 & #41）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52 & #56）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
@@ -680,3 +698,49 @@
   1. 启动等待首次模式探测后再 `show()`，无大窗闪烁缩小的视觉跳变；未登录态严格以居中 **`430×590`** 紧凑登录小窗呈现，且绝不覆盖 `window-state.json` 中既有的宽屏主窗尺寸。
   2. 仅在 `https://chat.aibbm.cn` 同源注入桌面端 CSS，隐藏 `#iosGuideCard`、`.ios-guide-card`、`#otherClientsRow` 与边缘灰白留白，双登录 Tab 完整居中无横向滚动条。
   3. 登录成功自动平滑切换至宽屏主窗（恢复 `window-state.json` 或默认 `1180×780`，`minWidth=880`/`minHeight=600`）；退出登录先快照主窗几何再收敛回 `430×590` 紧凑登录窗。
+
+---
+
+### 10. 独立 Vue 3 + Vite 网页端（`web/`，Issue #59, #60, #62 & #63）
+
+#### TC-WEB-01：独立网页端 SPA 路由解析、生产构建结构与桌面端兼容（#59 / #62 / #63）
+- **前置条件**：检出 `web/`（`router.js`、`vite.config.js`），运行 `cd web && npm ci && npm test && npm run build`。
+- **操作步骤**：
+  1. 执行 `router.test.js`（`createMemoryHistory`）及浏览器实机访问 `/`、`/app`、`/app/`、`/app?view=workspace`、`/r/<token>` 与未匹配路径 `/unknown-route`。
+  2. 检查 `vite build` 产物 `web/dist/index.html` 与 `web/dist/assets/*` 资源引用前缀。
+  3. 在 `430×590`（Electron 紧凑登录窗）视口检查登录页 DOM 选择器与横向溢出情况。
+- **预期结果**：
+  1. 所有路由均正常解析无 `RangeError: Maximum call stack size exceeded` 无限重定向崩溃，未知路径安全回落 `/app`（zero console error）。
+  2. `dist/index.html` 与打包资源统一采用 `/assets/...`（`base: '/'`、`assetsDir: 'assets'`），不依赖或冲突后端 `/static/` 路径。
+  3. 登录态稳定渲染 `.app-entry-wrap` / `.app-entry-card`、`430×590` 视口 `scrollWidth === clientWidth`（无横向溢出），登录后工作区暴露 `.chat-shell` 与 `#chatMessages` 选择器以兼容 Electron `window-mode.js`。
+
+#### TC-WEB-02：网页端极简登录首屏、扫码二维码授权与弹窗式异常引导（#59 / PR #60）
+- **前置条件**：启动独立 Vue 网页端（代理 `/api` 至服务端，需含 `#IL0I5E` 准入细化接口）；分别准备未绑定测试手机号与正常账号/扫码环境。
+- **操作步骤**：
+  1. 打开 `/app` 与 `/r/<token>` 检查首屏表单控件、Tab 切换及桌面端可视区域。
+  2. 切换至「扫码登录」Tab，观察 `/api/auth/qr/create` 与 `/api/auth/qr/status` 轮询以及二维码与有效期倒计时展示。
+  3. 在 `/app` 输入未登记测试手机号并点击「获取验证码」（触发 `POST /api/users/sms/send` 返回 `403 missing_invite`），检查「绑定专属项目链接」弹窗与取消/透传重发逻辑；登录返回 `need_nickname=true` 时核查昵称弹窗调用 `POST /api/users/nickname`。
+- **预期结果**：
+  1. 首屏仅保留「手机号登录 / 扫码登录」双 Tab、`#cPhone` 手机号与 `#cCode` 验证码框，无常驻昵称框、无常驻房间链接输入框、无 `#iosGuideCard` / `#otherClientsRow`；`/r/<token>` 清晰展示「已识别当前专属项目链接，登录后自动加入」。
+  2. 点击扫码登录正常触发 `POST /api/auth/qr/create => 200` 渲染 `#qrImg`（`舰桥扫码登录二维码`）与剩余秒数倒计时，全程 0 Console 报错。
+  3. 服务端返回 `403 missing_invite` 时仅弹出「绑定专属项目链接」对话框（不发短信），支持取消或填入 `/r/<token>` 自动重发；`need_nickname=true` 时弹出昵称框并保存后进入工作区。
+
+#### TC-WEB-03：网页端单/多项目自适应布局与响应式直进体验（#59 / PR #60）
+- **前置条件**：核验 `App.vue`、`onboarding.js`（`onboarding.test.js`）、`RoomSidebar.vue` 与 `ChatWorkspace.vue`。
+- **操作步骤**：
+  1. 验证普通单项目用户（`!isAdmin && rooms.length === 1`）在桌面宽屏与移动端视口登录后的界面结构与控制栏。
+  2. 验证多项目用户或管理员（`isAdmin || rooms.length > 1`）在桌面宽屏与移动端视口下的会话切换与列表返回行为。
+- **预期结果**：
+  1. 桌面宽屏下，普通单项目用户自动隐藏左侧栏全宽展示聊天区（`showSidebar=false`），同时工作区顶部栏保留身份标识、通知授权、刷新、深浅主题切换与退出登录按钮（`showStandaloneControls=true`）；移动端单项目直进聊天页且不显示无效返回按钮。
+  2. 多项目用户或管理员桌面端显示左侧会话栏与右侧聊天区双栏布局；移动端默认显示会话列表并支持进房与返回切换。
+
+#### TC-WEB-04：网页端安全 Markdown 防 XSS 渲染与全量聊天交互能力（#59 / PR #60）
+- **前置条件**：核验 `web/src/utils/markdown.js`、`markdown.test.js`、`mentions.test.js`、`systemNotice.test.js`、`rooms.test.js` 与 `ChatWorkspace.vue`。
+- **操作步骤**：
+  1. 验证原始 `<script>`/`<img onerror=...>` HTML 标签、危险协议链接（`javascript:`/`data:`/`vbscript:`）及常规 `https://` / `mailto:` / `/r/...` / 中文括注加粗渲染输出。
+  2. 验证 `@成员` 高亮胶囊（代码/链接内不受干扰）、成员选择浮层过滤规则、双方确定性多色圆角头像及 `system` 居中 3 行可折叠系统通知。
+  3. 验证附件上传/图片灯箱、引用回复、SSE 增量同步与自动贴底、深浅主题持久化。
+- **预期结果**：
+  1. `markdown-it` 配置 `html: false`，原始 HTML 作为纯文本安全转义，`validateLink` 仅允许 `https:|mailto:|tel:|/` 并剥离控制字符、外链强制 `rel="noopener noreferrer"`，`renderSafeMarkdown` 对 `@成员` 胶囊执行 `escapeHtml`。
+  2. 双侧气泡头像区分 AI / 官方 / 普通成员，输入 `@` 过滤成员（排除 `system`/邮箱/URL），`system` 系统通知居中显示、超 3 行自动折叠支持展开/收起。
+  3. Vitest 全量单测（含 `markdown`、`mentions`、`systemNotice`、`onboarding`、`rooms`、`router`）100% 通过。
