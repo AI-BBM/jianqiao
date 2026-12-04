@@ -2,8 +2,8 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）
-> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）与手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）
+> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）与统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）
 > 约束基线：
 > - Android：Pure Android SDK Java（`minSdk 26 / targetSdk 34`），零 `WebView`、零第三方 JAR/Gradle 依赖，须通过 `android/build.ps1` 与 CI（`aapt2` + `javac`）编译（若引入单元测试则同步执行）。
 > - Desktop：Go 原生托盘客户端（`desktop/`），须通过 `go test ./...` 与 `desktop/build.ps1` 打包构建。
@@ -15,10 +15,12 @@
 
 | 用例编号 | 模块 | 关联 Issue | 核心验收点 | 优先级 |
 | :--- | :--- | :--- | :--- | :--- |
-| TC-AUTH-01 | Android 原生登录与鉴权 | #4 / #5 | 管理员密码登录、`session_token`（`X-Admin-Session`）、校验与登出 | P0 |
-| TC-AUTH-02 | Android 客户短信登录 | #4 / #5 | 客户手机号+短信验证码登录（`/api/users/sms/login`）、`X-User-Session`、401 退回与登出 | P0 |
-| TC-AUTH-03 | Cookie 与请求头鉴权持久化 | #4 / #5 | `X-Admin-Session` / `X-User-Session` + Cookie 冷启动免重登及 `ChatPushService` 共享鉴权态 | P0 |
-| TC-AUTH-04 | Android 短信发送与风控 | #5 | `/api/users/sms/send` 倒计时防重连、错误码展示（`400/429/502/503`）与锁定处理 | P0 |
+| TC-AUTH-01 | Android 原生登录与鉴权（v1.x~v2.0 历史） | #4 / #5 | 管理员密码登录、`session_token`（`X-Admin-Session`）、校验与登出（v2.1.0 由 TC-AUTH-05/06 取代） | P0 |
+| TC-AUTH-02 | Android 客户短信登录（v2.0 历史） | #4 / #5 | 客户手机号+短信验证码登录（`/api/users/sms/login`）、`X-User-Session`、401 退回与登出（v2.1.0 由 TC-AUTH-05/06 取代） | P0 |
+| TC-AUTH-03 | Cookie 与请求头鉴权持久化 | #4 / #5 / #23 | `X-Admin-Session` / `X-User-Session` + Cookie 冷启动免重登及 `ChatPushService` 共享鉴权态 | P0 |
+| TC-AUTH-04 | Android 短信发送与风控 | #5 / #23 | `/api/users/sms/send` 倒计时防重连、错误码展示（`400/429/502/503`）与锁定处理 | P0 |
+| TC-AUTH-05 | Android 统一短信登录界面 | #23 | 移除客户/管理员 Tab 与管理密码框，单一「手机号+验证码」登录屏与「自动识别身份」引导 | P0 |
+| TC-AUTH-06 | Android 自动角色分流与会话隔离 | #23 | `/api/users/sms/login` 按 `role:"admin"\|"user"` 自动写入对应会话并清理对端旧凭证，联动 SSE/扫一扫 | P0 |
 | TC-ROOM-01 | 会话列表分区 | #4 | 常用 / 不常用会话列表分区及 `last_read_msg_id`、`is_frequent`、`last_sender_*` 展示 | P0 |
 | TC-ROOM-02 | 未读红点与计数 | #4 | 常用 & 不常用两区未读小红点、`unread_count` 及 `99+` 展示 | P0 |
 | TC-ROOM-03 | 单调已读清零 | #4 | 进入会话触发单调已读上报，未读清零且低 ID 不回退 | P0 |
@@ -38,21 +40,23 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 | 零 `WebView`、无阿里云密钥/外网扫码依赖、既有服务保留、`build.ps1` 与 CI 编译及 Release 安装 | P0 |
-| TC-DESK-01 | Desktop 短信配置页与代理 | #6 | `setup_ui.go`「客户手机验证码登录」Tab、倒计时及 Go 后端代理转发 | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 | 零 `WebView`、无阿里云密钥/外网扫码依赖、既有服务保留、`build.ps1` 与 CI 编译及 Release 安装 | P0 |
+| TC-DESK-01 | Desktop 短信配置页与代理 | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发 | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出 | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除 | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知 | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理 | P0 |
-| TC-DESK-04 | Desktop 向后兼容与构建测试 | #6 | 单群 URL / 管理员密码模式 100% 兼容、无阿里云密钥、`go test ./...` 与 Windows 打包 | P0 |
+| TC-DESK-04 | Desktop 向后兼容与构建测试 | #6 / #24 | 单群 URL / 存量 `admin_password` 配置 100% 兼容、无阿里云密钥、`go test ./...` 与 Windows 打包 | P0 |
 | TC-DESK-05 | Desktop 扫码登录页与代理 | #14 | `setup_ui.go`「扫码登录」Tab、Go 回环代理 `/api/qr/*`（不暴露 `session_token`）及状态流转刷新 | P0 |
 | TC-DESK-06 | Desktop 扫码双角色落盘与 SSE | #14 | 管理员/客户双角色 `confirmed` 自动落盘（`X-Admin-Session`/`X-User-Session`）、`401` 引导及单测打包 | P0 |
+| TC-DESK-07 | Desktop 统一设置页入口精简 | #24 | `setup_ui.go` 移除「管理员密码」独立 Tab，保留扫码（推荐）/手机号验证码（自动分流）/单群 URL 三入口 | P0 |
+| TC-DESK-08 | Desktop 短信 `role` 自动落盘与隔离 | #24 | Go `/api/sms/login` 代理按 `role:"admin"\|"user"` 自动落盘、互斥清旧凭证、不透传 `session_token` | P0 |
 
 ---
 
 ## 二、详细验收测试用例
 
-### 1. Android 原生登录、短信验证码与 Cookie/Token 持久化（Issue #4 & #5）
+### 1. Android 原生登录、统一短信验证码与 Cookie/Token 持久化（Issue #4, #5 & #23）
 
-#### TC-AUTH-01：管理员原生密码登录、校验与登出
+#### TC-AUTH-01：管理员原生密码登录、校验与登出（v1.x ~ v2.0 历史基线，v2.1.0 起由 TC-AUTH-05/06 取代）
 - **前置条件**：App 已安装且处于未登录状态，后端服务 `https://chat.aibbm.cn` 可达。
 - **操作步骤**：
   1. 启动 App，选择管理员登录 Tab，输入正确管理员密码与坐席名称（`staff_name`）提交。
@@ -63,7 +67,7 @@
   2. 原生端携带 `X-Admin-Session: <session_token>` 请求头（及持久化 Cookie）请求 `GET /api/admin/me` 校验通过，展示当前管理员身份。
   3. 登出调用 `POST /api/admin/logout` 成功，本地登录态、`session_token` 与会话 Cookie 清除，页面退回原生登录页。
 
-#### TC-AUTH-02：客户手机号 + 短信验证码登录、401 过期处理与登出（#5）
+#### TC-AUTH-02：客户手机号 + 短信验证码登录、401 过期处理与登出（#5，v2.0 历史基线，v2.1.0 起由 TC-AUTH-05/06 取代）
 - **前置条件**：App 处于未登录状态；服务端已配置短信服务且测试手机号可用。
 - **操作步骤**：
   1. 进入原生登录页「客户登录」Tab，确认界面包含 11 位手机号输入框、验证码输入框、「获取验证码」按钮、可选昵称输入框与「登录」按钮，且不再使用旧版免验证码 `POST /api/users/identify`。
@@ -84,8 +88,8 @@
   1. 冷启动后 `SharedPreferences` / `CookieManager` 持久化生效，无需重新输入账号密码或重新收验证码即可直接进入会话列表。
   2. `ChatPushService` 与前台 HTTP / SSE 客户端共享同一套持久化会话凭证（`X-Admin-Session` / `X-User-Session` 及 Cookie），鉴权请求不出现 `401 Unauthorized`。
 
-#### TC-AUTH-04：Android 短信验证码发送、倒计时与风控错误提示（#5）
-- **前置条件**：App 处于「客户登录」Tab。
+#### TC-AUTH-04：Android 短信验证码发送、倒计时与风控错误提示（#5 / #23）
+- **前置条件**：App 处于统一短信登录页（`LoginView`）。
 - **操作步骤**：
   1. 输入非法手机号（如少于 11 位或非 `1` 开头）点击「获取验证码」或「登录」。
   2. 输入合法 11 位手机号点击「获取验证码」，观察按钮状态与倒计时，尝试连续点击。
@@ -94,6 +98,27 @@
   1. 发送成功后 `POST /api/users/sms/send` 返回 `cooldown_seconds`（默认 60s）与 `phone_masked`，「获取验证码」按钮进入倒计时并置灰禁用，防止重复点击。
   2. 遇到 `429 SMS_COOLDOWN` 时按服务端返回的 `retry_after` 秒数同步倒计时。
   3. 所有错误场景均清晰展示服务端返回的 `error` 文案（如锁定、频控或验证码无效提示），UI 无闪退或卡死。
+
+#### TC-AUTH-05：Android 统一短信登录界面（移除分 Tab 与管理密码框）（#23，对接 `#IL0GOD`）
+- **前置条件**：App 升级至 `v2.1.0`（`versionCode=7`）且处于未登录状态。
+- **操作步骤**：
+  1. 启动 App 进入 `LoginView`，检查整个登录界面所有输入框、按钮与文案。
+  2. 分别校验空手机号、非法手机号、合法手机号但空验证码点击「登录」的前端拦截提示。
+- **预期结果**：
+  1. 页面已彻底移除「客户登录 / 管理员登录」角色切换 Tab、坐席名称框及管理员密码框，界面无任何密码登录入口。
+  2. 仅保留单一「11 位中国大陆手机号」输入框、「6 位短信验证码」输入框、「获取验证码」按钮、统一「登录」按钮及引导文案「手机号验证码登录，系统将自动识别您的身份」。
+  3. 本地未登录态直接拦截非法手机号与空验证码并展示清晰提示，不触发无效网络请求。
+
+#### TC-AUTH-06：Android 统一登录按 `role` 自动分流、会话隔离与联动（#23，对接 `#IL0GOD`）
+- **前置条件**：分别准备管理员白名单手机号与普通客户手机号；可选先以旧角色登录一次以验证角色切换隔离。
+- **操作步骤**：
+  1. 使用管理员白名单手机号 + 短信验证码提交登录（`POST /api/users/sms/login` 返回 `role: "admin"`、`session_token`、`staff_name`、`phone_masked`），检查持久化凭证、拉取列表与 SSE 订阅。
+  2. 退出后改用普通客户手机号 + 短信验证码提交登录（返回 `role: "user"`、`session_token`、`user`、`rooms`），再次检查凭证与前一次管理员会话清理情况。
+  3. 在两种登录态下分别打开「扫一扫」（`QrScanActivity`）验证扫码授权角色。
+- **预期结果**：
+  1. `Models.parseSmsLoginResult` 正确解析 `role`（缺失时默认兼容 `user`）；当 `role == "admin"` 时 `ApiClient.userSmsLogin` 清除旧客户会话（`clearRoleSession(ctx, true/false)` 及客户本地信息）、持久化 `X-Admin-Session` 与 `webchat_admin_session`，调用 `GET /api/admin/me` / `/api/admin/rooms` 并启动 `/api/admin/events` SSE 与推送服务（展示常用/不常用分区与未读红点）。
+  2. 当 `role == "user"` 时清除旧管理员会话、持久化 `X-User-Session` 与 `webchat_user_session`，调用 `GET /api/users/me` 并启动 `/api/users/events` SSE。
+  3. 两种身份进入 `QrScanActivity` 均携带对应 `as_role`（`"admin"`/`"user"`）与有效会话头完成扫码授权。
 
 ---
 
@@ -295,19 +320,19 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12 & #13）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13 & #23）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
-  1. 源码审查：`android/src/cn/aibbm/webchat/*.java`（含 `MainActivity`、`DocumentViewerActivity`、`ChatView`、`ChatComposerState`、`QrScanActivity`、`QrDecoder`、`QrLoginContract`）中无任何 `WebView` 引用与第三方 JAR 依赖；不再通过 `POST /api/users/identify` 免验证码直登。
+  1. 源码审查：`android/src/cn/aibbm/webchat/*.java`（含 `MainActivity`、`LoginView`、`DocumentViewerActivity`、`ChatView`、`ChatComposerState`、`QrScanActivity`、`QrDecoder`、`QrLoginContract`）中无任何 `WebView` 引用与第三方 JAR 依赖；不再通过 `POST /api/users/identify` 免验证码直登。
   2. 安全红线审查：仓库内无任何签名密钥文件、阿里云短信密钥（AccessKey / Secret）或直连阿里云 API 的代码，所有短信与扫码请求统一走 `https://chat.aibbm.cn`。
-  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话；`AndroidManifest.xml` 正确声明 `CAMERA` 权限与 `QrScanActivity`。
+  3. 既有组件与深链保留：`ChatPushService`、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`、`FileDownloader` 均保留且功能正常；`https://chat.aibbm.cn/r/<token>` 与 `/app` 深链唤起可直达对应原生会话；`AndroidManifest.xml` 正确声明 `CAMERA` 权限、`QrScanActivity` 及对应版本号。
   4. 本地与 CI 编译/测试：执行 `android/build.ps1` 与 GitHub Actions CI（`aapt2` + `javac`）均零错误通过（若后续引入 Gradle 单元测试则同步执行 `./gradlew testDebugUnitTest assembleDebug`）。
   5. Release 发版包验证：下载 CI 产出的 Release APK 在真机（Android 8.0+ / SDK 26+）安装、覆盖安装及冷启动运行正常。
 
 ---
 
-### 8. Windows 桌面托盘客户端短信验证码与扫码登录（Issue #6 & #14）
+### 8. Windows 桌面托盘客户端短信验证码、扫码与统一登录（Issue #6, #14 & #24）
 
 #### TC-DESK-01：本地配置页「客户手机验证码登录」与 Go 转发代理
 - **前置条件**：运行桌面端进入本地配置页（`desktop/setup_ui.go`）。
@@ -367,3 +392,24 @@
   1. `role == "admin"` 时保存 `admin_session_token` 与 `staff_name`（兼容保留既有 `admin_password`），优先携带 `X-Admin-Session` 订阅 `/api/admin/events`。
   2. `role == "user"` 时保存 `user_session_token` 及脱敏手机号/昵称，携带 `X-User-Session` 订阅 `/api/users/events`。
   3. 收到 `401` 时托盘友好提示会话过期并引导重新扫码或验证码登录；`go vet ./...`、`go test -v -count=1 ./...`（覆盖扫码代理与双角色落盘/SSE 鉴权）及 `desktop/build.ps1` 全部通过。
+
+#### TC-DESK-07：Desktop 统一设置页入口精简与存量配置兼容（#24，对接 `#IL0GOD`）
+- **前置条件**：运行 `v2.1.0` 桌面端打开本地配置页（`desktop/setup_ui.go`）；另准备一份含历史 `admin_password` 的存量配置文件。
+- **操作步骤**：
+  1. 检查设置页全部 Tab 与表单控件，确认已移除「团队全部项目（管理员密码）」Tab 及管理密码输入框。
+  2. 检查保留入口：确认存在「手机扫码登录（推荐）」「手机号验证码登录（自动识别管理员或客户身份）」与「单群永久 URL（兼容）」。
+  3. 加载仅含存量 `admin_password` 的历史配置文件启动托盘监听（`desktop/sse.go`），验证其兼容鉴权连通性。
+- **预期结果**：
+  1. 本地配置页无任何独立管理员密码登录入口，文案清晰提示手机号验证码登录自动识别管理员或客户身份。
+  2. 存量配置中的 `admin_password` 仍可由 `desktop/sse.go` 正常鉴权拉取 `/api/admin/events`，升级后无破坏性失效。
+
+#### TC-DESK-08：Desktop `/api/sms/login` 按 `role` 自动落盘、互斥清旧与脱敏安全（#24）
+- **前置条件**：本地 Go 设置服务已启动，模拟或连接服务端返回 `role: "admin"` 与 `role: "user"` 两种响应。
+- **操作步骤**：
+  1. 在「手机号验证码登录」页签提交登录，服务端返回 `role: "admin"`、`session_token`、`staff_name`、`phone_masked`；检查浏览器响应体、配置落盘与 SSE 订阅。
+  2. 再次提交登录，服务端返回 `role: "user"`、`session_token`、`user`；检查浏览器响应体、配置落盘及旧 `AdminSessionToken` 清理情况。
+  3. 在 `desktop/` 执行 `go vet ./...`、`go test -v -count=1 ./...` 与 `.\desktop\build.ps1`。
+- **预期结果**：
+  1. `role == "admin"` 时落盘 `ModeAdmin` + `AdminSessionToken` + `IgnoreStaffName`（取 `staff_name`）+ 脱敏手机号，清空旧 `UserSessionToken`，立即调用 `onApply` 以 `X-Admin-Session` 订阅 `/api/admin/events`。
+  2. `role == "user"`（或默认缺省）时落盘 `ModeUser` + `UserSessionToken` + 脱敏手机号/昵称，清空旧 `AdminSessionToken`，立即调用 `onApply` 以 `X-User-Session` 订阅 `/api/users/events`。
+  3. 本地 `/api/sms/login` 与 `/api/config` 返回给浏览器前端的 JSON **绝不暴露原始 `session_token`**；新增单元测试及全量 `go test` 与 `v2.1.0` 打包均通过。
