@@ -11,7 +11,6 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
-import android.webkit.CookieManager;
 import android.widget.Toast;
 
 import java.io.File;
@@ -46,14 +45,8 @@ public final class FileDownloader {
                 conn.setReadTimeout(60000);
                 conn.setInstanceFollowRedirects(true);
 
-                String cookies = CookieManager.getInstance().getCookie(rawUrl);
-                if (cookies == null || cookies.isEmpty()) {
-                    cookies = CookieManager.getInstance().getCookie(AppState.BASE_URL);
-                }
-                if (cookies != null && !cookies.isEmpty()) {
-                    conn.setRequestProperty("Cookie", cookies);
-                }
-                conn.setRequestProperty("User-Agent", "WebChatAndroid/1.0");
+                ApiClient.applyAuthHeaders(appCtx, conn);
+                conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
 
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
