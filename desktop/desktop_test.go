@@ -264,8 +264,8 @@ func TestListenerRoomModeSSE(t *testing.T) {
 }
 
 func TestDesktopBrandJianqiaoAndVersion(t *testing.T) {
-	if Version != "1.3.0" {
-		t.Fatalf("desktop Version = %q, want 1.3.0", Version)
+	if Version != "2.0.0" {
+		t.Fatalf("desktop Version = %q, want 2.0.0", Version)
 	}
 	if !strings.Contains(setupHTML, "<title>舰桥 · PC 托盘提醒设置</title>") || !strings.Contains(setupHTML, "<h1>舰桥 · PC 托盘提醒设置</h1>") {
 		t.Fatalf("setupHTML missing 舰桥 branding")
