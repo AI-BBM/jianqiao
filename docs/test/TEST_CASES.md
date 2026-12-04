@@ -2,7 +2,7 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）
 > - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）与单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
@@ -25,7 +25,7 @@
 | TC-ROOM-02 | 未读红点与计数 | #4 | 常用 & 不常用两区未读小红点、`unread_count` 及 `99+` 展示 | P0 |
 | TC-ROOM-03 | 单调已读清零 | #4 | 进入会话触发单调已读上报，未读清零且低 ID 不回退 | P0 |
 | TC-ROOM-04 | 对话列表 1:1 网页端视觉与去重 | #29 | 搜索/⊕ 线性图标、三段胶囊 Tab、48dp 双字多色头像、去重发送人前缀、`HH:mm/昨天/MM-dd`、双 Tab 底栏 | P0 |
-| TC-ROOM-05 | 列表摘要去 Markdown 与空房隐时间 | #37 | `MarkdownPreviewFormatter.formatPreview` 剥离语法符并保留 `snake_case`；`暂无消息` 房间隐藏右侧时间 | P0 |
+| TC-ROOM-05 | 列表摘要去 Markdown 与空房隐时间 | #37 / #41 | `MarkdownPreviewFormatter.formatPreview` 剥离语法符、行内 `### ` 与截断孤立 `*`（保留 `#41`/`C#`/`snake_case`）；空房隐时间 | P0 |
 | TC-CFG-01 | 独立「配置」页与保活管理 | #29 | 底部「配置」Tab 账号卡片、通知/电池保活跳转、版本号/更新、缓存清理、扫一扫入口与退出 | P0 |
 | TC-SSE-01 | SSE 多端实时同步 | #4 | `event: message` 实时更新列表预览、红点与聊天页消息 | P0 |
 | TC-SSE-02 | SSE 多端实时同步 | #4 | `event: read` 多端同步清零未读状态 | P0 |
@@ -39,6 +39,7 @@
 | TC-CHAT-08 | 图片纯净缩略图与点击零崩溃 | #29 | 图片纯净圆角自适应缩略图（去绿框与黑附件卡）、选图与点图进查看器零崩溃（`logcat` 零 FATAL） | P0 |
 | TC-CHAT-09 | `+` 面板线性图标与居中排布 | #29 | 自绘/矢量线性图标（相册/摄像机/文件夹）替代汉字，三列均分且文字严格居中对齐 | P0 |
 | TC-CHAT-10 | Markwon 原生 Markdown 渲染与长按防误触 | #37 | 聊天气泡与 `.md` 阅读器使用 `Markwon` 渲染标题/加粗（CJK 括号边界）/代码/表格/链接，长按复制不误触链接 | P0 |
+| TC-CHAT-11 | 聊天页自动滚至真实底部与贴底保护 | #41 | 己方发送（含 SSE 竞态）强滚真底、贴底收新消息追底、上翻不抢滚、键盘/`+`/图扩贴底与翻页保位 | P0 |
 | TC-DOC-01 | 文档浏览器（PDF） | #3 | `PdfRenderer` 原生渲染、翻页/缩放与页码指示（`1 / N`） | P0 |
 | TC-DOC-02 | 文档浏览器（DOCX） | #3 | `ZipInputStream` + `XmlPullParser` 解析段落/标题/列表/表格/内嵌图 | P0 |
 | TC-DOC-03 | 媒体浏览器（图片） | #3 | `.png/.jpg/.jpeg/.gif/.webp` 全屏原生看图、双指缩放与平移 | P1 |
@@ -47,7 +48,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理 | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发 | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出 | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除 | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知 | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理 | P0 |
@@ -177,13 +178,13 @@
   2. 三段胶囊 Tab 准确切换过滤且红点/数字（`>99` 显示 `99+`）准确展示。
   3. 头像为 48dp 圆角方形（`10dp` 圆角）、双汉字/双大写字母、稳定 6 色哈希配色且未读红点在头像右上角（无底部重复 `X条未读`）；若 `last_preview` 已含 `senderName:` / `senderName：` 前缀则不重复拼接（消除 `项目助手: 项目助手:` Bug）；时间显示今天 `HH:mm` / 昨天 `昨天` / 更早 `MM-dd`；底部双 Tab 栏可流畅切换消息列表与配置页。
 
-#### TC-ROOM-05：会话列表摘要剥离 Markdown 符号与空消息房间隐藏时间戳（#37）
-- **前置条件**：会话列表中存在最后一条消息包含 Markdown 语法（如 `###`、`**加粗**`、`__加粗__`、`` `code` ``、`[链接文本](url)`、`~~删除线~~`、`> 引用`、列表符号及 `snake_case` 变量名）的房间，以及摘要为 `暂无消息` 的历史空消息房间。
+#### TC-ROOM-05：会话列表摘要剥离 Markdown 符号与空消息房间隐藏时间戳（#37 / #41）
+- **前置条件**：会话列表中存在最后一条消息包含 Markdown 语法（如 `###`、服务端折行压缩后的行内 `： ### 1.`、截断未闭合的 `**...*` 或孤立尾 `*`、`**加粗**`、`__加粗__`、`` `code` ``、`[链接文本](url)`、`~~删除线~~`、`> 引用`、列表符号及 `#41` / `C#` / `2 * 3 = 6` / `snake_case`）的房间，以及摘要为 `暂无消息` 的历史空消息房间。
 - **操作步骤**：
   1. 在「全部」「常用」「不常用」列表页逐行核对会话摘要与右侧时间列。
   2. 核对 `MarkdownPreviewFormatter.formatPreview` 与 `Models.RoomInfo.hasMessagesForPreview` 单元测试用例。
 - **预期结果**：
-  1. 标准 Markdown 修饰符（`###`、`**`、`` ` ``、`~~`、`>`、`[text](url)`）在单行摘要中洁净剥离为纯文本，同时 `snake_case_name` 类下划线标识符保持完整不被拆成斜体。
+  1. 标准 Markdown 修饰符（`###`、行内空白/中文标点后置 `### `、`**`、`` ` ``、`~~`、`>`、`[text](url)`）及服务端截断残留的孤立尾 `*` 在单行摘要中洁净剥离为纯文本，同时 `#41`、`C#`、`2 * 3 = 6` 与 `snake_case_name` 保持完整不被误删。
   2. `暂无消息`（`!hasMessagesForPreview()`）的空消息房间隐藏右侧时间戳（`View.GONE`），不再显示 `昨天` 等陈旧日期。
 
 #### TC-CFG-01：独立「配置」页面功能、底部导航常驻与保活设置（#29）
@@ -319,6 +320,20 @@
   2. 长按文本复制时 `SafeLinkMovementMethod` 拦截长按超时的 `ACTION_UP` 事件，不误跳浏览器；轻点 `http(s)/mailto/tel` 链接可安全拉起系统处理程序（异常 URL 不崩溃）。
   3. `.md` / `.markdown` 文件与 `text/markdown` 附件在 `DocumentViewerActivity` 中走 `MarkdownRenderer.renderMarkdownDocument` 排版渲染（标题底线、表格斑马纹、引用左竖线清晰）。
 
+#### TC-CHAT-11：聊天页发送强滚真底、贴底态新消息追底与上翻保位（#41）
+- **前置条件**：进入包含多屏长 Markwon 气泡与图片消息的聊天室（`ChatView`），分别构造以下交互态。
+- **操作步骤**：
+  1. 初次进入聊天室（含超出一屏高的末条 Markwon 长消息），检查初始落点位置。
+  2. 分别处于「贴底态」与「上翻浏览历史态」时，自己发送文本/附件消息（包含 SSE 先于 HTTP 响应到达的同 ID 更新竞态场景）。
+  3. 分别处于「贴底态」与「上翻浏览历史态」时，收到对方推送的新 SSE 消息。
+  4. 在「贴底态」下分别点击底部 `+` 展开功能面板、点击输入框弹出系统软键盘、或底部未缓存图片异步解码展开；同时验证上翻点击「加载更早消息」（`prependMessages`）时视口位置变化。
+  5. 运行 `./gradlew testDebugUnitTest` 核验 `ChatAutoScrollPolicyTest`。
+- **预期结果**：
+  1. 初次进入房间通过 `scrollLastChildToExactBottom` 分步像素收敛直接抵达末条消息完整底部（包括超屏长气泡的末段正文与下方「引用回复」均完整可见）。
+  2. 自己发送文本或附件消息（`appendOrUpdateMessage(msg, true)`）**无论当前是否上翻**均强制重新置底并滚至真实像素底部；即使 SSE 更新抢先到达也不丢失强制滚底。
+  3. 处于底部或容差（`28dp`）内时收到新消息自动平滑追至真实底部；**上翻浏览历史消息时绝不被新消息、键盘弹出或视口变化强行拽回底部**。
+  4. 贴底态下弹出软键盘、展开 `+` 面板（视口高度缩小时经 `shouldSyncPinnedOnScroll` 防误清状态再触发 `shouldAutoScrollOnViewportChange`）或底部图片异步解码展高时，自动重贴真实底部；`prependMessages` 加载更早消息后保留当前阅读偏移不跳底。
+
 ---
 
 ### 5. 应用内原生文档与媒体浏览器（Issue #3）
@@ -402,7 +417,7 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29 & #37）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37 & #41）
 
 #### TC-REG-01：Android 代码约束、安全红线、既有组件与构建发布验证
 - **检查项**：
