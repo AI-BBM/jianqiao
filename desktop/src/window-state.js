@@ -24,20 +24,27 @@ function centerOnWorkArea(width, height, workArea) {
   return { x, y, width: clampedW, height: clampedH };
 }
 
-function sanitizeWindowState(saved, displays) {
+function sanitizeWindowState(saved, displays, options = {}) {
+  const defaultW = Number.isFinite(options.defaultWidth) ? options.defaultWidth : DEFAULT_WINDOW_WIDTH;
+  const defaultH = Number.isFinite(options.defaultHeight) ? options.defaultHeight : DEFAULT_WINDOW_HEIGHT;
+  const minW = Number.isFinite(options.minWidth) ? options.minWidth : MIN_WINDOW_WIDTH;
+  const minH = Number.isFinite(options.minHeight) ? options.minHeight : MIN_WINDOW_HEIGHT;
+
   const primaryWorkArea = (Array.isArray(displays) && displays.length > 0 && displays[0].workArea)
     ? displays[0].workArea
     : { x: 0, y: 0, width: 1280, height: 800 };
 
+  const effectiveMinW = Math.min(minW, primaryWorkArea.width);
+  const effectiveMinH = Math.min(minH, primaryWorkArea.height);
   const rawW = Number(saved && saved.width);
   const rawH = Number(saved && saved.height);
   const width = Math.max(
-    MIN_WINDOW_WIDTH,
-    Math.min(Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : DEFAULT_WINDOW_WIDTH, primaryWorkArea.width)
+    effectiveMinW,
+    Math.min(Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : defaultW, primaryWorkArea.width)
   );
   const height = Math.max(
-    MIN_WINDOW_HEIGHT,
-    Math.min(Number.isFinite(rawH) && rawH > 0 ? Math.round(rawH) : DEFAULT_WINDOW_HEIGHT, primaryWorkArea.height)
+    effectiveMinH,
+    Math.min(Number.isFinite(rawH) && rawH > 0 ? Math.round(rawH) : defaultH, primaryWorkArea.height)
   );
   const isMaximized = Boolean(saved && saved.isMaximized);
 
@@ -57,7 +64,7 @@ function sanitizeWindowState(saved, displays) {
   return { ...centered, isMaximized };
 }
 
-function loadWindowState(filePath, displays) {
+function loadWindowState(filePath, displays, options = {}) {
   let saved = null;
   if (filePath) {
     try {
@@ -70,7 +77,7 @@ function loadWindowState(filePath, displays) {
       saved = null;
     }
   }
-  return sanitizeWindowState(saved, displays);
+  return sanitizeWindowState(saved, displays, options);
 }
 
 function saveWindowState(filePath, state) {
@@ -93,6 +100,7 @@ module.exports = {
   DEFAULT_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
   MIN_WINDOW_HEIGHT,
+  centerOnWorkArea,
   sanitizeWindowState,
   loadWindowState,
   saveWindowState

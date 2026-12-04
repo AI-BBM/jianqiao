@@ -3,7 +3,8 @@ build/
 dist/
 desktop/node_modules/
 desktop/dist/
-desktop/build/
+desktop/build/*
+!desktop/build/installer.nsh
 android/.gradle/
 android/build/
 android/app/build/

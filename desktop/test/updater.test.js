@@ -121,16 +121,32 @@ test('checkDesktopUpdate and downloadAndVerify work end-to-end against mock HTTP
       /exceeds max size/i
     );
 
-    // Atomic replacement + cleanup
-    const currentExe = path.join(tmpDir, 'jianqiao-desktop.exe');
-    fs.writeFileSync(currentExe, Buffer.from('old-v2.4.0'));
-    const backupPath = updater.atomicReplaceExecutable(currentExe, downloadedPath);
-    assert.equal(backupPath, `${currentExe}.old`);
-    assert.deepEqual(fs.readFileSync(currentExe), payload);
-    assert.deepEqual(fs.readFileSync(backupPath), Buffer.from('old-v2.4.0'));
+    // Prepare & launch NSIS installer update + cleanup
+    const installerPath = updater.prepareInstallerFile(downloadedPath, '2.5.0', tmpDir);
+    assert.equal(path.basename(installerPath), 'jianqiao-desktop-setup-2.5.0.exe');
+    assert.deepEqual(fs.readFileSync(installerPath), payload);
 
-    updater.cleanupOldExecutable(currentExe);
-    assert.equal(fs.existsSync(backupPath), false);
+    let spawnedCmd = '';
+    let spawnedArgs = null;
+    let unrefCalled = false;
+    const launchRes = updater.launchInstallerUpdate(installerPath, {
+      silent: true,
+      relaunch: true,
+      spawnImpl: (cmd, args, opts) => {
+        spawnedCmd = cmd;
+        spawnedArgs = args;
+        assert.equal(opts.detached, true);
+        assert.equal(opts.stdio, 'ignore');
+        return { unref: () => { unrefCalled = true; } };
+      }
+    });
+    assert.equal(spawnedCmd, installerPath);
+    assert.deepEqual(spawnedArgs, ['/S', '--force-run']);
+    assert.equal(unrefCalled, true);
+    assert.equal(launchRes.installerPath, installerPath);
+
+    updater.cleanupOldInstallers(tmpDir);
+    assert.equal(fs.existsSync(installerPath), false);
   } finally {
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

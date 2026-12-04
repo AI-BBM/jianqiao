@@ -42,19 +42,19 @@ jobs:
         working-directory: desktop
         run: npm test
 
-      - name: Build Windows Electron portable binary with icon and VersionInfo
+      - name: Build Windows Electron NSIS installer with icon and VersionInfo
         shell: pwsh
         run: |
-          .\desktop\build.ps1 -Version "2.4.0"
+          .\desktop\build.ps1 -Version "2.4.1"
           $exe = Get-Item ".\desktop\build\jianqiao-desktop.exe"
           Write-Host "Built: $($exe.FullName) ($($exe.Length) bytes)"
           $vi = $exe.VersionInfo
-          Write-Host "ProductName=$($vi.ProductName) FileDescription=$($vi.FileDescription) FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion)"
-          if (-not $vi.ProductName -or -not $vi.FileDescription) {
-            throw "Embedded PE VersionInfo metadata missing!"
+          Write-Host "ProductName=$($vi.ProductName) FileDescription=$($vi.FileDescription) FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion) OriginalFilename=$($vi.OriginalFilename)"
+          if (-not $vi.ProductName -or -not $vi.FileDescription -or -not $vi.OriginalFilename) {
+            throw "Embedded PE VersionInfo metadata (ProductName/FileDescription/OriginalFilename) missing!"
           }
           $manifest = Get-Content ".\desktop\build\desktop-version.json" -Raw | ConvertFrom-Json
-          if ($manifest.version -ne "2.4.0" -or -not $manifest.sha256) {
+          if ($manifest.version -ne "2.4.1" -or -not $manifest.sha256) {
             throw "Invalid desktop-version.json manifest!"
           }
 
