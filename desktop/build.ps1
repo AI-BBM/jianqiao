@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.3.0",
+    [string]$Version = "2.0.0",
     [string]$OutExe = "",
     [string]$DownloadUrl = "",
     [string]$ReleaseNotes = "Jianqiao (舰桥) Windows desktop tray client release.",
