@@ -4,7 +4,7 @@
 > 适用范围：
 > - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)），以及 **`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导**（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
-> - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60) & 路由递归修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
+> - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、**1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69) 与微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
 > - Desktop：Windows Electron 独立桌面客户端（`desktop/`，Electron 45 + `electron-builder` NSIS 一键安装器 x64，附带 `build/installer.nsh` 沙箱 ACL 授权与 `scripts/patch-pe-metadata.js`），须通过 `cd desktop && npm ci && npm test` 与 `desktop/build.ps1` 构建验证（含 `assets/jianqiao.ico` 与完整 PE VersionInfo）；历史 `v1.x~v2.3.1` Go 托盘能力归档于 `TC-DESK-01~10`。
@@ -80,6 +80,8 @@
 | TC-WEB-02 | Vue 3 网页端极简首屏、扫码与弹窗引导 | #59 / #60 | 移除常驻昵称/URL 框及 iOS 引导卡；QR 扫码轮询；`missing_invite` 弹窗填链接透传与 `need_nickname` 首次补昵称弹窗 | P0 |
 | TC-WEB-03 | Vue 3 网页端单/多项目自适应布局 | #59 / #60 | 桌面宽屏单项目隐藏左栏且顶栏保留设置/退出控制；多项目/管理员双栏自适应；移动端单项目直进聊天页 | P0 |
 | TC-WEB-04 | Vue 3 网页端安全 Markdown 防 XSS 与聊天交互 | #59 / #60 | `markdown-it` 禁用原始 HTML 与 `javascript:`/`data:`/`vbscript:` 链接；双侧头像、`@` 浮层胶囊、3 行折叠系统通知与主题 | P0 |
+| TC-WEB-05 | Vue 3 网页端 1:1 原版视觉骨架还原与设置页 | #67 / #69 | 顶栏、移动底栏 `.mobile-tabbar`（`消息/配置`）、桌面左侧底栏 `.sidebar-desktop-foot`、4 组独立配置页（`< 返回`/三态主题）与微信式 `+`/绿色发送栏 | P0 |
+| TC-WEB-06 | Vue 3 网页端微信式多会话置顶与新消息上浮 | #71 / #72 | 移除「全部/常用/不常用」Tab；多会话依次置顶 `A→B→C` 严格呈 `[C,B,A]` 且刷屏持久化，普通区新消息排最顶（在置顶区下），右键/悬停/长按可用 | P0 |
 
 ---
 
@@ -727,7 +729,7 @@
 
 ---
 
-### 10. 独立 Vue 3 + Vite 网页端（`web/`，Issue #59, #60, #62 & #63）
+### 10. 独立 Vue 3 + Vite 网页端（`web/`，Issue #59, #60, #62, #63, #67 & #71）
 
 #### TC-WEB-01：独立网页端 SPA 路由解析、生产构建结构与桌面端兼容（#59 / #62 / #63）
 - **前置条件**：检出 `web/`（`router.js`、`vite.config.js`），运行 `cd web && npm ci && npm test && npm run build`。
@@ -738,7 +740,7 @@
 - **预期结果**：
   1. 所有路由均正常解析无 `RangeError: Maximum call stack size exceeded` 无限重定向崩溃，未知路径安全回落 `/app`（zero console error）。
   2. `dist/index.html` 与打包资源统一采用 `/assets/...`（`base: '/'`、`assetsDir: 'assets'`），不依赖或冲突后端 `/static/` 路径。
-  3. 登录态稳定渲染 `.app-entry-wrap` / `.app-entry-card`、`430×590` 视口 `scrollWidth === clientWidth`（无横向溢出），登录后工作区暴露 `.chat-shell` 与 `#chatMessages` 选择器以兼容 Electron `window-mode.js`。
+  3. 登录态稳定渲染 `.app-entry-wrap` / `.app-entry-card`、`430×590` 视口 `scrollWidth === clientWidth`（无横向溢出），登录后工作区暴露 `#chatApp.chat-app.chat-shell` 与 `#msgList` 选择器以兼容 Electron `window-mode.js`。
 
 #### TC-WEB-02：网页端极简登录首屏、扫码二维码授权与弹窗式异常引导（#59 / PR #60）
 - **前置条件**：启动独立 Vue 网页端（代理 `/api` 至服务端，需含 `#IL0I5E` 准入细化接口）；分别准备未绑定测试手机号与正常账号/扫码环境。
@@ -757,7 +759,7 @@
   1. 验证普通单项目用户（`!isAdmin && rooms.length === 1`）在桌面宽屏与移动端视口登录后的界面结构与控制栏。
   2. 验证多项目用户或管理员（`isAdmin || rooms.length > 1`）在桌面宽屏与移动端视口下的会话切换与列表返回行为。
 - **预期结果**：
-  1. 桌面宽屏下，普通单项目用户自动隐藏左侧栏全宽展示聊天区（`showSidebar=false`），同时工作区顶部栏保留身份标识、通知授权、刷新、深浅主题切换与退出登录按钮（`showStandaloneControls=true`）；移动端单项目直进聊天页且不显示无效返回按钮。
+  1. 桌面宽屏下，普通单项目用户自动隐藏左侧栏全宽展示聊天区（`#chatApp.is-single-room-desktop`），同时点击顶栏右上角 `⋯`（`#openChatSettingsBtn`）仍可进入独立配置页切换主题或退出并返回聊天；移动端单项目直进聊天页且不显示无效返回按钮。
   2. 多项目用户或管理员桌面端显示左侧会话栏与右侧聊天区双栏布局；移动端默认显示会话列表并支持进房与返回切换。
 
 #### TC-WEB-04：网页端安全 Markdown 防 XSS 渲染与全量聊天交互能力（#59 / PR #60）
@@ -769,4 +771,26 @@
 - **预期结果**：
   1. `markdown-it` 配置 `html: false`，原始 HTML 作为纯文本安全转义，`validateLink` 仅允许 `https:|mailto:|tel:|/` 并剥离控制字符、外链强制 `rel="noopener noreferrer"`，`renderSafeMarkdown` 对 `@成员` 胶囊执行 `escapeHtml`。
   2. 双侧气泡头像区分 AI / 官方 / 普通成员，输入 `@` 过滤成员（排除 `system`/邮箱/URL），`system` 系统通知居中显示、超 3 行自动折叠支持展开/收起。
-  3. Vitest 全量单测（含 `markdown`、`mentions`、`systemNotice`、`onboarding`、`rooms`、`router`）100% 通过。
+  3. Vitest 全量单测（含 `markdown`、`mentions`、`systemNotice`、`onboarding`、`rooms`、`router`、`navigation`）100% 通过。
+
+#### TC-WEB-05：独立网页端 1:1 原版视觉骨架还原、4 组配置页与微信式输入栏（#67 / PR #69）
+- **前置条件**：分别准备移动端竖屏（`390×844`）与桌面端宽屏（`1280×800`）视口，核验 `App.vue`、`RoomSidebar.vue`、`SettingsView.vue`、`ChatWorkspace.vue` 与 `navigation.js`。
+- **操作步骤**：
+  1. 在移动端列表页检查顶栏标题与线性动作按钮、底部导航栏（`.mobile-tabbar`），切换底部「配置」Tab 查看 4 组微信风卡片设置页及浅/深/跟随系统三态主题开关。
+  2. 进入聊天详情页检查顶栏 `<` 返回（含其余会话未读胶囊 `#backUnreadBadge`）、绿点状态、右上角 `⋯`（进入配置页时检查左上 `< 返回`）以及底部输入栏 `#composerActionBtn` 与附件面板 `#attachPanel`。
+  3. 在桌面端多项目模式检查左侧底栏 `#sidebarDesktopFoot`（头像 + 文案 + 齿轮）与双栏结构。
+- **预期结果**：
+  1. 移动端首页顶栏居中显示「舰桥」配搜索与 `⊕` 按钮，底部常驻 `.mobile-tabbar`（「消息」带未读角标 +「配置」）；点击「配置」进入 `data-view="settings"`，保留 `.mobile-tabbar` 且隐藏 `#settingsBackBtn`，展示「账号与身份 / 消息与通知 / 外观主题 / 客户端与版本」4 组卡片，三态主题切换立即更新 `document.documentElement.dataset.theme`。
+  2. 聊天页顶栏展示 `<` 返回与 `⋯`，由 `⋯` 进配置页时显示 `#settingsBackBtn` 可返回聊天；底部空态展示圆形 `+`（点击展开「图片 / 视频 / 文件」三列 `#attachPanel`），输入字符（含 `@` 触发 `#mentionMenu`）立即切换绿色 `发送`（`data-mode="send"`）。
+  3. 桌面端多项目模式稳定显示左侧 `.sidebar-desktop-foot` 与双栏 `#chatApp.chat-app.chat-shell` + `#msgList`。
+
+#### TC-WEB-06：网页端移除常用/不常用与微信式多会话置顶、持久化及新消息上浮（#71 / PR #72）
+- **前置条件**：多会话已登录环境（至少包含 `A/B/C/D/E` 五个会话），核验 `rooms.js`、`RoomSidebar.vue` 与 `rooms.test.js`。
+- **操作步骤**：
+  1. 检查会话列表顶部与筛选区域，确认「全部 / 常用 / 不常用」分类 Tab 已彻底移除。
+  2. 在桌面端依次通过悬停图钉按钮（`.sidebar-item-pin`）与右键菜单（`.room-context-menu`）置顶会话 `A → B → C`，检查 DOM 顺序、置顶背景色/图钉标识后刷新页面；随后取消置顶 `B`、再次置顶 `B`。
+  3. 模拟普通区最旧会话（如 `E`）收到实时 SSE 新消息（或发送消息）后检查排序，并测试关键词搜索及移动端长按（`touchstart` -> `.room-action-sheet`）置顶交互。
+- **预期结果**：
+  1. 列表中不存在任何「全部 / 常用 / 不常用」Tab，默认按最新消息时间倒序展示全部未归档会话。
+  2. 依次置顶 `A → B → C` 后 DOM 顺序严格为 **`[C, B, A]`（后置顶排在早置顶上面）** 且具备置顶底色与 `.sidebar-pin-tag`；刷新页面后以 `{ version: 2, order }`（`localStorage['jianqiao_pinned_rooms_v1']`）保留 `[C, B, A]`；取消 `B` 后置顶区变 `[C, A]`、`B` 回普通区，再置顶 `B` 后变为 `[B, C, A]`。
+  3. 普通区会话收到新消息立即上浮至普通区第一名（严格位于置顶区 `[B, C, A]` 下方）；搜索匹配结果仍保持置顶区（后置顶在上）+ 普通区（新消息在上）；移动端长按弹出「置顶聊天 / 移出会话列表 / 取消」面板可正常置顶会话。
