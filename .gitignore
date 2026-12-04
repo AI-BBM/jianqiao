@@ -5,6 +5,8 @@ desktop/node_modules/
 desktop/dist/
 desktop/build/*
 !desktop/build/installer.nsh
+web/node_modules/
+web/dist/
 android/.gradle/
 android/build/
 android/app/build/
