@@ -3,10 +3,10 @@
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
 > - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）
-> - Windows 桌面托盘客户端客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）与单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）
+> - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)），以及 **`v2.4.0` 全新 Electron 独立桌面应用迁移**（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)）
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
-> - Desktop：Go 原生托盘客户端（`desktop/`），须通过 `go test ./...` 与 `desktop/build.ps1` 打包构建。
+> - Desktop：Windows Electron 独立桌面客户端（`desktop/`，Electron 45 + `electron-builder` portable x64，`v2.4.0` 起取代历史 Go 托盘 + 外置浏览器架构），须通过 `cd desktop && npm ci && npm test` 与 `desktop/build.ps1` 构建验证（含 `assets/jianqiao.ico` 与 PE VersionInfo）；历史 `v1.x~v2.3.1` Go 托盘能力归档于 `TC-DESK-01~10`。
 > - 安全基线：开源客户端源码严禁包含任何阿里云短信密钥或直连阿里云短信 API，所有验证码发送与校验一律走服务端 `https://chat.aibbm.cn`。
 
 ---
@@ -49,16 +49,23 @@
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
 | TC-REG-01 | Android 既有能力与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 | 零 `WebView`、无阿里云密钥/外网扫码依赖、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
-| TC-DESK-01 | Desktop 短信配置页与代理 | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发 | P0 |
-| TC-DESK-02 | Desktop 配置持久化与退出 | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除 | P0 |
-| TC-DESK-03 | Desktop 客户 SSE 与通知 | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理 | P0 |
-| TC-DESK-04 | Desktop 向后兼容与构建测试 | #6 / #24 | 单群 URL / 存量 `admin_password` 配置 100% 兼容、无阿里云密钥、`go test ./...` 与 Windows 打包 | P0 |
-| TC-DESK-05 | Desktop 扫码登录页与代理 | #14 | `setup_ui.go`「扫码登录」Tab、Go 回环代理 `/api/qr/*`（不暴露 `session_token`）及状态流转刷新 | P0 |
-| TC-DESK-06 | Desktop 扫码双角色落盘与 SSE | #14 | 管理员/客户双角色 `confirmed` 自动落盘（`X-Admin-Session`/`X-User-Session`）、`401` 引导及单测打包 | P0 |
-| TC-DESK-07 | Desktop 统一设置页入口精简 | #24 | `setup_ui.go` 移除「管理员密码」独立 Tab，保留扫码（推荐）/手机号验证码（自动分流）/单群 URL 三入口 | P0 |
-| TC-DESK-08 | Desktop `/api/sms/login` 按 `role` 自动落盘与隔离 | #24 | Go `/api/sms/login` 代理按 `role:"admin"\|"user"` 自动落盘、互斥清旧凭证、不透传 `session_token` | P0 |
-| TC-DESK-09 | Desktop 进程级单实例互斥与 IPC 唤醒 | #34 | 命名互斥锁拦截重复进程并通过 `signalTrayWindowByClass` / `wmAppActivate` 唤醒既有实例窗口后退出 | P0 |
-| TC-DESK-10 | Desktop `SingleWindowManager` 单窗口复用与防抖 | #34 | `EnumWindows` 精确识别 `--app` 窗口（不误触普通浏览器标签页），`1.5s` 冷却防抖且不重复弹出多窗口 | P0 |
+| TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
+| TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
+| TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
+| TC-DESK-04 | Desktop 向后兼容与构建测试（v1.x~v2.3.1 历史） | #6 / #24 | 单群 URL / 存量 `admin_password` 配置 100% 兼容、无阿里云密钥、`go test ./...` 与 Windows 打包（v2.4.0 取代） | P0 |
+| TC-DESK-05 | Desktop 扫码登录页与代理（v1.x~v2.3.1 历史） | #14 | `setup_ui.go`「扫码登录」Tab、Go 回环代理 `/api/qr/*`（不暴露 `session_token`）及状态流转刷新（v2.4.0 取代） | P0 |
+| TC-DESK-06 | Desktop 扫码双角色落盘与 SSE（v1.x~v2.3.1 历史） | #14 | 管理员/客户双角色 `confirmed` 自动落盘（`X-Admin-Session`/`X-User-Session`）、`401` 引导及单测打包（v2.4.0 取代） | P0 |
+| TC-DESK-07 | Desktop 统一设置页入口精简（v2.1~v2.3.1 历史） | #24 | `setup_ui.go` 移除「管理员密码」独立 Tab，保留扫码（推荐）/手机号验证码（自动分流）/单群 URL 三入口（v2.4.0 取代） | P0 |
+| TC-DESK-08 | Desktop `/api/sms/login` 按 `role` 自动落盘与隔离（v2.1~v2.3.1 历史） | #24 | Go `/api/sms/login` 代理按 `role:"admin"\|"user"` 自动落盘、互斥清旧凭证、不透传 `session_token`（v2.4.0 取代） | P0 |
+| TC-DESK-09 | Desktop 进程级单实例互斥与 IPC 唤醒（v2.3.x 历史） | #34 | 命名互斥锁拦截重复进程并通过 `signalTrayWindowByClass` / `wmAppActivate` 唤醒既有实例窗口后退出（v2.4.0 由 `TC-DESK-13` 覆盖） | P0 |
+| TC-DESK-10 | Desktop `SingleWindowManager` 单窗口复用与防抖（v2.3.x 历史） | #34 | `EnumWindows` 精确识别 `--app` 窗口（不误触普通浏览器标签页），`1.5s` 冷却防抖且不重复弹出多窗口（v2.4.0 由 `TC-DESK-13` 覆盖） | P0 |
+| TC-DESK-11 | Electron 安全隔离、受控预加载与权限白名单 | #44 | `contextIsolation/sandbox/webSecurity` 开启、`nodeIntegration` 关闭、`preload.js` 冻结最小桥接、`isTrustedMainSender` 与权限校验 | P0 |
+| TC-DESK-12 | Electron 同源导航限制、外链路由与危险协议拦截 | #44 | 仅放行 `https://chat.aibbm.cn` 与 `about:blank`/内置 `offline.html`；第三方 `http(s)` 外开；阻断 `file/javascript/vbscript/data/cmd` | P0 |
+| TC-DESK-13 | Electron 独立窗口、单实例互斥与通知聚焦闪烁 | #44 | `AppUserModelId` 独立任务栏图标、`requestSingleInstanceLock` 唤醒前置、`Notification` 钩子触发任务栏闪烁与点击聚焦 | P0 |
+| TC-DESK-14 | Electron 原生托盘、关闭驻留与自启动持久化 | #44 | 中文托盘菜单（打开/检查更新/开机自启动/退出）、关闭窗口隐藏驻留、`config.json` 原子写入与 `PORTABLE_EXECUTABLE_FILE` 自启联动 | P0 |
+| TC-DESK-15 | Electron 窗口几何记忆与断屏居中回落 | #44 | 防抖保存 `window-state.json`（含最大化还原尺寸）、最小尺寸钳制 `420×560`、副屏拔除/JSON 损坏自动居中回落主屏 | P0 |
+| TC-DESK-16 | Electron 会话持久化与离线兜底重试页 | #44 | 默认 `userData` 分区持久化登录态免重登；主框架断网加载内置 `offline.html` 展示中文故障详情与「重新连接」恢复 | P0 |
+| TC-DESK-17 | Electron 自动更新（256MB 限额+SHA-256）、CLI 与构建验签 | #44 | SemVer 检查、`https`/本机 URL 校验、`256MB` 上限 + SHA-256 校验与 `.old` 原子替换回滚、`--version` 退出 `0`、`npm test` 与 `build.ps1` | P0 |
 
 ---
 
@@ -429,7 +436,7 @@
 
 ---
 
-### 8. Windows 桌面托盘客户端短信验证码、扫码与统一登录（Issue #6, #14 & #24）
+### 8. Windows 桌面托盘客户端历史基线（v1.x ~ v2.3.1 Go 架构，Issue #6, #14, #24 & #34；v2.4.0 起由第 9 节 Electron 用例取代）
 
 #### TC-DESK-01：本地配置页「客户手机验证码登录」与 Go 转发代理
 - **前置条件**：运行桌面端进入本地配置页（`desktop/setup_ui.go`）。
@@ -530,3 +537,85 @@
 - **预期结果**：
   1. 首次启动触发异步句柄捕获，冷却窗口内重复点击返回 `windowActionDebounced` 而不重复启动浏览器进程；已有窗口最小化/后台时通过 `ShowWindow(SW_RESTORE/SW_SHOW)` + `SetForegroundWindow`（必要时 `AttachThreadInput`）直接前置复用，不额外弹出新窗口。
   2. `isStandaloneBrowserAppTitle` 严格过滤普通多标签浏览器后缀，**绝不误激活或干扰用户常规浏览器窗口**；`EnumWindows` 复用单一包级回调指针，高频调用零回调槽位泄漏。
+
+---
+
+### 9. Windows Electron 独立桌面客户端（v2.4.0，Issue #44 / PR #46）
+
+#### TC-DESK-11：Electron 渲染进程安全隔离、受控预加载与权限白名单（#44）
+- **前置条件**：已构建或运行 `desktop/` Electron 应用（`src/main.js`、`src/preload.js`）。
+- **操作步骤**：
+  1. 审计 `BrowserWindow` `webPreferences` 配置与 `preload.js` 暴露的 `contextBridge` 接口。
+  2. 审计主进程 IPC 监听器（`jianqiao:notify-incoming`、`jianqiao:notify-click`、`jianqiao:retry-connect`）的 `isTrustedMainSender` 校验逻辑。
+  3. 审计 `session.defaultSession.setPermissionRequestHandler` 对网页权限请求的授权边界。
+- **预期结果**：
+  1. `webPreferences` 严格启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`。
+  2. `preload.js` 仅通过 `contextBridge.exposeInMainWorld('jianqiaoDesktop', Object.freeze({ getVersion, notifyIncoming, notifyClick, retryConnect }))` 暴露冻结最小桥接，**绝不暴露 `ipcRenderer`、Node API 或文件系统权限**。
+  3. `isTrustedMainSender` 校验 `event.sender === mainWindow.webContents` 且 `senderFrame.url` 必须同源允许（仅 `jianqiao:retry-connect` 额外允许 `allowOffline: true` 且严格限定精确匹配的 `offline.html`）；权限请求仅对同源 `https://chat.aibbm.cn` 放行 `notifications`、`media`、`clipboard-read`、`clipboard-sanitized-write`。
+
+#### TC-DESK-12：同源导航限制、外部链接路由与危险协议拦截（#44）
+- **前置条件**：应用主窗口加载 `https://chat.aibbm.cn/app`，准备同源跳转、第三方 `http(s)` 链接、子域/非 HTTPS 链接与危险伪协议测试输入。
+- **操作步骤**：
+  1. 运行 `navigation-policy.test.js` 并审计 `mainWindow.webContents.setWindowOpenHandler` 与 `will-navigate` 处理流程。
+  2. 验证同源 URL（如 `https://chat.aibbm.cn/r/abc123?tab=1`、`https://chat.aibbm.cn/admin`）、`about:blank` 与精确内置 `offline.html`（含 query 参数）。
+  3. 验证第三方 `http(s)` 链接（如 `https://github.com/AI-BBM/jianqiao`、不同协议 `http://chat.aibbm.cn/app`、不同子域 `https://docs.aibbm.cn/guide`）。
+  4. 验证危险协议与畸形输入：`file:///C:/Windows/System32/cmd.exe`、`file:///C:/evil/offline.html`、`javascript:alert(1)`、`vbscript:msgbox(1)`、`data:text/html,...`、`cmd://whoami`、`ms-msdt:/id`、`ftp://...`、空串与非法 URL。
+- **预期结果**：
+  1. 仅允许 `https://chat.aibbm.cn` 同源及 `about:blank` 在应用窗口内加载；`will-navigate` 对 `file://` 仅额外放行路径严格等于 `src/offline.html` 的本地兜底页。
+  2. 第三方 `http(s)` 链接（含弹窗 `window.open` 与页面导航）均阻止在 Electron 窗口内加载，并经 `isSafeExternalUrl` 校验后交由 `shell.openExternal` 调用系统默认浏览器打开。
+  3. 所有非 `http(s)` 危险协议与无效 URL 一律返回 `action: 'block'` 并彻底拦截，不触发任何本地文件执行或跨协议拉起。
+
+#### TC-DESK-13：独立应用窗口、进程单实例互斥与消息通知闪烁聚焦（#44）
+- **前置条件**：Windows 桌面环境（支持任务栏 `AppUserModelId` 分组与窗口闪烁）。
+- **操作步骤**：
+  1. 启动 `jianqiao-desktop.exe`，检查独立应用窗口标题（`舰桥 (Jianqiao Desktop)`）、内嵌 `jianqiao.ico` 图标、任务栏独立分组（`cn.aibbm.jianqiao.desktop`）与极简中文菜单/右键菜单。
+  2. 最小化或隐藏主窗口至后台后，再次双击启动第二个 `jianqiao-desktop.exe` 实例。
+  3. 窗口失焦或隐藏状态下，验证 `installNotificationBridge` 拦截同源页 `new Notification(...)` 后的任务栏闪烁（`flashFrame(true)`）及点击通知恢复聚焦（`showAndFocusMainWindow` + `flashFrame(false)`）。
+- **预期结果**：
+  1. 应用以独立 VS Code 风格桌面窗口运行，彻底脱离外置浏览器 `--app` 模式与普通多标签浏览器干扰。
+  2. 第二实例因 `app.requestSingleInstanceLock()` 失败立即退出，首实例触发 `second-instance` 事件调用 `showAndFocusMainWindow()` 恢复、显示并前置唯一主窗口。
+  3. 后台收到网页通知自动闪烁任务栏提醒，点击通知或窗口重新获得焦点时自动停止闪烁并置前。
+
+#### TC-DESK-14：原生系统托盘、关闭隐藏驻留与开机自启动持久化（#44）
+- **前置条件**：应用正常启动运行；核验 `tray.js`、`config.js` 及 `config-and-tray.test.js`。
+- **操作步骤**：
+  1. 悬停并右键系统托盘图标，核对托盘提示文案与中文右键菜单项。
+  2. 点击主窗口右上角关闭（`×`）按钮，观察托盘驻留状态；随后左键单击/双击托盘图标或点击「打开舰桥」。
+  3. 勾选/取消勾选「开机自启动」，核验 `%APPDATA%\...\config.json` 原子写入、`PORTABLE_EXECUTABLE_FILE` 路径解析及 Windows `setLoginItemSettings` 联动。
+  4. 点击托盘菜单「退出舰桥」，确认进程完整退出。
+- **预期结果**：
+  1. 托盘 Tooltip 为 `舰桥 (Jianqiao Desktop) v<version>`，右键菜单依次包含「打开舰桥」「检查更新 (v<version>)」「开机自启动」（复选框）、分隔线与「退出舰桥」。
+  2. 非退出状态点击关闭按钮时 `shouldHideInsteadOfQuit` 返回 `true` 并阻止退出（`event.preventDefault(); mainWindow.hide()`），单击/双击托盘或点击「打开舰桥」立即恢复窗口；仅点击「退出舰桥」置 `isQuitting = true` 并彻底退出。
+  3. `config.js` 通过 `.tmp` 原子重命名持久化 `serverUrl` 与 `autoStart`（坏 JSON 安全回落默认值），打包便携版优先使用 `PORTABLE_EXECUTABLE_FILE` 注册开机自启。
+
+#### TC-DESK-15：窗口位置尺寸持久化与多屏断屏/损坏配置安全回落（#44）
+- **前置条件**：核验 `window-state.js` 与 `window-state.test.js`。
+- **操作步骤**：
+  1. 调整窗口大小、位置或最大化后关闭并重启应用，观察恢复的窗口位置尺寸。
+  2. 模拟保存的尺寸小于最小限制（如 `150×200`）或超出屏幕工作区。
+  3. 模拟曾在副屏（如 `x=2100`）保存位置后拔除副屏（仅剩主屏 `0..1920`），以及 `window-state.json` 缺失或内容损坏的场景。
+- **预期结果**：
+  1. 窗口移动/缩放防抖（`250ms`）及关闭前即时保存 `x`/`y`/`width`/`height`/`isMaximized`（最大化时取 `getNormalBounds()`）至 `window-state.json`。
+  2. 宽高钳制在最小 `420×560` 至主屏工作区尺寸之间；若保存区域与任意在线显示器重叠满足 `>= 120×80` 则精确恢复，否则自动在主屏居中回落默认 `1180×780`，JSON 缺失或损坏时零崩溃安全回落。
+
+#### TC-DESK-16：持久会话登录态与内置离线兜底页重试（#44）
+- **前置条件**：应用连接 `https://chat.aibbm.cn/app`。
+- **操作步骤**：
+  1. 在独立窗口内使用扫码或手机号短信验证码登录舰桥后，彻底退出并重新启动桌面应用。
+  2. 断开网络或阻断目标域名后启动/刷新应用，观察 `did-fail-load` 触发行为与界面展示。
+  3. 恢复网络后点击离线页面「重新连接」按钮。
+- **预期结果**：
+  1. Cookie 与 WebStorage 持久化保存在应用 `userData` 目录，重启后无需重新登录。
+  2. 主框架网络加载失败（非 `errorCode === -3` 主动中止、非子框架、非 `file://`）自动加载内置 `src/offline.html`，通过 query 展示目标地址与失败原因并显示「重新连接」按钮。
+  3. 点击「重新连接」通过受控桥接 `window.jianqiaoDesktop.retryConnect()` 触发主进程重新加载 `https://chat.aibbm.cn/app` 恢复使用。
+
+#### TC-DESK-17：桌面端自动更新（256 MB 限额 + SHA-256 校验）、CLI 与构建验签（#44）
+- **前置条件**：核验 `updater.js`、`updater.test.js`、`build.ps1` 及发布产物 `jianqiao-desktop.exe`。
+- **操作步骤**：
+  1. 运行 `cd desktop && npm ci && npm test`，核验 SemVer 比较、URL 白名单（仅允许 `https:` 或 `127.0.0.1`/`localhost`）、64 位 `sha256` 格式校验、`256 MB` 下载上限、篡改包拦截、原子替换与 `.old`/`.tmp` 清理全部单测。
+  2. 执行 `.\desktop\build.ps1 -Version "2.4.0"` 与 GitHub Release 发布流水线，检查生成的 `jianqiao-desktop.exe`、`webchat-desktop.exe` 与 `desktop-version.json`。
+  3. 在 Windows 环境对正式发布的 `jianqiao-desktop.exe` 执行 `--version` 检查与启动冒烟测试，并审计仓库零秘密红线。
+- **预期结果**：
+  1. `npm test` 全部单元测试通过（含 `config-and-tray`、`navigation-policy`、`updater`、`window-state` 13 项用例）；`downloadAndVerify` 拒绝超 `256 MB`、空包或 SHA-256 不匹配文件并清理临时文件；`atomicReplaceExecutable` 替换失败自动从 `.old` 回滚，重启 3 秒后自动清理 `.old` 与残留 `.tmp`。
+  2. `jianqiao-desktop.exe` 与 `webchat-desktop.exe` SHA-256 完全一致，内嵌 `jianqiao.ico` 与 PE VersionInfo（`ProductName=舰桥 (Jianqiao Desktop)`、`FileVersion=2.4.0`、`ProductVersion=2.4.0`、`OriginalFilename=jianqiao-desktop.exe`）；`desktop-version.json` 字段完整且 `sha256` 匹配。
+  3. `jianqiao-desktop.exe --version` 返回退出码 `0` 且输出 `2.4.0`；正式安装包冷启动正常、无缺 DLL/弹窗报错；仓库零签名密钥/阿里云密钥泄漏。
