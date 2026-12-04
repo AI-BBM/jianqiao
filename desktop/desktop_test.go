@@ -264,8 +264,8 @@ func TestListenerRoomModeSSE(t *testing.T) {
 }
 
 func TestDesktopBrandJianqiaoAndVersion(t *testing.T) {
-	if Version != "2.0.0" {
-		t.Fatalf("desktop Version = %q, want 2.0.0", Version)
+	if Version != "2.1.0" {
+		t.Fatalf("desktop Version = %q, want 2.1.0", Version)
 	}
 	if !strings.Contains(setupHTML, "<title>舰桥 · PC 托盘提醒设置</title>") || !strings.Contains(setupHTML, "<h1>舰桥 · PC 托盘提醒设置</h1>") {
 		t.Fatalf("setupHTML missing 舰桥 branding")
@@ -273,11 +273,14 @@ func TestDesktopBrandJianqiaoAndVersion(t *testing.T) {
 	if strings.Contains(setupHTML, "项目沟通室") {
 		t.Fatalf("setupHTML still contains legacy brand string 项目沟通室")
 	}
-	if !strings.Contains(setupHTML, "客户手机验证码登录") {
-		t.Fatalf("setupHTML missing 客户手机验证码登录 tab")
+	if !strings.Contains(setupHTML, "手机号验证码登录") {
+		t.Fatalf("setupHTML missing 手机号验证码登录 tab")
 	}
 	if !strings.Contains(setupHTML, "手机扫码登录") {
 		t.Fatalf("setupHTML missing 手机扫码登录 tab")
+	}
+	if strings.Contains(setupHTML, "adminPwd") || strings.Contains(setupHTML, "管理后台密码") {
+		t.Fatalf("setupHTML must not contain legacy admin password input")
 	}
 }
 
@@ -881,5 +884,99 @@ func TestListenerAdminModeXAdminSessionAndExpired(t *testing.T) {
 	case <-expiredCalled:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("expected onAuthExpired callback for expired admin session token")
+	}
+}
+
+func TestSetupServerSmsLoginAdminRoleAndSessionIsolation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if r.URL.Path != "/api/users/sms/login" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Phone string `json:"phone"`
+			Code  string `json:"code"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Phone == "15000002747" && body.Code == "654321" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":            true,
+				"role":          "admin",
+				"session_token": "adm_sms_secret_tok_210",
+				"staff_name":    "小旭",
+				"phone_masked":  "150****2747",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":            true,
+			"role":          "user",
+			"created":       false,
+			"session_token": "usr_sms_secret_tok_210",
+			"user": map[string]any{
+				"user_id":      "u_210",
+				"phone_masked": "138****8000",
+				"nickname":     "客户甲",
+			},
+		})
+	}))
+	defer upstream.Close()
+
+	initial := DefaultConfig()
+	initial.Mode = ModeUser
+	initial.UserSessionToken = "old_stale_user_tok"
+
+	var applied Config
+	srv, err := StartSetupServer(initial, func(c Config) error {
+		applied = c
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StartSetupServer: %v", err)
+	}
+
+	// 1. Admin phone SMS login -> switches to ModeAdmin, sets AdminSessionToken, clears stale UserSessionToken
+	respAdm, err := http.Post(srv.URL()+"/api/sms/login", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q,"phone":"15000002747","code":"654321","sound_enabled":true,"auto_start":true}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("admin sms login failed: %v", err)
+	}
+	rawAdm, _ := io.ReadAll(respAdm.Body)
+	_ = respAdm.Body.Close()
+	if respAdm.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for admin sms login, got %d body=%s", respAdm.StatusCode, string(rawAdm))
+	}
+	if strings.Contains(string(rawAdm), "adm_sms_secret_tok_210") || strings.Contains(string(rawAdm), "session_token") {
+		t.Fatalf("admin session_token must NEVER be leaked to browser: %s", string(rawAdm))
+	}
+	if applied.Mode != ModeAdmin || applied.AdminSessionToken != "adm_sms_secret_tok_210" ||
+		applied.AdminStaffName != "小旭" || applied.IgnoreStaffName != "小旭" || applied.AdminPhoneMasked != "150****2747" {
+		t.Fatalf("unexpected applied admin SMS config: %+v", applied)
+	}
+	if applied.UserSessionToken != "" {
+		t.Fatalf("expected stale UserSessionToken cleared on admin SMS login, got %q", applied.UserSessionToken)
+	}
+
+	// 2. Customer phone SMS login -> switches to ModeUser, sets UserSessionToken, clears stale AdminSessionToken
+	respUsr, err := http.Post(srv.URL()+"/api/sms/login", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"server_url":%q,"phone":"13800138000","code":"123456","sound_enabled":true,"auto_start":false}`, upstream.URL)))
+	if err != nil {
+		t.Fatalf("user sms login failed: %v", err)
+	}
+	rawUsr, _ := io.ReadAll(respUsr.Body)
+	_ = respUsr.Body.Close()
+	if respUsr.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for user sms login, got %d body=%s", respUsr.StatusCode, string(rawUsr))
+	}
+	if strings.Contains(string(rawUsr), "usr_sms_secret_tok_210") || strings.Contains(string(rawUsr), "session_token") {
+		t.Fatalf("user session_token must NEVER be leaked to browser: %s", string(rawUsr))
+	}
+	if applied.Mode != ModeUser || applied.UserSessionToken != "usr_sms_secret_tok_210" ||
+		applied.UserID != "u_210" || applied.UserPhoneMasked != "138****8000" {
+		t.Fatalf("unexpected applied user SMS config: %+v", applied)
+	}
+	if applied.AdminSessionToken != "" {
+		t.Fatalf("expected stale AdminSessionToken cleared on user SMS login, got %q", applied.AdminSessionToken)
 	}
 }

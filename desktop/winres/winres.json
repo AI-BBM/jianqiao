@@ -9,7 +9,7 @@
       "0409": {
         "identity": {
           "name": "AI-BBM.JianqiaoDesktop",
-          "version": "2.0.0.0"
+          "version": "2.1.0.0"
         },
         "description": "Jianqiao Desktop Client",
         "minimum-os": "win7",
@@ -33,31 +33,31 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "2.0.0.0",
-          "product_version": "2.0.0.0"
+          "file_version": "2.1.0.0",
+          "product_version": "2.1.0.0"
         },
         "info": {
           "0409": {
             "Comments": "Open-source Windows system-tray desktop client for Jianqiao (MIT License)",
             "CompanyName": "AI-BBM",
             "FileDescription": "Jianqiao Desktop Client",
-            "FileVersion": "2.0.0.0",
+            "FileVersion": "2.1.0.0",
             "InternalName": "jianqiao-desktop",
             "LegalCopyright": "Copyright (c) 2026 AI-BBM Contributors",
             "OriginalFilename": "jianqiao-desktop.exe",
             "ProductName": "舰桥 (Jianqiao Desktop)",
-            "ProductVersion": "2.0.0.0"
+            "ProductVersion": "2.1.0.0"
           },
           "0804": {
             "Comments": "舰桥开源 Windows 桌面托盘客户端（MIT 开源协议）",
             "CompanyName": "AI-BBM",
             "FileDescription": "Jianqiao Desktop Client",
-            "FileVersion": "2.0.0.0",
+            "FileVersion": "2.1.0.0",
             "InternalName": "jianqiao-desktop",
             "LegalCopyright": "Copyright (c) 2026 AI-BBM Contributors",
             "OriginalFilename": "jianqiao-desktop.exe",
             "ProductName": "舰桥 (Jianqiao Desktop)",
-            "ProductVersion": "2.0.0.0"
+            "ProductVersion": "2.1.0.0"
           }
         }
       }

@@ -21,7 +21,7 @@ type pendingQrSession struct {
 }
 
 // SetupServer exposes a tiny loopback-only HTML settings page so users can configure
-// QR login / customer SMS login / room URL / admin mode with zero CLI and no browser CORS issues.
+// QR login / unified phone SMS login (auto admin/user role) / room URL with zero CLI and no browser CORS issues.
 type SetupServer struct {
 	mu         sync.RWMutex
 	cfg        Config
@@ -90,19 +90,20 @@ func (s *SetupServer) handleGet(w http.ResponseWriter, _ *http.Request) {
 	c := s.cfg
 	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mode":              c.Mode,
-		"server_url":        c.ServerURL,
-		"room_url":          c.RoomURL,
-		"has_password":      c.AdminPassword != "" || c.AdminSessionToken != "",
-		"has_admin_session": c.AdminSessionToken != "",
-		"admin_staff_name":  c.AdminStaffName,
-		"ignore_staff_name": c.IgnoreStaffName,
-		"has_user_session":  c.UserSessionToken != "",
-		"user_phone_masked": c.UserPhoneMasked,
-		"user_nickname":     c.UserNickname,
-		"sound_enabled":     c.SoundEnabled,
-		"auto_start":        c.AutoStart,
-		"is_ready":          c.IsReady(),
+		"mode":               c.Mode,
+		"server_url":         c.ServerURL,
+		"room_url":           c.RoomURL,
+		"has_password":       c.AdminPassword != "" || c.AdminSessionToken != "",
+		"has_admin_session":  c.AdminSessionToken != "",
+		"admin_staff_name":   c.AdminStaffName,
+		"admin_phone_masked": c.AdminPhoneMasked,
+		"ignore_staff_name":  c.IgnoreStaffName,
+		"has_user_session":   c.UserSessionToken != "",
+		"user_phone_masked":  c.UserPhoneMasked,
+		"user_nickname":      c.UserNickname,
+		"sound_enabled":      c.SoundEnabled,
+		"auto_start":         c.AutoStart,
+		"is_ready":           c.IsReady(),
 	})
 }
 
@@ -131,7 +132,9 @@ func (s *SetupServer) handlePost(w http.ResponseWriter, r *http.Request) {
 	if in.AdminPassword != "" {
 		next.AdminPassword = in.AdminPassword
 	}
-	next.IgnoreStaffName = strings.TrimSpace(in.IgnoreStaffName)
+	if strings.TrimSpace(in.IgnoreStaffName) != "" {
+		next.IgnoreStaffName = strings.TrimSpace(in.IgnoreStaffName)
+	}
 	next.SoundEnabled = in.SoundEnabled
 	next.AutoStart = in.AutoStart
 
@@ -139,9 +142,9 @@ func (s *SetupServer) handlePost(w http.ResponseWriter, r *http.Request) {
 		next.Mode = ModeRoom
 	}
 	if !next.IsReady() {
-		msg := "请填写完整的聊天室永久链接或管理密码"
-		if next.Mode == ModeUser {
-			msg = "请先通过手机号获取短信验证码或手机扫码完成登录"
+		msg := "请填写完整的聊天室永久链接或先完成扫码/验证码登录"
+		if next.Mode == ModeUser || next.Mode == ModeAdmin {
+			msg = "请先通过手机号验证码或手机扫码完成登录"
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": msg})
 		return
@@ -325,6 +328,7 @@ func (s *SetupServer) handleQrStatus(w http.ResponseWriter, r *http.Request) {
 		DisplayName  string `json:"display_name"`
 		SessionToken string `json:"session_token"`
 		StaffName    string `json:"staff_name"`
+		PhoneMasked  string `json:"phone_masked"`
 		Error        string `json:"error"`
 		User         struct {
 			UserID      string `json:"user_id"`
@@ -391,18 +395,30 @@ func (s *SetupServer) handleQrStatus(w http.ResponseWriter, r *http.Request) {
 				staff = displayName
 			}
 			next.AdminStaffName = staff
-			if strings.TrimSpace(next.IgnoreStaffName) == "" && staff != "" {
+			next.AdminPhoneMasked = strings.TrimSpace(parsed.PhoneMasked)
+			if staff != "" {
 				next.IgnoreStaffName = staff
 			}
+			next.UserSessionToken = ""
+			next.UserID = ""
+			next.UserPhoneMasked = ""
+			next.UserNickname = ""
 			if displayName == "" {
 				displayName = next.DisplayAdminIdentity()
 			}
 		} else {
+			role = "user"
 			next.Mode = ModeUser
 			next.UserSessionToken = tok
 			next.UserID = strings.TrimSpace(parsed.User.UserID)
 			next.UserPhoneMasked = strings.TrimSpace(parsed.User.PhoneMasked)
+			if next.UserPhoneMasked == "" {
+				next.UserPhoneMasked = strings.TrimSpace(parsed.PhoneMasked)
+			}
 			next.UserNickname = strings.TrimSpace(parsed.User.Nickname)
+			next.AdminSessionToken = ""
+			next.AdminStaffName = ""
+			next.AdminPhoneMasked = ""
 			if displayName == "" {
 				displayName = next.DisplayUserIdentity()
 			}
@@ -552,7 +568,10 @@ func (s *SetupServer) handleSmsLogin(w http.ResponseWriter, r *http.Request) {
 
 	var parsed struct {
 		OK           bool   `json:"ok"`
+		Role         string `json:"role"`
 		SessionToken string `json:"session_token"`
+		StaffName    string `json:"staff_name"`
+		PhoneMasked  string `json:"phone_masked"`
 		Error        string `json:"error"`
 		Code         string `json:"code"`
 		User         struct {
@@ -570,10 +589,19 @@ func (s *SetupServer) handleSmsLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	role := strings.ToLower(strings.TrimSpace(parsed.Role))
+	if role != "admin" {
+		role = "user"
+	}
+
 	tok := strings.TrimSpace(parsed.SessionToken)
 	if tok == "" {
+		wantedCookie := "webchat_user_session"
+		if role == "admin" {
+			wantedCookie = "webchat_admin_session"
+		}
 		for _, c := range resp.Cookies() {
-			if c.Name == "webchat_user_session" && strings.TrimSpace(c.Value) != "" {
+			if c.Name == wantedCookie && strings.TrimSpace(c.Value) != "" {
 				tok = strings.TrimSpace(c.Value)
 				break
 			}
@@ -585,14 +613,36 @@ func (s *SetupServer) handleSmsLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	next := prev
-	next.Mode = ModeUser
 	next.ServerURL = serverURL
-	next.UserSessionToken = tok
-	next.UserID = strings.TrimSpace(parsed.User.UserID)
-	next.UserPhoneMasked = strings.TrimSpace(parsed.User.PhoneMasked)
-	next.UserNickname = strings.TrimSpace(parsed.User.Nickname)
 	next.SoundEnabled = in.SoundEnabled
 	next.AutoStart = in.AutoStart
+
+	if role == "admin" {
+		next.Mode = ModeAdmin
+		next.AdminSessionToken = tok
+		staff := strings.TrimSpace(parsed.StaffName)
+		next.AdminStaffName = staff
+		next.AdminPhoneMasked = strings.TrimSpace(parsed.PhoneMasked)
+		if staff != "" {
+			next.IgnoreStaffName = staff
+		}
+		next.UserSessionToken = ""
+		next.UserID = ""
+		next.UserPhoneMasked = ""
+		next.UserNickname = ""
+	} else {
+		next.Mode = ModeUser
+		next.UserSessionToken = tok
+		next.UserID = strings.TrimSpace(parsed.User.UserID)
+		next.UserPhoneMasked = strings.TrimSpace(parsed.User.PhoneMasked)
+		if next.UserPhoneMasked == "" {
+			next.UserPhoneMasked = strings.TrimSpace(parsed.PhoneMasked)
+		}
+		next.UserNickname = strings.TrimSpace(parsed.User.Nickname)
+		next.AdminSessionToken = ""
+		next.AdminStaffName = ""
+		next.AdminPhoneMasked = ""
+	}
 
 	if err := s.onApply(next); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -600,8 +650,21 @@ func (s *SetupServer) handleSmsLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.UpdateConfig(next)
 
+	// Security: NEVER expose session_token in browser response!
+	if role == "admin" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"role":         "admin",
+			"staff_name":   next.AdminStaffName,
+			"phone_masked": next.AdminPhoneMasked,
+			"display_name": next.DisplayAdminIdentity(),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
+		"ok":           true,
+		"role":         "user",
+		"display_name": next.DisplayUserIdentity(),
 		"user": map[string]any{
 			"user_id":      next.UserID,
 			"phone_masked": next.UserPhoneMasked,
@@ -615,12 +678,22 @@ func (s *SetupServer) handleUserLogout(w http.ResponseWriter, r *http.Request) {
 	prev := s.cfg
 	s.mu.RUnlock()
 
+	serverURL := normalizeServerURL(prev.ServerURL, DefaultServerURL)
 	if prev.UserSessionToken != "" {
-		serverURL := normalizeServerURL(prev.ServerURL, DefaultServerURL)
 		if req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, serverURL+"/api/users/logout", strings.NewReader("{}")); err == nil {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-User-Session", prev.UserSessionToken)
 			req.Header.Set("Cookie", "webchat_user_session="+prev.UserSessionToken)
+			if resp, rerr := s.httpClient.Do(req); rerr == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+	if prev.AdminSessionToken != "" {
+		if req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, serverURL+"/api/admin/logout", strings.NewReader("{}")); err == nil {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Admin-Session", prev.AdminSessionToken)
+			req.Header.Set("Cookie", "webchat_admin_session="+prev.AdminSessionToken)
 			if resp, rerr := s.httpClient.Do(req); rerr == nil {
 				_ = resp.Body.Close()
 			}
@@ -632,6 +705,9 @@ func (s *SetupServer) handleUserLogout(w http.ResponseWriter, r *http.Request) {
 	next.UserID = ""
 	next.UserPhoneMasked = ""
 	next.UserNickname = ""
+	next.AdminSessionToken = ""
+	next.AdminStaffName = ""
+	next.AdminPhoneMasked = ""
 	if err := s.onApply(next); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -652,16 +728,17 @@ const setupHTML = `<!doctype html>
 <title>舰桥 · PC 托盘提醒设置</title>
 <style>
   body { margin:0; font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:#f3f5f8; color:#0f172a; padding:24px; }
-  .card { max-width:540px; margin:0 auto; background:#fff; border:1px solid #e5e9f0; border-radius:16px; padding:24px; box-shadow:0 8px 24px rgba(15,23,42,.06); }
+  .card { max-width:520px; margin:0 auto; background:#fff; border:1px solid #e5e9f0; border-radius:16px; padding:24px; box-shadow:0 8px 24px rgba(15,23,42,.06); }
   h1 { font-size:18px; margin:0 0 6px; }
   .sub { font-size:13px; color:#64748b; margin:0 0 18px; line-height:1.5; }
-  .tabs { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-bottom:16px; }
-  .tab { padding:8px 4px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc; cursor:pointer; font-weight:600; font-size:12px; color:#475569; text-align:center; }
+  .tabs { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; margin-bottom:16px; }
+  .tab { padding:9px 6px; border-radius:10px; border:1px solid #e2e8f0; background:#f8fafc; cursor:pointer; font-weight:600; font-size:12px; color:#475569; text-align:center; }
   .tab.active { background:#f0fdfa; border-color:#0f766e; color:#0f766e; }
   .field { margin-bottom:12px; }
   label { display:block; font-size:12px; font-weight:600; color:#475569; margin-bottom:5px; }
-  input[type=text], input[type=password], input[type=tel] { width:100%; box-sizing:border-box; padding:9px 12px; border:1px solid #cbd5e1; border-radius:10px; font-size:14px; outline:none; }
+  input[type=text], input[type=tel] { width:100%; box-sizing:border-box; padding:9px 12px; border:1px solid #cbd5e1; border-radius:10px; font-size:14px; outline:none; }
   input:focus { border-color:#0f766e; }
+  .hint { font-size:12px; color:#64748b; margin:0 0 12px; line-height:1.5; }
   .row { display:flex; gap:8px; align-items:center; }
   .row input { flex:1; }
   .btn-sms { white-space:nowrap; padding:9px 14px; border:none; border-radius:10px; background:#0f766e; color:#fff; font-size:13px; font-weight:600; cursor:pointer; }
@@ -691,9 +768,8 @@ const setupHTML = `<!doctype html>
   <p class="sub">保存后程序将在右下角托盘安静运行，收到新消息自动弹 Windows 系统通知并响铃，点击通知直达聊天室。</p>
   <div class="tabs">
     <button class="tab active" id="tabQr" type="button">手机扫码登录</button>
-    <button class="tab" id="tabUser" type="button">客户手机验证码登录</button>
-    <button class="tab" id="tabRoom" type="button">客户单群模式</button>
-    <button class="tab" id="tabAdmin" type="button">团队全部项目模式</button>
+    <button class="tab" id="tabSms" type="button">手机号验证码登录</button>
+    <button class="tab" id="tabRoom" type="button">单群链接模式</button>
   </div>
 
   <div id="qrBox">
@@ -711,33 +787,30 @@ const setupHTML = `<!doctype html>
     </div>
   </div>
 
-  <div id="userBox" class="hidden">
-    <div id="userSessionBox" class="session-box hidden">
-      <div id="userSessionText">已登录客户账号</div>
+  <div id="smsBox" class="hidden">
+    <div id="accountSessionBox" class="session-box hidden">
+      <div id="accountSessionText">当前已登录账号</div>
       <div class="session-actions">
-        <button class="btn-ghost" id="reauthBtn" type="button">重新验证登录</button>
+        <button class="btn-ghost" id="reauthBtn" type="button">切换账号 / 重新验证</button>
         <button class="btn-danger" id="logoutBtn" type="button">退出清除会话</button>
       </div>
     </div>
-    <div id="userFormBox">
+    <div id="smsFormBox">
+      <p class="hint">无需区分身份，输入手机号获取短信验证码登录，系统将自动识别管理员或客户身份。</p>
       <div class="field">
         <label>服务端地址</label>
-        <input id="userServerURL" type="text" value="https://chat.aibbm.cn">
+        <input id="smsServerURL" type="text" value="https://chat.aibbm.cn">
       </div>
       <div class="field">
-        <label>手机号（接收本人全部项目消息提醒）</label>
-        <input id="userPhone" type="tel" maxlength="11" placeholder="请输入 11 位中国大陆手机号">
+        <label>手机号</label>
+        <input id="smsPhone" type="tel" maxlength="11" placeholder="请输入 11 位中国大陆手机号">
       </div>
       <div class="field">
         <label>短信验证码</label>
         <div class="row">
-          <input id="userSmsCode" type="text" maxlength="6" placeholder="请输入 6 位验证码">
+          <input id="smsCode" type="text" maxlength="6" placeholder="请输入 6 位验证码">
           <button class="btn-sms" id="sendSmsBtn" type="button">获取验证码</button>
         </div>
-      </div>
-      <div class="field">
-        <label>昵称（选填）</label>
-        <input id="userNickname" type="text" placeholder="例如：张经理（可选）">
       </div>
     </div>
   </div>
@@ -749,29 +822,15 @@ const setupHTML = `<!doctype html>
     </div>
   </div>
 
-  <div id="adminBox" class="hidden">
-    <div class="field">
-      <label>服务端地址</label>
-      <input id="serverURL" type="text" value="https://chat.aibbm.cn">
-    </div>
-    <div class="field">
-      <label>管理后台密码</label>
-      <input id="adminPwd" type="password" placeholder="输入管理后台密码（留空保持不变）">
-    </div>
-    <div class="field">
-      <label>忽略本人官方发言昵称（避免自己发消息给自己响铃）</label>
-      <input id="ignoreStaff" type="text" placeholder="例如：客服昵称（可选）">
-    </div>
-  </div>
-
   <label class="chk"><input id="soundChk" type="checkbox" checked> 开启新消息提示音</label>
   <label class="chk"><input id="autoChk" type="checkbox" checked> 开机自动启动（托盘静默常驻）</label>
   <button class="btn hidden" id="saveBtn" type="button">保存并立即生效</button>
   <div class="msg hidden" id="statusMsg"></div>
 </div>
 <script>
-let mode = 'qr';
-let hasUserSession = false;
+let tab = 'qr';
+let currentMode = 'room';
+let hasAccountSession = false;
 let reauthOpen = false;
 let cooldownSec = 0;
 let cooldownTimer = null;
@@ -831,7 +890,7 @@ async function createAndStartQr() {
 }
 
 async function pollQrStatus() {
-  if (!activeQrId || mode !== 'qr') return;
+  if (!activeQrId || tab !== 'qr') return;
   try {
     const qs = new URLSearchParams({
       qr_id: activeQrId,
@@ -840,9 +899,7 @@ async function pollQrStatus() {
     });
     const res = await fetch('/api/qr/status?' + qs.toString());
     const d = await res.json();
-    if (!res.ok || !d.ok) {
-      return;
-    }
+    if (!res.ok || !d.ok) return;
     if (d.status === 'pending') {
       const rem = d.expires_in ? ('（剩余 ' + d.expires_in + ' 秒）') : '';
       setQrState('等待手机「舰桥」App 扫码登录' + rem, '');
@@ -852,8 +909,12 @@ async function pollQrStatus() {
     } else if (d.status === 'confirmed') {
       stopQrPoll();
       activeQrId = '';
+      currentMode = d.role === 'admin' ? 'admin' : 'user';
+      hasAccountSession = true;
+      reauthOpen = false;
       const roleLabel = d.role === 'admin' ? '管理员' : '客户';
       const who = d.display_name ? (roleLabel + ' · ' + d.display_name) : roleLabel;
+      $('accountSessionText').textContent = '当前已登录：' + who;
       setQrState('🎉 扫码登录成功（' + who + '）！托盘提醒已生效，可以直接关闭此窗口。', 'ok');
       showMsg('✅ 已通过手机扫码登录为 ' + who + '，托盘后台监听已立即生效！', false);
     } else if (d.status === 'cancelled') {
@@ -868,15 +929,15 @@ async function pollQrStatus() {
   } catch (_) {}
 }
 
-function updateUserPanel() {
-  const showLoggedIn = hasUserSession && !reauthOpen;
-  $('userSessionBox').classList.toggle('hidden', !hasUserSession);
-  $('userFormBox').classList.toggle('hidden', showLoggedIn);
-  if (mode === 'qr') {
+function updatePanels() {
+  const showLoggedIn = hasAccountSession && !reauthOpen;
+  $('accountSessionBox').classList.toggle('hidden', !hasAccountSession);
+  $('smsFormBox').classList.toggle('hidden', showLoggedIn);
+  if (tab === 'qr') {
     $('saveBtn').classList.add('hidden');
   } else {
     $('saveBtn').classList.remove('hidden');
-    if (mode === 'user') {
+    if (tab === 'sms') {
       $('saveBtn').textContent = showLoggedIn ? '保存提醒设置' : '验证码登录并生效';
     } else {
       $('saveBtn').textContent = '保存并立即生效';
@@ -884,18 +945,16 @@ function updateUserPanel() {
   }
 }
 
-function setMode(m) {
-  mode = (m === 'qr' || m === 'admin' || m === 'user') ? m : 'room';
-  $('tabQr').classList.toggle('active', mode === 'qr');
-  $('tabUser').classList.toggle('active', mode === 'user');
-  $('tabRoom').classList.toggle('active', mode === 'room');
-  $('tabAdmin').classList.toggle('active', mode === 'admin');
-  $('qrBox').classList.toggle('hidden', mode !== 'qr');
-  $('userBox').classList.toggle('hidden', mode !== 'user');
-  $('roomBox').classList.toggle('hidden', mode !== 'room');
-  $('adminBox').classList.toggle('hidden', mode !== 'admin');
-  updateUserPanel();
-  if (mode === 'qr') {
+function setTab(t) {
+  tab = (t === 'qr' || t === 'sms' || t === 'room') ? t : 'qr';
+  $('tabQr').classList.toggle('active', tab === 'qr');
+  $('tabSms').classList.toggle('active', tab === 'sms');
+  $('tabRoom').classList.toggle('active', tab === 'room');
+  $('qrBox').classList.toggle('hidden', tab !== 'qr');
+  $('smsBox').classList.toggle('hidden', tab !== 'sms');
+  $('roomBox').classList.toggle('hidden', tab !== 'room');
+  updatePanels();
+  if (tab === 'qr') {
     if (!activeQrId) createAndStartQr();
   } else {
     stopQrPoll();
@@ -925,12 +984,11 @@ function startCooldown(sec) {
   }, 1000);
 }
 
-$('tabQr').onclick = () => setMode('qr');
-$('tabUser').onclick = () => setMode('user');
-$('tabRoom').onclick = () => setMode('room');
-$('tabAdmin').onclick = () => setMode('admin');
+$('tabQr').onclick = () => setTab('qr');
+$('tabSms').onclick = () => setTab('sms');
+$('tabRoom').onclick = () => setTab('room');
 $('qrRefreshBtn').onclick = () => createAndStartQr();
-$('reauthBtn').onclick = () => { reauthOpen = true; updateUserPanel(); };
+$('reauthBtn').onclick = () => { reauthOpen = true; updatePanels(); };
 
 $('logoutBtn').onclick = async () => {
   const res = await fetch('/api/user/logout', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
@@ -939,15 +997,15 @@ $('logoutBtn').onclick = async () => {
     showMsg(d.error || '退出失败', true);
     return;
   }
-  hasUserSession = false;
+  hasAccountSession = false;
   reauthOpen = true;
-  updateUserPanel();
-  showMsg('已退出并清除本地客户会话，可重新输入手机号验证登录或切换手机扫码登录。', false);
+  updatePanels();
+  showMsg('已退出并清除本地会话，可重新输入手机号验证登录或切换手机扫码登录。', false);
 };
 
 $('sendSmsBtn').onclick = async () => {
   if (cooldownSec > 0) return;
-  const phone = $('userPhone').value.trim();
+  const phone = $('smsPhone').value.trim();
   if (!/^1[3-9]\d{9}$/.test(phone)) {
     showMsg('请输入有效的 11 位中国大陆手机号', true);
     return;
@@ -960,7 +1018,7 @@ $('sendSmsBtn').onclick = async () => {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        server_url: $('userServerURL').value.trim(),
+        server_url: $('smsServerURL').value.trim(),
         phone,
       })
     });
@@ -984,28 +1042,37 @@ $('sendSmsBtn').onclick = async () => {
 };
 
 function applyLoadedConfig(c) {
-  hasUserSession = !!c.has_user_session;
-  reauthOpen = !hasUserSession;
-  const label = [c.user_nickname, c.user_phone_masked].filter(Boolean).join(' · ') || '已登录客户账号';
-  $('userSessionText').textContent = '当前已登录：' + label;
+  currentMode = c.mode || 'room';
+  hasAccountSession = !!(c.has_user_session || c.has_admin_session);
+  reauthOpen = !hasAccountSession;
+  let label = '已登录账号';
+  if (c.mode === 'admin' && c.has_admin_session) {
+    label = ['管理员', c.admin_staff_name, c.admin_phone_masked].filter(Boolean).join(' · ');
+  } else if (c.has_user_session) {
+    label = ['客户', c.user_nickname, c.user_phone_masked].filter(Boolean).join(' · ');
+  }
+  $('accountSessionText').textContent = '当前已登录：' + label;
   const srv = c.server_url || 'https://chat.aibbm.cn';
   $('qrServerURL').value = srv;
-  $('userServerURL').value = srv;
-  $('userNickname').value = c.user_nickname || '';
+  $('smsServerURL').value = srv;
   $('roomURL').value = c.room_url || '';
-  $('serverURL').value = srv;
-  $('ignoreStaff').value = c.ignore_staff_name || '';
   $('soundChk').checked = !!c.sound_enabled;
   $('autoChk').checked = !!c.auto_start;
-  setMode(c.is_ready ? (c.mode || 'room') : 'qr');
+  if (!c.is_ready) {
+    setTab('qr');
+  } else if (c.mode === 'room') {
+    setTab('room');
+  } else {
+    setTab('sms');
+  }
 }
 
 fetch('/api/config').then(r => r.json()).then(applyLoadedConfig);
 
 $('saveBtn').onclick = async () => {
-  if (mode === 'user' && (!hasUserSession || reauthOpen)) {
-    const phone = $('userPhone').value.trim();
-    const code = $('userSmsCode').value.trim();
+  if (tab === 'sms' && (!hasAccountSession || reauthOpen)) {
+    const phone = $('smsPhone').value.trim();
+    const code = $('smsCode').value.trim();
     if (!/^1[3-9]\d{9}$/.test(phone)) {
       showMsg('请输入有效的 11 位中国大陆手机号', true);
       return;
@@ -1020,10 +1087,10 @@ $('saveBtn').onclick = async () => {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({
-          server_url: $('userServerURL').value.trim(),
+          server_url: $('smsServerURL').value.trim(),
           phone,
           code,
-          nickname: $('userNickname').value.trim(),
+          nickname: '',
           sound_enabled: $('soundChk').checked,
           auto_start: $('autoChk').checked,
         })
@@ -1033,29 +1100,29 @@ $('saveBtn').onclick = async () => {
         showMsg(d.error || '登录失败', true);
         return;
       }
-      hasUserSession = true;
+      currentMode = d.role === 'admin' ? 'admin' : 'user';
+      hasAccountSession = true;
       reauthOpen = false;
-      $('userSmsCode').value = '';
-      const u = d.user || {};
-      const label = [u.nickname, u.phone_masked].filter(Boolean).join(' · ') || '已登录客户账号';
-      $('userSessionText').textContent = '当前已登录：' + label;
-      updateUserPanel();
-      showMsg('✅ 验证码登录成功并已连接生效！现在可以直接关闭此设置窗口，程序会在右下角托盘持续监听您的全部项目新消息。', false);
+      $('smsCode').value = '';
+      const roleLabel = d.role === 'admin' ? '管理员' : '客户';
+      const who = d.display_name ? (roleLabel + ' · ' + d.display_name) : roleLabel;
+      $('accountSessionText').textContent = '当前已登录：' + who;
+      updatePanels();
+      showMsg('✅ 登录成功（已识别为 ' + who + '）并立即生效！现在可以直接关闭此设置窗口，程序会在右下角托盘持续监听新消息。', false);
     } finally {
       $('saveBtn').disabled = false;
     }
     return;
   }
 
+  const targetMode = tab === 'room' ? 'room' : (currentMode === 'admin' ? 'admin' : 'user');
   const res = await fetch('/api/config', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
-      mode,
+      mode: targetMode,
       room_url: $('roomURL').value.trim(),
-      server_url: (mode === 'user' ? $('userServerURL').value : $('serverURL').value).trim(),
-      admin_password: $('adminPwd').value,
-      ignore_staff_name: $('ignoreStaff').value.trim(),
+      server_url: $('smsServerURL').value.trim(),
       sound_enabled: $('soundChk').checked,
       auto_start: $('autoChk').checked,
     })
