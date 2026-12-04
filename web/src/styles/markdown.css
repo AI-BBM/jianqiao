@@ -1,0 +1,179 @@
+.md-body {
+  font-size: 14.5px;
+  line-height: 1.62;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.md-body > *:first-child {
+  margin-top: 0;
+}
+
+.md-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.md-body p {
+  margin: 0 0 8px;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4 {
+  margin: 10px 0 6px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.md-body h1 { font-size: 1.22em; }
+.md-body h2 { font-size: 1.14em; }
+.md-body h3 { font-size: 1.07em; }
+.md-body h4 { font-size: 1em; }
+
+.md-body ul,
+.md-body ol {
+  margin: 6px 0 8px;
+  padding-left: 20px;
+}
+
+.md-body li + li {
+  margin-top: 3px;
+}
+
+.md-body blockquote {
+  margin: 6px 0 8px;
+  padding: 4px 10px;
+  border-left: 3px solid var(--accent);
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 0 6px 6px 0;
+  color: var(--text-secondary);
+}
+
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--code-bg);
+}
+
+.bubble-mine .md-body code {
+  background: var(--code-mine-bg);
+}
+
+.md-body pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--code-block-bg);
+  overflow-x: auto;
+  border: 1px solid var(--border);
+}
+
+.md-body pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 8px 0;
+  font-size: 13px;
+  display: block;
+  overflow-x: auto;
+}
+
+.md-body th,
+.md-body td {
+  border: 1px solid var(--border-strong);
+  padding: 6px 9px;
+  text-align: left;
+}
+
+.md-body th {
+  background: rgba(127, 127, 127, 0.1);
+  font-weight: 700;
+}
+
+.md-body a {
+  color: var(--link-color);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.bubble-mine .md-body a {
+  color: var(--link-mine-color);
+}
+
+/* High-contrast @ mention pills across all 4 (light/dark x self/peer) combinations */
+.mention-pill {
+  display: inline-block;
+  font-weight: 700;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 6px;
+  line-height: 1.45;
+  background: #dbeafe;
+  color: #1d4ed8;
+  border: 1px solid #93c5fd;
+}
+
+.bubble-mine .mention-pill {
+  background: #f0fdf4;
+  color: #14532d;
+  border: 1px solid #15803d;
+}
+
+.mention-pill.mention-pill-self,
+.bubble-mine .mention-pill.mention-pill-self {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #d97706;
+}
+
+:root[data-theme='dark'] .mention-pill {
+  background: #1e3a5f;
+  color: #93c5fd;
+  border-color: #60a5fa;
+}
+
+:root[data-theme='dark'] .bubble-mine .mention-pill {
+  background: #14532d;
+  color: #ecfdf5;
+  border-color: #86efac;
+}
+
+:root[data-theme='dark'] .mention-pill.mention-pill-self {
+  background: #451a03;
+  color: #fcd34d;
+  border-color: #f59e0b;
+}
+
+:root[data-theme='dark'] .bubble-mine .mention-pill.mention-pill-self {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: #fbbf24;
+}
+
+/* System notice muted Markdown */
+.sys-md-body {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.sys-md-body p {
+  margin: 0 0 4px;
+}
+
+.sys-md-body p:last-child {
+  margin-bottom: 0;
+}
+
+.sys-md-body a {
+  color: var(--link-color);
+}
