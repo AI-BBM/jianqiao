@@ -5,8 +5,10 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +23,7 @@ public final class LoginView extends ScrollView {
     public interface Callback {
         void onRequestSmsCode(String phone);
         void onSubmitSmsLogin(String phone, String code);
+        void onPhoneChanged(String phone);
     }
 
     private static final class CooldownTicker implements Runnable {
@@ -95,6 +98,18 @@ public final class LoginView extends ScrollView {
         phoneInput.setHint("请输入 11 位中国大陆手机号");
         phoneInput.setInputType(InputType.TYPE_CLASS_PHONE);
         phoneInput.setFilters(new InputFilter[]{new InputFilter.LengthFilter(11)});
+        phoneInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                callback.onPhoneChanged(s != null ? s.toString().trim() : "");
+            }
+        });
         card.addView(phoneInput, inputMarginLp(ctx));
 
         card.addView(createLabel(ctx, "短信验证码"));

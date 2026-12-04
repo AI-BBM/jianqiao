@@ -370,6 +370,9 @@ public final class ApiClient {
         String userTok = getUserSessionToken(ctx);
         if (!userTok.isEmpty()) {
             conn.setRequestProperty(HEADER_USER_SESSION, userTok);
+            if (adminTok.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + userTok);
+            }
         }
     }
 
@@ -428,6 +431,7 @@ public final class ApiClient {
                     if (obj.optBoolean("authenticated", false)) {
                         state.authenticated = true;
                         state.isAdmin = false;
+                        state.needNickname = obj.optBoolean("need_nickname", false);
                         JSONObject user = obj.optJSONObject("user");
                         if (user != null) {
                             state.userId = user.optString("user_id", "");
@@ -464,18 +468,56 @@ public final class ApiClient {
     }
 
     public static Models.SmsSendResult sendUserSmsCode(Context ctx, String phone) throws Exception {
+        return sendUserSmsCode(ctx, phone, "");
+    }
+
+    public static Models.SmsSendResult sendUserSmsCode(Context ctx, String phone, String roomUrlOrToken) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("phone", phone != null ? phone.trim() : "");
+        String rawInvite = roomUrlOrToken != null ? roomUrlOrToken.trim() : "";
+        if (!rawInvite.isEmpty()) {
+            String extractedToken = LoginOnboardingPolicy.extractRoomTokenFromInput(rawInvite);
+            if (LoginOnboardingPolicy.isFullRoomUrl(rawInvite)) {
+                payload.put("room_url", rawInvite);
+            }
+            if (!extractedToken.isEmpty()) {
+                payload.put("room_token", extractedToken);
+            } else if (!LoginOnboardingPolicy.isFullRoomUrl(rawInvite)) {
+                payload.put("room_url", rawInvite);
+            }
+        }
         HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/sms/send", payload.toString());
         return Models.parseSmsSendResult(res.code, res.body);
     }
 
     public static Models.SmsLoginResult userSmsLogin(Context ctx, String phone, String code, String nickname) throws Exception {
+        return userSmsLogin(ctx, phone, code, nickname, "");
+    }
+
+    public static Models.SmsLoginResult userSmsLogin(
+            Context ctx,
+            String phone,
+            String code,
+            String nickname,
+            String roomUrlOrToken
+    ) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("phone", phone != null ? phone.trim() : "");
         payload.put("code", code != null ? code.trim() : "");
         payload.put("nickname", nickname != null ? nickname.trim() : "");
-        payload.put("current_room_token", "");
+        String rawInvite = roomUrlOrToken != null ? roomUrlOrToken.trim() : "";
+        String extractedToken = LoginOnboardingPolicy.extractRoomTokenFromInput(rawInvite);
+        payload.put("current_room_token", extractedToken);
+        if (!rawInvite.isEmpty()) {
+            if (LoginOnboardingPolicy.isFullRoomUrl(rawInvite)) {
+                payload.put("room_url", rawInvite);
+            }
+            if (!extractedToken.isEmpty()) {
+                payload.put("room_token", extractedToken);
+            } else if (!LoginOnboardingPolicy.isFullRoomUrl(rawInvite)) {
+                payload.put("room_url", rawInvite);
+            }
+        }
         payload.put("local_tokens", new JSONArray());
         HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/sms/login", payload.toString());
         Models.SmsLoginResult parsed = Models.parseSmsLoginResult(res.code, res.body);
@@ -501,6 +543,23 @@ public final class ApiClient {
                         .putString(KEY_USER_NICKNAME, parsed.authState.nickname)
                         .apply();
             }
+        }
+        return parsed;
+    }
+
+    public static Models.NicknameUpdateResult updateUserNickname(Context ctx, String nickname) throws Exception {
+        String clean = nickname != null ? nickname.trim() : "";
+        JSONObject payload = new JSONObject();
+        payload.put("nickname", clean);
+        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/users/nickname", payload.toString());
+        Models.NicknameUpdateResult parsed = Models.parseNicknameUpdateResult(res.code, res.body);
+        if (parsed.ok) {
+            String savedName = !parsed.nickname.isEmpty() ? parsed.nickname : clean;
+            parsed.nickname = savedName;
+            ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_USER_NICKNAME, savedName)
+                    .apply();
         }
         return parsed;
     }
