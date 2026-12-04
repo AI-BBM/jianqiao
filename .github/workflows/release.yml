@@ -13,14 +13,14 @@ on:
       release_notes:
         description: 'Release notes summary'
         required: false
-        default: 'Jianqiao (舰桥) Windows desktop tray client release.'
+        default: 'Jianqiao (舰桥) Windows desktop & Android client release.'
 
 permissions:
   contents: write
 
 jobs:
   release-desktop:
-    name: Build, Sign (SignPath), and Publish Release
+    name: Build, Sign, and Publish Release (Windows & Android)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -37,7 +37,7 @@ jobs:
           } else {
             $tag = "${{ github.ref_name }}"
             $ver = $tag.TrimStart("v", "V")
-            $notes = "Jianqiao (舰桥) $tag Windows desktop client release."
+            $notes = "Jianqiao (舰桥) $tag Windows desktop & Android client release."
           }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -49,6 +49,12 @@ jobs:
         with:
           go-version: '1.25'
           cache-dependency-path: desktop/go.sum
+
+      - name: Set up JDK 17 for Android build
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
 
       - name: Run unit tests before building release
         working-directory: desktop
@@ -79,6 +85,80 @@ jobs:
           $vi | Format-List ProductName, FileDescription, FileVersion, ProductVersion, CompanyName, LegalCopyright, OriginalFilename
           if (-not $vi.ProductName -or -not $vi.FileDescription) {
             throw "Embedded PE VersionInfo missing on release binary!"
+          }
+
+      - name: Build and sign Android jianqiao-android.apk
+        id: android-build
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\release | Out-Null
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $releaseDir = (Resolve-Path dist\release).Path
+          $apkOut = Join-Path $releaseDir "jianqiao-android.apk"
+          $manifestOut = Join-Path $releaseDir "android-version.json"
+          $dlUrl = "https://github.com/${{ github.repository }}/releases/download/$tag/jianqiao-android.apk"
+
+          $sdkRoot = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "$env:LOCALAPPDATA\Android\Sdk" }
+          if (-not (Test-Path $sdkRoot)) {
+            throw "Android SDK not found at $sdkRoot"
+          }
+          $btVersion = if (Test-Path (Join-Path $sdkRoot "build-tools\34.0.0")) {
+            "34.0.0"
+          } else {
+            (Get-ChildItem -Path (Join-Path $sdkRoot "build-tools") -Directory | Sort-Object Name | Select-Object -Last 1).Name
+          }
+          $platVersion = if (Test-Path (Join-Path $sdkRoot "platforms\android-34")) {
+            "android-34"
+          } else {
+            (Get-ChildItem -Path (Join-Path $sdkRoot "platforms") -Directory -Filter "android-*" | Sort-Object Name | Select-Object -Last 1).Name
+          }
+          Write-Host "Using Android SDK=$sdkRoot BuildTools=$btVersion Platform=$platVersion"
+
+          $hasKeystore = (-not [string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_BASE64)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:ANDROID_KEY_ALIAS)) `
+            -and (-not [string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_PASSWORD))
+
+          if ($hasKeystore) {
+            Write-Host "Android release keystore secrets detected. Signing APK with release keystore."
+            $tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+            $tempKeystore = Join-Path $tempRoot "jianqiao-release.jks"
+            try {
+              $ksBytes = [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64.Trim())
+              [System.IO.File]::WriteAllBytes($tempKeystore, $ksBytes)
+              .\android\build.ps1 `
+                -SdkRoot $sdkRoot `
+                -BuildToolsVersion $btVersion `
+                -PlatformVersion $platVersion `
+                -KeystorePath $tempKeystore `
+                -KeyAlias $env:ANDROID_KEY_ALIAS `
+                -KeyPass $env:ANDROID_KEYSTORE_PASSWORD `
+                -OutApk $apkOut `
+                -DownloadUrl $dlUrl `
+                -ReleaseNotes "${{ steps.meta.outputs.notes }}" `
+                -ManifestOut $manifestOut
+            } finally {
+              if (Test-Path $tempKeystore) {
+                Remove-Item -Force $tempKeystore
+              }
+            }
+            "release_signed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Host "ANDROID_KEYSTORE_BASE64 / ANDROID_KEY_ALIAS / ANDROID_KEYSTORE_PASSWORD not configured. Falling back to -AllowDebugKeystore."
+            .\android\build.ps1 `
+              -SdkRoot $sdkRoot `
+              -BuildToolsVersion $btVersion `
+              -PlatformVersion $platVersion `
+              -OutApk $apkOut `
+              -DownloadUrl $dlUrl `
+              -ReleaseNotes "${{ steps.meta.outputs.notes }}" `
+              -ManifestOut $manifestOut `
+              -AllowDebugKeystore
+            "release_signed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           }
 
       - name: Upload unsigned artifact for SignPath
@@ -142,10 +222,12 @@ jobs:
 
           $mainHash = (Get-FileHash -Path "dist\release\jianqiao-desktop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           $compatHash = (Get-FileHash -Path "dist\release\webchat-desktop.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $apkHash = (Get-FileHash -Path "dist\release\jianqiao-android.apk" -Algorithm SHA256).Hash.ToLowerInvariant()
 
           $sums = @(
             "$mainHash  jianqiao-desktop.exe"
             "$compatHash  webchat-desktop.exe"
+            "$apkHash  jianqiao-android.apk"
           ) -join "`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "dist\release").Path "SHA256SUMS.txt"), $sums + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
@@ -172,10 +254,16 @@ jobs:
           $tag = "${{ steps.meta.outputs.tag }}"
           $ver = "${{ steps.meta.outputs.version }}"
           $signed = "${{ steps.signpath-check.outputs.enabled }}" -eq "true"
-          $signStatus = if ($signed) {
+          $desktopSignStatus = if ($signed) {
             "Signed with a free code signing certificate provided by **SignPath Foundation** via SignPath.io."
           } else {
             "Unsigned open-source release (SignPath Foundation code signing pipeline is pre-wired in ``.github/workflows/release.yml`` and activates automatically once ``SIGNPATH_API_TOKEN`` and ``SIGNPATH_ORG_ID`` are configured)."
+          }
+          $androidSigned = "${{ steps.android-build.outputs.release_signed }}" -eq "true"
+          $androidSignStatus = if ($androidSigned) {
+            "Signed with the repository release keystore (``ANDROID_KEYSTORE_BASE64``)."
+          } else {
+            "Debug-signed with an ephemeral debug keystore (``-AllowDebugKeystore``) until ``ANDROID_KEYSTORE_BASE64``, ``ANDROID_KEY_ALIAS``, and ``ANDROID_KEYSTORE_PASSWORD`` secrets are configured."
           }
 
           $checksums = (Get-Content "dist\release\SHA256SUMS.txt" -Raw).TrimEnd()
@@ -186,13 +274,16 @@ jobs:
             "${{ steps.meta.outputs.notes }}"
             ""
             "### Code Signing Status"
-            $signStatus
+            "- **Windows Desktop**: $desktopSignStatus"
+            "- **Android APK**: $androidSignStatus"
             ""
             "### Assets"
             '- `jianqiao-desktop.exe` — Windows (amd64) system-tray client with embedded Jianqiao icon and PE VersionInfo'
             '- `webchat-desktop.exe` — Compatibility alias of `jianqiao-desktop.exe`'
-            '- `desktop-version.json` — Auto-updater metadata manifest'
-            '- `SHA256SUMS.txt` — SHA-256 checksums for all release executables'
+            '- `desktop-version.json` — Windows desktop auto-updater metadata manifest'
+            '- `jianqiao-android.apk` — Android client APK'
+            '- `android-version.json` — Android auto-updater metadata manifest'
+            '- `SHA256SUMS.txt` — SHA-256 checksums for all release binaries'
             ""
             "### Checksums"
             $fence
@@ -212,6 +303,8 @@ jobs:
             "dist\release\jianqiao-desktop.exe",
             "dist\release\webchat-desktop.exe",
             "dist\release\desktop-version.json",
+            "dist\release\jianqiao-android.apk",
+            "dist\release\android-version.json",
             "dist\release\SHA256SUMS.txt"
           )
 
