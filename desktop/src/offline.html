@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>舰桥 - 网络连接异常</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f7fa;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --accent: #07c160;
+      --accent-hover: #06ad56;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111315;
+        --card: #1b1f23;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --border: #2c3138;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    }
+    .card {
+      width: min(440px, calc(100vw - 40px));
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px 28px;
+      text-align: center;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08);
+    }
+    .icon {
+      width: 56px;
+      height: 56px;
+      margin: 0 auto 16px;
+      border-radius: 14px;
+      background: rgba(7, 193, 96, 0.12);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+      font-weight: 700;
+    }
+    h1 {
+      margin: 0 0 10px;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    p {
+      margin: 0 0 12px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+    .detail {
+      font-size: 12px;
+      color: var(--muted);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      margin: 12px 0 22px;
+      word-break: break-all;
+    }
+    button {
+      border: none;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #ffffff;
+      font-size: 14px;
+      font-weight: 600;
+      padding: 10px 28px;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    button:hover {
+      background: var(--accent-hover);
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">!</div>
+    <h1>无法连接到舰桥服务器</h1>
+    <p>请检查当前网络连接或代理设置，稍后点击下方按钮重新连接。</p>
+    <div id="detail" class="detail">正在等待网络恢复…</div>
+    <button id="retryBtn" type="button">重新连接</button>
+  </div>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      const reason = params.get('reason');
+      const target = params.get('target');
+      const detailEl = document.getElementById('detail');
+      if (reason || target) {
+        detailEl.textContent = [target, reason].filter(Boolean).join(' · ');
+      }
+      document.getElementById('retryBtn').addEventListener('click', function () {
+        if (window.jianqiaoDesktop && typeof window.jianqiaoDesktop.retryConnect === 'function') {
+          window.jianqiaoDesktop.retryConnect();
+        } else {
+          window.location.reload();
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

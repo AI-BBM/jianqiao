@@ -1,18 +1,22 @@
 ﻿param(
-    [string]$Version = "2.3.0",
+    [string]$Version = "2.4.0",
     [string]$OutExe = "",
     [string]$DownloadUrl = "",
-    [string]$ReleaseNotes = "Jianqiao (舰桥) Windows desktop tray client release.",
+    [string]$ReleaseNotes = "",
     [string]$MinSupportedVersion = "1.0.0",
-    [string]$ManifestOut = "",
-    [switch]$SkipWinRes
+    [string]$ManifestOut = ""
 )
 
 $ErrorActionPreference = "Stop"
 $desktopDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $buildDir = Join-Path $desktopDir "build"
+$distDir = Join-Path $desktopDir "dist"
 New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
 
+$Version = $Version.Trim().TrimStart("v", "V")
+if (-not $ReleaseNotes) {
+    $ReleaseNotes = "Jianqiao ($([char]0x8230)$([char]0x6865)) Windows desktop client release."
+}
 if (-not $OutExe) {
     $OutExe = Join-Path $buildDir "jianqiao-desktop.exe"
 }
@@ -26,25 +30,48 @@ if ($outDir) {
 
 Push-Location $desktopDir
 try {
-    if (-not $SkipWinRes) {
-        Write-Host "[1/3] Embedding Windows icon and PE VersionInfo (v$Version)..."
-        & go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --arch amd64 --product-version $Version --file-version $Version
-        if ($LASTEXITCODE -ne 0) { throw "go-winres make failed" }
+    if (-not (Test-Path (Join-Path $desktopDir "node_modules"))) {
+        Write-Host "[1/4] Installing desktop npm dependencies..."
+        & npm ci
+        if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
     } else {
-        Write-Host "[1/3] Skipping winres generation (-SkipWinRes)."
+        Write-Host "[1/4] Using existing node_modules..."
     }
 
-    Write-Host "[2/3] Building Windows jianqiao-desktop.exe (v$Version)..."
-    $env:GOOS = "windows"
-    $env:GOARCH = "amd64"
-    $env:CGO_ENABLED = "0"
-    & go build -trimpath -ldflags "-s -w -H=windowsgui -X main.Version=$Version" -o $OutExe .
-    if ($LASTEXITCODE -ne 0) { throw "go build jianqiao-desktop failed" }
+    if (Test-Path $distDir) {
+        Remove-Item -Recurse -Force $distDir
+    }
+
+    Write-Host "[2/4] Packaging Electron portable EXE (v$Version)..."
+    & npx --no-install electron-builder --win portable --x64 `
+        "-c.extraMetadata.version=$Version" `
+        "-c.buildVersion=$Version" `
+        "-c.win.legalTrademarks=AI-BBM"
+    if ($LASTEXITCODE -ne 0) { throw "electron-builder portable build failed" }
+
+    $builtExe = Join-Path $distDir "jianqiao-desktop.exe"
+    if (-not (Test-Path $builtExe)) {
+        $cand = Get-ChildItem -Path $distDir -Filter "*.exe" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cand) {
+            throw "No portable .exe artifact found in $distDir"
+        }
+        $builtExe = $cand.FullName
+    }
+
+    Copy-Item -Path $builtExe -Destination $OutExe -Force
 } finally {
     Pop-Location
 }
 
-Write-Host "[3/3] Computing SHA-256 and writing desktop version manifest..."
+Write-Host "[3/4] Verifying embedded PE VersionInfo..."
+$exeItem = Get-Item $OutExe
+$vi = $exeItem.VersionInfo
+$vi | Format-List ProductName, FileDescription, FileVersion, ProductVersion, CompanyName, LegalCopyright, OriginalFilename
+if (-not $vi.ProductName -or -not $vi.FileDescription) {
+    throw "Embedded PE VersionInfo metadata missing on $OutExe!"
+}
+
+Write-Host "[4/4] Computing SHA-256 and writing desktop version manifest..."
 $sha256 = (Get-FileHash -Path $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
 if (-not $ManifestOut) {
     $ManifestOut = Join-Path $buildDir "desktop-version.json"
