@@ -102,4 +102,35 @@ class MarkdownTableParserTest {
         assertEquals(listOf("阶段", "结论"), t2.headers)
         assertEquals(MarkdownTableParser.ColumnAlign.CENTER, t2.alignments[0])
     }
+
+    @Test
+    fun resolveFullscreenConfig_tableModeEnablesLandscapeImmersiveAndFloatingBackWithoutHeaderOrCopy() {
+        val md = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+        val cfg = MarkdownTableParser.resolveFullscreenConfig(md)
+        assertTrue(cfg.isTableFullscreen)
+        assertTrue(cfg.forceSensorLandscape)
+        assertFalse(cfg.lockPortrait)
+        assertTrue(cfg.immersiveSystemBars)
+        assertFalse(cfg.showTopHeader)
+        assertFalse(cfg.showCopyButton)
+        assertTrue(cfg.showFloatingBackButton)
+        assertEquals("← 返回", cfg.floatingBackLabel)
+        assertEquals("返回", cfg.floatingBackContentDesc)
+        assertTrue(cfg.contentTopClearanceDp >= 48)
+        assertTrue(cfg.contentSidePaddingDp >= 8)
+    }
+
+    @Test
+    fun resolveFullscreenConfig_regularDocumentModePreservesHeaderAndPortraitLock() {
+        for (input in listOf<String?>(null, "", "   \n\t  ")) {
+            val cfg = MarkdownTableParser.resolveFullscreenConfig(input)
+            assertFalse(cfg.isTableFullscreen)
+            assertFalse(cfg.forceSensorLandscape)
+            assertTrue(cfg.lockPortrait)
+            assertFalse(cfg.immersiveSystemBars)
+            assertTrue(cfg.showTopHeader)
+            assertFalse(cfg.showCopyButton)
+            assertFalse(cfg.showFloatingBackButton)
+        }
+    }
 }

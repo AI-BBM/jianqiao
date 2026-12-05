@@ -222,25 +222,113 @@ object MarkdownTableViewBuilder {
         table: MarkdownTableParser.TableBlock,
         theme: UiTheme
     ): View {
+        val cfg = MarkdownTableParser.resolveFullscreenConfig(table.rawMarkdown)
+        return buildFullscreenTableView(ctx, table, theme, cfg.contentTopClearanceDp, cfg.contentSidePaddingDp)
+    }
+
+    @JvmStatic
+    fun buildFullscreenTableView(
+        ctx: Context,
+        table: MarkdownTableParser.TableBlock,
+        theme: UiTheme,
+        topClearanceDp: Int,
+        sidePaddingDp: Int
+    ): View {
         val palette = resolvePalette(theme, isMine = false, isDocMode = true)
         val vScroll = ScrollView(ctx).apply {
             setBackgroundColor(theme.bgPrimary)
             isVerticalScrollBarEnabled = true
+            clipToPadding = false
         }
         val hScroll = TableHorizontalScrollView(ctx).apply {
             isHorizontalScrollBarEnabled = true
             isScrollbarFadingEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
         }
-        val pad = UiTheme.dp(ctx, 12)
+        val sidePad = UiTheme.dp(ctx, sidePaddingDp)
+        val topPad = UiTheme.dp(ctx, topClearanceDp)
+        val bottomPad = UiTheme.dp(ctx, 24)
         val tableWrap = FrameLayout(ctx).apply {
-            setPadding(pad, pad, pad, UiTheme.dp(ctx, 28))
+            setPadding(sidePad, topPad, sidePad, bottomPad)
         }
         val tableLayout = buildTableLayout(ctx, table, theme, palette, isMine = false, isFullscreen = true)
         tableWrap.addView(tableLayout, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         hScroll.addView(tableWrap, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         vScroll.addView(hScroll, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        vScroll.tag = tableWrap
         return vScroll
+    }
+
+    /**
+     * Dynamically updates table content padding to clear display cutouts, gesture insets,
+     * and the top-left floating back pill (so row 1 col 1 is never obscured when scrolled to origin).
+     */
+    @JvmStatic
+    fun applyFullscreenTableInsets(
+        fullscreenView: View?,
+        safeLeftPx: Int,
+        safeTopPx: Int,
+        safeRightPx: Int,
+        safeBottomPx: Int,
+        config: MarkdownTableParser.TableFullscreenConfig
+    ) {
+        val wrap = fullscreenView?.tag as? View ?: return
+        val ctx = wrap.context
+        val sidePad = UiTheme.dp(ctx, config.contentSidePaddingDp)
+        val topClearance = UiTheme.dp(ctx, config.contentTopClearanceDp)
+        val bottomPad = UiTheme.dp(ctx, 20)
+        wrap.setPadding(
+            safeLeftPx + sidePad,
+            safeTopPx + topClearance,
+            safeRightPx + sidePad,
+            safeBottomPx + bottomPad
+        )
+    }
+
+    /**
+     * Minimal translucent pill back button overlaid in the top-left safe area of fullscreen table mode.
+     */
+    @JvmStatic
+    fun buildFloatingBackButton(
+        ctx: Context,
+        theme: UiTheme,
+        config: MarkdownTableParser.TableFullscreenConfig,
+        onClick: View.OnClickListener
+    ): TextView {
+        val bgColor = if (theme.night) {
+            Color.argb(210, 30, 34, 42)
+        } else {
+            Color.argb(220, 255, 255, 255)
+        }
+        val strokeColor = if (theme.night) {
+            Color.argb(145, 148, 163, 184)
+        } else {
+            Color.argb(130, 100, 116, 139)
+        }
+        val textColor = if (theme.night) {
+            Color.parseColor("#F8FAFC")
+        } else {
+            Color.parseColor("#111827")
+        }
+        val radius = UiTheme.dp(ctx, 18)
+        val strokePx = Math.max(1, UiTheme.dp(ctx, 1))
+
+        return TextView(ctx).apply {
+            text = config.floatingBackLabel
+            contentDescription = config.floatingBackContentDesc
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            background = UiTheme.roundedBordered(bgColor, strokeColor, strokePx, radius)
+            setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 6))
+            minHeight = UiTheme.dp(ctx, 34)
+            elevation = UiTheme.dpf(ctx, 4f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener(onClick)
+        }
     }
 
     private fun buildTableLayout(
