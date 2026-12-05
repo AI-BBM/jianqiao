@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   fetchRoomDetail,
@@ -347,7 +347,8 @@ async function openRoom(token, { pushRoute = true } = {}) {
     if (latestId > 0) {
       markRoomRead(auth.value.isAdmin, clean, latestId).catch(() => {});
     }
-    workspaceRef.value?.scrollToBottom();
+    await nextTick();
+    workspaceRef.value?.resetScrollForRoom?.();
   } catch (err) {
     if (err?.status === 401) {
       handleSessionExpired();
@@ -363,23 +364,28 @@ async function handleJoinRoom(token) {
   refreshRoomList(false);
 }
 
-async function handleLoadMore({ afterPrepend } = {}) {
+async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
   if (!activeRoomToken.value || loadingMore.value || messages.value.length === 0) return;
   const oldestId = messages.value[0]?.id || 0;
   if (!oldestId) return;
   loadingMore.value = true;
+  let prepended = false;
   try {
     const res = await fetchRoomMessages(activeRoomToken.value, { limit: 50, beforeId: oldestId });
     const existing = new Set(messages.value.map((m) => m.id).filter(Boolean));
     const fresh = res.messages.filter((m) => !m.id || !existing.has(m.id));
     if (fresh.length > 0) {
+      beforePrepend?.();
+      prepended = true;
       messages.value = [...fresh, ...messages.value];
     }
     hasMore.value = res.hasMore && fresh.length > 0;
-    afterPrepend?.();
   } catch (err) {
     showToast(err?.message || '加载历史消息失败');
   } finally {
+    if (prepended) {
+      afterPrepend?.();
+    }
     loadingMore.value = false;
   }
 }
@@ -402,7 +408,8 @@ async function handleSendText({ content, replyToId }) {
         isViewingActive: true,
         isSelfSent: true
       });
-      workspaceRef.value?.scrollToBottom();
+      await nextTick();
+      workspaceRef.value?.forceScrollForSend?.();
     }
   } catch (err) {
     if (err?.status === 401) handleSessionExpired();
@@ -429,7 +436,8 @@ async function handleUploadFile({ file, replyToId }) {
         isViewingActive: true,
         isSelfSent: true
       });
-      workspaceRef.value?.scrollToBottom();
+      await nextTick();
+      workspaceRef.value?.forceScrollForSend?.();
     }
   } catch (err) {
     if (err?.status === 401) handleSessionExpired();
