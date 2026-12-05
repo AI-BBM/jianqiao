@@ -2,7 +2,7 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）、`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）、`v2.4.5` 长按会话置顶/取消置顶标准双按钮确认弹窗升级（[Issue #79](https://github.com/AI-BBM/jianqiao/issues/79) / [PR #80](https://github.com/AI-BBM/jianqiao/pull/80)）、`v2.4.6` 相册级 4096px + `BitmapRegionDecoder` 高清查看大图与 Markdown 宽表格原生横向滚动（[Issue #83](https://github.com/AI-BBM/jianqiao/issues/83) / [PR #84](https://github.com/AI-BBM/jianqiao/pull/84)）、`v2.4.7` 全屏看表自动横屏、极简悬浮返回与全应用竖屏锁定（[Issue #91](https://github.com/AI-BBM/jianqiao/issues/91) / [PR #92](https://github.com/AI-BBM/jianqiao/pull/92)），以及 **`v2.4.8` 应用内原生视频硬解播放器**（[Issue #99](https://github.com/AI-BBM/jianqiao/issues/99) / [PR #100](https://github.com/AI-BBM/jianqiao/pull/100)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）、`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）、`v2.4.5` 长按会话置顶/取消置顶标准双按钮确认弹窗升级（[Issue #79](https://github.com/AI-BBM/jianqiao/issues/79) / [PR #80](https://github.com/AI-BBM/jianqiao/pull/80)）、`v2.4.6` 相册级 4096px + `BitmapRegionDecoder` 高清查看大图与 Markdown 宽表格原生横向滚动（[Issue #83](https://github.com/AI-BBM/jianqiao/issues/83) / [PR #84](https://github.com/AI-BBM/jianqiao/pull/84)）、`v2.4.7` 全屏看表自动横屏、极简悬浮返回与全应用竖屏锁定（[Issue #91](https://github.com/AI-BBM/jianqiao/issues/91) / [PR #92](https://github.com/AI-BBM/jianqiao/pull/92)）、`v2.4.8` 应用内原生视频硬解播放器（[Issue #99](https://github.com/AI-BBM/jianqiao/issues/99) / [PR #100](https://github.com/AI-BBM/jianqiao/pull/100)），以及 **`v2.4.9` 消息气泡与文件卡片宽度扩展贴近屏幕右侧边缘**（[Issue #103](https://github.com/AI-BBM/jianqiao/issues/103) / [PR #104](https://github.com/AI-BBM/jianqiao/pull/104)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
 > - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69)、微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)、官方网站与四端下载上手指南页面 [Issue #87](https://github.com/AI-BBM/jianqiao/issues/87) / [PR #88](https://github.com/AI-BBM/jianqiao/pull/88)，以及 **新消息贴底自动吸附滚动修复 [Issue #95](https://github.com/AI-BBM/jianqiao/issues/95) / [PR #96](https://github.com/AI-BBM/jianqiao/pull/96)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
@@ -51,6 +51,7 @@
 | TC-CHAT-13 | `@` 选人浮层、气泡 `@` 胶囊高亮与 `[有人@我]` | #48 / #52 | 输入 `@`/`＠` 弹出可过滤成员浮层（排除 `system`/邮箱/URL），补全 `@成员 `，气泡胶囊高亮与列表提醒 | P0 |
 | TC-CHAT-14 | 微信风格居中灰色 3 行可折叠系统通知 | #52 | `sender_role=="system" \|\| msg_type=="system"` 居中无头像无气泡渲染，3 行内直出、超 3 行折叠支持展开/收起 | P0 |
 | TC-CHAT-15 | Markdown 宽表格原生横向滚动、全屏横屏与极简悬浮返回 | #83 / #91 | `MarkdownTableParser` 拆分横滑卡片；「全屏查看」自动切 `SENSOR_LANDSCAPE` 横屏沉浸展示、去顶栏去复制按钮、左上角安全区悬浮 `← 返回`（不遮表头）且退出自动回竖屏 | P0 |
+| TC-CHAT-16 | 消息气泡与文件卡片边距及右侧边缘扩展 | #103 / #104 | 外层行 `10dp` 边距；对方（`!mine`）文本/宽表气泡与文件卡片 `rightMarginDp = 0`（长消息/宽表延至距右缘 `10dp`，短消息 `WRAP_CONTENT` 紧凑包裹）；己方普通气泡/文件卡 `leftMarginDp = 16`、文件名 `210dp` | P0 |
 | TC-DOC-01 | 文档浏览器（PDF） | #3 | `PdfRenderer` 原生渲染、翻页/缩放与页码指示（`1 / N`） | P0 |
 | TC-DOC-02 | 文档浏览器（DOCX） | #3 | `ZipInputStream` + `XmlPullParser` 解析段落/标题/列表/表格/内嵌图 | P0 |
 | TC-DOC-03 | 媒体浏览器（图片） | #3 | `.png/.jpg/.jpeg/.gif/.webp` 全屏原生看图、双指缩放与平移 | P1 |
@@ -61,7 +62,7 @@
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力、竖屏锁定与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 / #74 / #79 / #83 / #91 / #99 | 零 `WebView`、无阿里云密钥/外网扫码依赖、全端 `PORTRAIT` 竖屏锁定（普通看图零回归）、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力、竖屏锁定与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 / #74 / #79 / #83 / #91 / #99 / #103 | 零 `WebView`、无阿里云密钥/外网扫码依赖、全端 `PORTRAIT` 竖屏锁定（普通看图零回归）、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
@@ -469,6 +470,19 @@
   3. 点击「全屏查看」打开 `DocumentViewerActivity` 后**自动切换为横屏（`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`）**并启用沉浸式状态栏隐藏与挖孔安全区避让；**顶部标题栏（`headerBar` / `headerDivider`）彻底消失且不显示「复制表格」按钮**，仅左上角安全区可见极简半透明悬浮圆角 **`← 返回`** 按钮；初始状态下表头第 1 行第 1 列清晰完整不被遮挡，双向滚表流畅；点击悬浮 `← 返回` 后立即回到聊天页并**自动恢复竖屏（`SCREEN_ORIENTATION_PORTRAIT`）**。
   4. `MarkdownTableParserTest` 6 项单测 100% 通过，不含表格的普通消息走原单 `TextView` 路径零回归。
 
+#### TC-CHAT-16：消息气泡与文件卡片边距优化及对方消息贴近右侧边缘（#103 / PR #104）
+- **前置条件**：Android `v2.4.9`（`versionCode = 19`）已登录进入聊天详情页，消息流中包含对方（含项目助手）长报告消息、宽 Markdown 表格消息、短文本消息、己方短/长文本消息及长文件名文件卡片；核验 `ChatBubbleLayoutHelper.kt`、`ChatBubbleLayoutHelperTest.kt` 与 `ChatView.java`。
+- **操作步骤**：
+  1. 通过 `uiautomator dump` 与真机截屏核对对方长文本消息与含 Markdown 表格消息的外层消息行左右内边距及气泡右侧像素坐标（对照设备屏幕宽，如 `1080px @ 420dpi`）。
+  2. 核对聊天流中短文本消息气泡的宽度包裹方式（`WRAP_CONTENT` vs `MATCH_PARENT`）及己方消息右侧头像对齐与左侧留白间距。
+  3. 核对文件附件卡片（如长文件名 `.mp4`/文档）的右侧边距及文件名最大宽度（`210dp`）截断表现。
+  4. 运行 `./gradlew testDebugUnitTest` 核验 `ChatBubbleLayoutHelperTest`。
+- **预期结果**：
+  1. 外层消息行水平内边距对称收紧为 `10dp`（`ChatBubbleLayoutHelper.ROW_HORIZONTAL_PADDING_DP = 10`）；对方消息（`!mine`）无论普通文本或全宽表格均由 `resolveTextBubbleMarginsDp(false, ...)` 返回 `rightMarginDp = 0`，长消息与宽表格气泡右边界直接贴近屏幕右侧 `10dp` 边缘（`1080px @ 420dpi` 下右缘 `1054px`，消除旧版 `28dp` 叠加导致的约 `106px` 右侧大空白）。
+  2. 不含宽表格/代码块/分割线的短文本气泡继续保持 `WRAP_CONTENT` 紧凑包裹不强行拉满全行；己方普通气泡由 `resolveTextBubbleMarginsDp(true, false)` 返回 `leftMarginDp = 16, rightMarginDp = 0`（全宽消息 `leftMarginDp = 0`），右侧贴近己方头像左缘清晰美观。
+  3. 文件卡片通过 `resolveFileCardMarginsDp(mine)` 对对方消息取消额外右侧留白（`rightMarginDp = 0`）、己方保留 `16dp` 左侧区分留白，文件名最大宽度放宽至 `FILE_CARD_TITLE_MAX_WIDTH_DP = 210`（减少长文件名过早省略）。
+  4. `ChatBubbleLayoutHelperTest` 3 项单元测试 100% 通过。
+
 ---
 
 ### 5. 应用内原生文档与媒体浏览器（Issue #3）
@@ -579,7 +593,7 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56, #65, #74, #79, #83, #91 & #99）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56, #65, #74, #79, #83, #91, #99 & #103）
 
 #### TC-REG-01：Android 代码约束、安全红线、全端竖屏锁定与构建发布验证
 - **检查项**：
