@@ -2,7 +2,7 @@
 
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
-> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）、`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）、`v2.4.5` 长按会话置顶/取消置顶标准双按钮确认弹窗升级（[Issue #79](https://github.com/AI-BBM/jianqiao/issues/79) / [PR #80](https://github.com/AI-BBM/jianqiao/pull/80)）、`v2.4.6` 相册级 4096px + `BitmapRegionDecoder` 高清查看大图与 Markdown 宽表格原生横向滚动（[Issue #83](https://github.com/AI-BBM/jianqiao/issues/83) / [PR #84](https://github.com/AI-BBM/jianqiao/pull/84)），以及 **`v2.4.7` 全屏看表自动横屏、极简悬浮返回与全应用竖屏锁定**（[Issue #91](https://github.com/AI-BBM/jianqiao/issues/91) / [PR #92](https://github.com/AI-BBM/jianqiao/pull/92)）
+> - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）、`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）、`v2.4.5` 长按会话置顶/取消置顶标准双按钮确认弹窗升级（[Issue #79](https://github.com/AI-BBM/jianqiao/issues/79) / [PR #80](https://github.com/AI-BBM/jianqiao/pull/80)）、`v2.4.6` 相册级 4096px + `BitmapRegionDecoder` 高清查看大图与 Markdown 宽表格原生横向滚动（[Issue #83](https://github.com/AI-BBM/jianqiao/issues/83) / [PR #84](https://github.com/AI-BBM/jianqiao/pull/84)）、`v2.4.7` 全屏看表自动横屏、极简悬浮返回与全应用竖屏锁定（[Issue #91](https://github.com/AI-BBM/jianqiao/issues/91) / [PR #92](https://github.com/AI-BBM/jianqiao/pull/92)），以及 **`v2.4.8` 应用内原生视频硬解播放器**（[Issue #99](https://github.com/AI-BBM/jianqiao/issues/99) / [PR #100](https://github.com/AI-BBM/jianqiao/pull/100)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
 > - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69)、微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)、官方网站与四端下载上手指南页面 [Issue #87](https://github.com/AI-BBM/jianqiao/issues/87) / [PR #88](https://github.com/AI-BBM/jianqiao/pull/88)，以及 **新消息贴底自动吸附滚动修复 [Issue #95](https://github.com/AI-BBM/jianqiao/issues/95) / [PR #96](https://github.com/AI-BBM/jianqiao/pull/96)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
@@ -57,10 +57,11 @@
 | TC-DOC-04 | 文档浏览器（文本） | #3 | `.txt/.md/.log/.csv/.json/.yaml/.yml` 原生可滚动文本阅读 | P1 |
 | TC-DOC-05 | 格式兜底与外开 | #3 | 老格式 `.doc` 或未知格式提示页 + 一键「用其他应用打开」 | P1 |
 | TC-DOC-06 | 相册级 4096px 与局部原图高清放大解码 | #83 / #84 | 静态大图基础解码上限 4096px、`8×~12×` 动态缩放，`BitmapRegionDecoder` 防抖局部原图切片叠加（EXIF 换算 + OOM 降级 + 回收） | P0 |
+| TC-DOC-07 | 应用内原生视频硬解播放器与横竖屏播控 | #99 / #100 | `DocFormat.KIND_VIDEO` 识别主流视频与 `video/*`；`TextureView` + `MediaPlayer` 零 WebView 原比例居中播放、播控显隐/暂停重播/SeekBar 拖动/静音、后台保位、横竖屏切换退出锁回竖屏与解码失败降级 | P0 |
 | TC-QR-01 | Android 扫一扫入口与解码 | #13 | 列表顶部「扫一扫」入口、`CAMERA` 权限引导及实时扫码 + 相册选图双通道纯 Java 解码 | P0 |
 | TC-QR-02 | 二维码白名单与授权确认 | #13 | `jianqiao://qr-login?id=<qr_id>` 白名单拦截、`/api/auth/qr/scan` 展示端/设备/身份及确认/取消 | P0 |
 | TC-QR-03 | 扫码授权异常与风控态 | #13 | 处理 `401 UNAUTHORIZED`、`403 QR_ACTOR_MISMATCH`、`409 QR_ALREADY_SCANNED`/`QR_NOT_SCANNED`、`410 QR_EXPIRED` | P1 |
-| TC-REG-01 | Android 既有能力、竖屏锁定与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 / #74 / #79 / #83 / #91 | 零 `WebView`、无阿里云密钥/外网扫码依赖、全端 `PORTRAIT` 竖屏锁定（普通看图零回归）、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
+| TC-REG-01 | Android 既有能力、竖屏锁定与构建 | #4 / #3 / #5 / #12 / #13 / #23 / #29 / #37 / #41 / #48 / #52 / #56 / #65 / #74 / #79 / #83 / #91 / #99 | 零 `WebView`、无阿里云密钥/外网扫码依赖、全端 `PORTRAIT` 竖屏锁定（普通看图零回归）、Gradle Kotlin 单测、Release 覆盖升级保留登录态与 `fileprovider` | P0 |
 | TC-DESK-01 | Desktop 短信配置页与代理（v1.x~v2.3.1 历史） | #6 | `setup_ui.go` 短信验证码登录表单、倒计时及 Go 后端代理转发（v2.4.0 由 Electron 独立客户端取代） | P0 |
 | TC-DESK-02 | Desktop 配置持久化与退出（v1.x~v2.3.1 历史） | #6 | `config.go` `user` 模式持久化 `user_session_token`、脱敏手机号/昵称与重新验证/退出清除（v2.4.0 取代） | P0 |
 | TC-DESK-03 | Desktop 客户 SSE 与通知（v1.x~v2.3.1 历史） | #6 | `sse.go` 携带 `X-User-Session` 订阅 `/api/users/events`、系统通知/响铃、直达聊天室及 `401` 处理（v2.4.0 取代） | P0 |
@@ -526,6 +527,21 @@
   2. 放大或拖拽停稳 `70ms` 后，`ZoomableImageView` 通过 `BitmapRegionDecoder` 后台线程按当前视口映射回原图坐标系解码高清切片叠加绘制，文字与坐标轴锐利清晰，缩放/拖拽全程流畅无卡顿，不支持局部解码格式平滑回退且不崩溃。
   3. GIF 继续走 `AnimatedImageDrawable` 播放；退出查看器或销毁视图严格释放 `regionBitmap` 并关闭 `BitmapRegionDecoder`，`ImageZoomDecodeHelperTest` 4 项单测全部通过。
 
+#### TC-DOC-07：应用内原生视频硬解播放器、播控交互、后台保位与横竖屏切换（#99 / PR #100）
+- **前置条件**：聊天会话中包含 `.mp4`（或 `m4v/mov/webm/mkv/3gp/3gpp/ts/avi`、`video/*`）视频附件；真机系统自动旋转可处于开启状态；同时核验 `DocFormat.java`、`AppState.java`、`VideoPlaybackHelper.kt`、`VideoPlaybackHelperTest.kt` 与 `DocumentViewerActivity.java`。
+- **操作步骤**：
+  1. 在聊天流点击 `.mp4` 视频附件卡片进入 `DocumentViewerActivity`，等待附件缓存就绪后观察播放器渲染、画面比例、顶栏按钮与播控条。
+  2. 连续观测播放时长跳动（`t1` → `t2`）及 `3.5s` 无操作自动隐匿与轻触画面重新呼出；依次点击「暂停」「播放」「重播」、拖动/点击 `SeekBar` 进度条，并点击「静音 / 取消静音」。
+  3. 播放期间按系统 Home 键切回桌面后重新回到前台，检查播放状态与进度保位。
+  4. 点击播控条「横屏」切换至横屏沉浸播放，检查画面比例、安全区避让与「竖屏」按钮；再测试「竖屏」按钮切回及直接从横屏点击顶栏「← 返回」退出至 `MainActivity` 聊天页。
+  5. 校验异常视频解码失败路径与 `VideoPlaybackHelperTest` 单元测试。
+- **预期结果**：
+  1. 不再弹出「暂不支持应用内预览此文件格式」，全程零 `WebView`、零臃肿第三方播放器 SDK，由 `TextureView + MediaPlayer` 在黑色舞台区按原视频宽高比居中完整渲染且不拉伸；顶栏保留「← 返回」与「其他应用打开」。
+  2. 播放时长文本（如 `00:01 / 01:33` → `00:04 / 01:33`）实时推进，播放期自动保持屏幕常亮（`FLAG_KEEP_SCREEN_ON`）并 `3.5s` 自动隐藏控制条、轻触画面可恢复显示；暂停/播放/重播（播完显示「重播」）、`SeekBar` 跳转与静音/取消静音切换均即时响应且无崩溃。
+  3. 退至后台触发 `onPause` 自动暂停、释放屏幕常亮与音频焦点并保存进度，回到前台 `onResume` 准确停留在原进度（如 `00:50 / 01:33`）不回退至 `00:00`。
+  4. 点击「横屏」自动切至 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` 横屏沉浸态（保持原视频比例并避让挖孔/导航栏安全区），点击「竖屏」或直接从横屏点击「← 返回」退出均自动恢复 `MainActivity` 严格竖屏（`SCREEN_ORIENTATION_PORTRAIT`）并严格释放 `MediaPlayer` / `Surface`。
+  5. `VideoPlaybackHelperTest` 6 项单测 100% 通过（覆盖时长格式化、进度钳制、居中适配尺寸、SeekBar 双向换算、异常码可读中文降级提示与全视频格式识别）；异常/损坏视频走优雅降级卡片引导「用其他应用打开」且零崩溃。
+
 ---
 
 ### 6. Android 原生「扫一扫」与扫码授权登录（Issue #13，对接 `#IL0GD9`）
@@ -563,7 +579,7 @@
 
 ---
 
-### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56, #65, #74, #79, #83 & #91）
+### 7. 编译、CI 与既有原生能力回归（Issue #4, #3, #5, #12, #13, #23, #29, #37, #41, #48, #52, #56, #65, #74, #79, #83, #91 & #99）
 
 #### TC-REG-01：Android 代码约束、安全红线、全端竖屏锁定与构建发布验证
 - **检查项**：
