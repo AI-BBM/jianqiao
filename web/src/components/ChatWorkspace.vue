@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { buildAttachmentUrl } from '../api/client.js';
 import { resolveSenderAvatar } from '../utils/avatar.js';
 import { renderSafeMarkdown, stripMarkdownToPreview } from '../utils/markdown.js';
@@ -12,7 +12,7 @@ import {
 } from '../utils/mentions.js';
 import { getComposerActionMode } from '../utils/navigation.js';
 import { formatFileSize, formatMessageTime, formatUnreadBadge, getRoomDisplayName } from '../utils/rooms.js';
-import { isNearBottom, shouldAutoScrollOnIncoming } from '../utils/scroll.js';
+import { createScrollController, detectGeometryChange, isNearBottom } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
 import ImageLightbox from './ImageLightbox.vue';
 import SystemNoticeItem from './SystemNoticeItem.vue';
@@ -32,6 +32,7 @@ const props = defineProps({
 const emit = defineEmits(['back', 'load-more', 'send-text', 'upload-file', 'open-settings']);
 
 const listRef = ref(null);
+const contentWrapRef = ref(null);
 const textareaRef = ref(null);
 const fileInputRef = ref(null);
 const imageInputRef = ref(null);
@@ -41,9 +42,29 @@ const draft = ref('');
 const quoteMsg = ref(null);
 const attachPanelOpen = ref(false);
 const dragActive = ref(false);
-const pinnedToBottom = ref(true);
+const scrollCtrl = createScrollController();
+const scrollState = ref(scrollCtrl.getState());
+const pinnedToBottom = computed(() => scrollState.value.pinnedToBottom);
 const expandedNoticeKeys = ref(new Set());
 const lightboxState = ref(null);
+
+// Scroll geometry & lifecycle guards (prevents layout shifts from falsely unpinning)
+let lastClientHeight = 0;
+let lastScrollHeight = 0;
+let lastScrollTop = 0;
+let isPrependingHistory = false;
+let isProgrammaticScroll = false;
+let programmaticTimer = null;
+let snapRaf1 = null;
+let snapRaf2 = null;
+let listResizeObserver = null;
+let boundListEl = null;
+let msgSnapshot = {
+  count: 0,
+  firstKey: '',
+  lastKey: '',
+  lastContentLen: 0
+};
 
 // @ mention picker state
 const activeMention = ref(null);
@@ -274,7 +295,7 @@ function submitDraft() {
   activeMention.value = null;
   attachPanelOpen.value = false;
   nextTick(autoGrowTextarea);
-  pinnedToBottom.value = true;
+  forceScrollForSend();
   emit('send-text', { content, replyToId: replyId });
 }
 
@@ -285,7 +306,7 @@ function handleFileChosen(ev) {
   attachPanelOpen.value = false;
   ev.target.value = '';
   for (const f of picked) {
-    pinnedToBottom.value = true;
+    forceScrollForSend();
     emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0 });
   }
   quoteMsg.value = null;
@@ -299,7 +320,7 @@ function handlePaste(ev) {
       const file = item.getAsFile();
       if (file) {
         ev.preventDefault();
-        pinnedToBottom.value = true;
+        forceScrollForSend();
         emit('upload-file', { file, replyToId: quoteMsg.value?.id || 0 });
         quoteMsg.value = null;
         return;
@@ -313,32 +334,166 @@ function handleDrop(ev) {
   const files = ev.dataTransfer?.files;
   if (!files || files.length === 0) return;
   for (const f of Array.from(files)) {
-    pinnedToBottom.value = true;
+    forceScrollForSend();
     emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0 });
   }
   quoteMsg.value = null;
 }
 
-function handleListScroll() {
-  const el = listRef.value;
-  if (!el) return;
-  pinnedToBottom.value = isNearBottom({
+function getMessageKey(msg) {
+  if (!msg) return '';
+  if (msg.id) return `id:${msg.id}`;
+  return `tmp:${msg.created_at || ''}:${String(msg.content || '').slice(0, 24)}`;
+}
+
+function captureMetrics(el) {
+  return {
     scrollTop: el.scrollTop,
     clientHeight: el.clientHeight,
     scrollHeight: el.scrollHeight
+  };
+}
+
+function syncGeometry(el) {
+  if (!el) return;
+  lastClientHeight = el.clientHeight;
+  lastScrollHeight = el.scrollHeight;
+  lastScrollTop = el.scrollTop;
+}
+
+function cancelScheduledSnap() {
+  if (snapRaf1 !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(snapRaf1);
+  }
+  if (snapRaf2 !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(snapRaf2);
+  }
+  snapRaf1 = null;
+  snapRaf2 = null;
+}
+
+function clearProgrammaticGuard() {
+  isProgrammaticScroll = false;
+  if (programmaticTimer) {
+    clearTimeout(programmaticTimer);
+    programmaticTimer = null;
+  }
+}
+
+function performScrollToBottom({ smooth = false } = {}) {
+  const el = listRef.value;
+  if (!el) return;
+  cancelScheduledSnap();
+  clearProgrammaticGuard();
+  isProgrammaticScroll = true;
+
+  if (smooth && typeof el.scrollTo === 'function') {
+    try {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } catch {
+      el.scrollTop = el.scrollHeight;
+    }
+    syncGeometry(el);
+    programmaticTimer = setTimeout(() => {
+      programmaticTimer = null;
+      if (isProgrammaticScroll && listRef.value) {
+        listRef.value.scrollTop = listRef.value.scrollHeight;
+        syncGeometry(listRef.value);
+      }
+      isProgrammaticScroll = false;
+    }, 650);
+    return;
+  }
+
+  el.scrollTop = el.scrollHeight;
+  syncGeometry(el);
+
+  if (typeof requestAnimationFrame === 'function') {
+    snapRaf1 = requestAnimationFrame(() => {
+      snapRaf1 = null;
+      if (!listRef.value) {
+        clearProgrammaticGuard();
+        return;
+      }
+      listRef.value.scrollTop = listRef.value.scrollHeight;
+      syncGeometry(listRef.value);
+      snapRaf2 = requestAnimationFrame(() => {
+        snapRaf2 = null;
+        if (listRef.value) {
+          listRef.value.scrollTop = listRef.value.scrollHeight;
+          syncGeometry(listRef.value);
+        }
+        clearProgrammaticGuard();
+      });
+    });
+  } else {
+    clearProgrammaticGuard();
+  }
+}
+
+function scheduleScrollToBottom({ smooth = false } = {}) {
+  nextTick(() => {
+    performScrollToBottom({ smooth });
   });
 }
 
-function scrollToBottom() {
+function handleUserScrollIntent() {
+  if (isProgrammaticScroll) {
+    clearProgrammaticGuard();
+  }
+}
+
+function handleListScroll() {
   const el = listRef.value;
   if (!el) return;
-  el.scrollTop = el.scrollHeight;
-  pinnedToBottom.value = true;
-  requestAnimationFrame(() => {
-    if (listRef.value) {
-      listRef.value.scrollTop = listRef.value.scrollHeight;
+  if (isPrependingHistory) {
+    syncGeometry(el);
+    return;
+  }
+
+  const { geometryChanged } = detectGeometryChange(
+    { clientHeight: lastClientHeight, scrollHeight: lastScrollHeight },
+    { clientHeight: el.clientHeight, scrollHeight: el.scrollHeight }
+  );
+
+  if (geometryChanged) {
+    syncGeometry(el);
+    if (scrollCtrl.getState().pinnedToBottom) {
+      performScrollToBottom({ smooth: false });
     }
-  });
+    return;
+  }
+
+  if (isProgrammaticScroll) {
+    syncGeometry(el);
+    if (isNearBottom(captureMetrics(el))) {
+      clearProgrammaticGuard();
+    }
+    return;
+  }
+
+  syncGeometry(el);
+  scrollState.value = scrollCtrl.onUserScroll(captureMetrics(el));
+}
+
+function scrollToBottom({ smooth = false } = {}) {
+  scrollState.value = scrollCtrl.onJumpToBottomClick().state;
+  scheduleScrollToBottom({ smooth });
+}
+
+function forceScrollForSend() {
+  scrollState.value = scrollCtrl.onForceSend().state;
+  scheduleScrollToBottom({ smooth: false });
+}
+
+function resetScrollForRoom() {
+  scrollState.value = scrollCtrl.resetForRoom();
+  scheduleScrollToBottom({ smooth: false });
+}
+
+function handleJumpToBottomClick() {
+  scrollState.value = scrollCtrl.onJumpToBottomClick().state;
+  performScrollToBottom({ smooth: true });
 }
 
 async function handleLoadMoreClick() {
@@ -346,22 +501,96 @@ async function handleLoadMoreClick() {
   const prevHeight = el ? el.scrollHeight : 0;
   const prevTop = el ? el.scrollTop : 0;
   emit('load-more', {
+    beforePrepend: () => {
+      isPrependingHistory = true;
+      scrollState.value = scrollCtrl.onPrependHistory().state;
+    },
     afterPrepend: () => {
       nextTick(() => {
         if (listRef.value) {
           const delta = listRef.value.scrollHeight - prevHeight;
           listRef.value.scrollTop = prevTop + Math.max(0, delta);
+          syncGeometry(listRef.value);
         }
+        isPrependingHistory = false;
       });
     }
   });
 }
 
 function onImageLoaded() {
-  if (pinnedToBottom.value) {
-    scrollToBottom();
+  if (isPrependingHistory) return;
+  const res = scrollCtrl.onMediaLoaded();
+  scrollState.value = res.state;
+  if (res.shouldScroll) {
+    performScrollToBottom({ smooth: false });
   }
 }
+
+function onCapturedMediaLoad(ev) {
+  const tag = String(ev?.target?.tagName || '').toUpperCase();
+  if (tag !== 'IMG' && tag !== 'VIDEO' && tag !== 'IFRAME') return;
+  onImageLoaded();
+}
+
+function handleContainerOrViewportResize() {
+  const el = listRef.value;
+  if (!el || isPrependingHistory) return;
+  const res = scrollCtrl.onViewportOrContainerResize(captureMetrics(el));
+  scrollState.value = res.state;
+  if (res.shouldScroll) {
+    performScrollToBottom({ smooth: false });
+  } else {
+    syncGeometry(el);
+  }
+}
+
+function handleForegroundResume() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  const el = listRef.value;
+  if (!el || isPrependingHistory) return;
+  const res = scrollCtrl.onForegroundResume(captureMetrics(el));
+  scrollState.value = res.state;
+  if (res.shouldScroll) {
+    performScrollToBottom({ smooth: false });
+  }
+}
+
+function cleanupListObservers() {
+  if (listResizeObserver) {
+    try {
+      listResizeObserver.disconnect();
+    } catch {}
+    listResizeObserver = null;
+  }
+  if (boundListEl) {
+    boundListEl.removeEventListener('load', onCapturedMediaLoad, true);
+    boundListEl = null;
+  }
+}
+
+watch(
+  [listRef, contentWrapRef],
+  ([listEl, contentEl]) => {
+    cleanupListObservers();
+    if (!listEl) return;
+
+    boundListEl = listEl;
+    listEl.addEventListener('load', onCapturedMediaLoad, true);
+    syncGeometry(listEl);
+
+    if (typeof ResizeObserver !== 'undefined') {
+      listResizeObserver = new ResizeObserver(() => {
+        handleContainerOrViewportResize();
+      });
+      listResizeObserver.observe(listEl);
+      if (contentEl) {
+        listResizeObserver.observe(contentEl);
+      }
+    }
+  },
+  { immediate: true }
+);
 
 watch(
   () => props.room?.token,
@@ -370,24 +599,108 @@ watch(
     quoteMsg.value = null;
     activeMention.value = null;
     attachPanelOpen.value = false;
-    pinnedToBottom.value = true;
-    nextTick(() => scrollToBottom());
+    isPrependingHistory = false;
+    lastClientHeight = 0;
+    lastScrollHeight = 0;
+    lastScrollTop = 0;
+    msgSnapshot = { count: 0, firstKey: '', lastKey: '', lastContentLen: 0 };
+    resetScrollForRoom();
   }
 );
 
 watch(
-  () => props.messages.length,
-  (newLen, oldLen) => {
-    if (newLen > oldLen) {
-      if (shouldAutoScrollOnIncoming({ pinnedToBottom: pinnedToBottom.value })) {
-        nextTick(() => scrollToBottom());
-      }
+  () => {
+    const list = props.messages || [];
+    const first = list[0];
+    const last = list[list.length - 1];
+    return {
+      count: list.length,
+      firstKey: getMessageKey(first),
+      lastKey: getMessageKey(last),
+      lastContentLen: String(last?.content || '').length,
+      lastMsg: last || null
+    };
+  },
+  (next) => {
+    const prev = msgSnapshot;
+    msgSnapshot = {
+      count: next.count,
+      firstKey: next.firstKey,
+      lastKey: next.lastKey,
+      lastContentLen: next.lastContentLen
+    };
+
+    if (next.count === 0) return;
+
+    // Prepend history at top: strictly preserve reading anchor, never yank to bottom
+    const isPrepend =
+      isPrependingHistory ||
+      (next.count > prev.count &&
+        Boolean(prev.lastKey) &&
+        next.lastKey === prev.lastKey &&
+        next.firstKey !== prev.firstKey);
+    if (isPrepend) {
+      scrollState.value = scrollCtrl.onPrependHistory().state;
+      return;
     }
-  }
+
+    // First batch loaded into empty room -> snap to bottom
+    if (prev.count === 0 && next.count > 0) {
+      resetScrollForRoom();
+      return;
+    }
+
+    // Newly appended message(s) at tail
+    if (next.count > prev.count && next.lastKey !== prev.lastKey) {
+      const addedCount = next.count - prev.count;
+      const ownMsg = isMineMessage(next.lastMsg);
+      const { shouldScroll } = scrollCtrl.beforeAppendMessage({ isOwnMessage: ownMsg });
+      const res = scrollCtrl.afterAppendMessage({
+        shouldScroll,
+        isOwnMessage: ownMsg,
+        count: addedCount
+      });
+      scrollState.value = res.state;
+      if (res.shouldScroll) {
+        performScrollToBottom({ smooth: false });
+      }
+      return;
+    }
+
+    // In-place update of tail message content (e.g. SSE update growing last bubble)
+    if (
+      next.count === prev.count &&
+      next.lastKey === prev.lastKey &&
+      next.lastContentLen !== prev.lastContentLen &&
+      scrollCtrl.getState().pinnedToBottom
+    ) {
+      performScrollToBottom({ smooth: false });
+    }
+  },
+  { flush: 'post' }
 );
 
+onMounted(() => {
+  window.addEventListener('resize', handleContainerOrViewportResize);
+  window.visualViewport?.addEventListener?.('resize', handleContainerOrViewportResize);
+  window.addEventListener('focus', handleForegroundResume);
+  document.addEventListener('visibilitychange', handleForegroundResume);
+});
+
+onBeforeUnmount(() => {
+  cleanupListObservers();
+  cancelScheduledSnap();
+  clearProgrammaticGuard();
+  window.removeEventListener('resize', handleContainerOrViewportResize);
+  window.visualViewport?.removeEventListener?.('resize', handleContainerOrViewportResize);
+  window.removeEventListener('focus', handleForegroundResume);
+  document.removeEventListener('visibilitychange', handleForegroundResume);
+});
+
 defineExpose({
-  scrollToBottom
+  scrollToBottom,
+  forceScrollForSend,
+  resetScrollForRoom
 });
 </script>
 
@@ -475,9 +788,12 @@ defineExpose({
           ref="listRef"
           class="chat-messages"
           @scroll="handleListScroll"
+          @wheel.passive="handleUserScrollIntent"
+          @touchstart.passive="handleUserScrollIntent"
           @click="attachPanelOpen = false"
         >
-          <div v-if="hasMore" id="loadMoreWrap" class="load-more-wrap">
+          <div ref="contentWrapRef" class="chat-messages-inner">
+            <div v-if="hasMore" id="loadMoreWrap" class="load-more-wrap">
             <button
               id="loadMoreBtn"
               type="button"
@@ -605,17 +921,19 @@ defineExpose({
               </div>
             </div>
           </template>
+          </div>
         </main>
 
         <button
-          v-if="!pinnedToBottom && messages.length > 0"
+          v-if="scrollState.showJumpButton && messages.length > 0"
           id="scrollBottomBtn"
           type="button"
           class="scroll-bottom-btn"
-          aria-label="回到底部"
-          @click="scrollToBottom"
+          :class="{ 'has-unread': scrollState.hasUnreadBelow }"
+          :aria-label="scrollState.jumpLabel"
+          @click="handleJumpToBottomClick"
         >
-          ↓ 回到底部
+          {{ scrollState.jumpLabel }}
         </button>
       </div>
 

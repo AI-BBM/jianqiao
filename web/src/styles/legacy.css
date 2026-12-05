@@ -691,10 +691,17 @@
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
   scroll-behavior: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+.chat-messages-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  width: 100%;
 }
 
 .scroll-bottom-btn {
@@ -724,6 +731,12 @@
 .scroll-bottom-btn.has-unread {
   background: var(--accent);
   border-color: var(--accent);
+  color: #ffffff;
+}
+
+.scroll-bottom-btn.has-unread:hover {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
   color: #ffffff;
 }
 
