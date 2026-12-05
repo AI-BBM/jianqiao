@@ -10,6 +10,7 @@ public final class DocFormat {
     public static final int KIND_DOCX = 2;
     public static final int KIND_IMAGE = 3;
     public static final int KIND_TEXT = 4;
+    public static final int KIND_VIDEO = 5;
 
     private DocFormat() {}
 
@@ -55,6 +56,16 @@ public final class DocFormat {
                 case "yaml":
                 case "yml":
                     return KIND_TEXT;
+                case "mp4":
+                case "m4v":
+                case "mov":
+                case "webm":
+                case "mkv":
+                case "3gp":
+                case "3gpp":
+                case "ts":
+                case "avi":
+                    return KIND_VIDEO;
                 default:
                     break;
             }
@@ -68,6 +79,7 @@ public final class DocFormat {
             if ("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime)) return KIND_DOCX;
             if ("application/msword".equals(mime)) return KIND_UNSUPPORTED;
             if (mime.startsWith("image/")) return KIND_IMAGE;
+            if (mime.startsWith("video/")) return KIND_VIDEO;
             if (mime.startsWith("text/") || "application/json".equals(mime) || "application/x-yaml".equals(mime)) {
                 return KIND_TEXT;
             }

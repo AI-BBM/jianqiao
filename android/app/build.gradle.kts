@@ -11,8 +11,8 @@ android {
         applicationId = "cn.aibbm.webchat"
         minSdk = 26
         targetSdk = 34
-        versionCode = 17
-        versionName = "2.4.7"
+        versionCode = 18
+        versionName = "2.4.8"
     }
 
     buildFeatures {
