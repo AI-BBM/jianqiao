@@ -4,6 +4,7 @@ import { router } from './router.js';
 import './styles/tokens.css';
 import './styles/legacy.css';
 import './styles/markdown.css';
+import './styles/landing.css';
 
 const app = createApp(App);
 app.use(router);

@@ -4,14 +4,31 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" id="themeColorMeta" content="#ededed" />
+  <meta
+    name="description"
+    content="舰桥是面向软件定制与工程项目协作的多端实时沟通工作台，支持 Windows 桌面端、Android 原生客户端、Web 网页端与 iPhone 主屏幕四端实时同步。"
+  />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="舰桥" />
+  <meta property="og:title" content="舰桥 · 专注项目协作与交付的多端实时工作台" />
+  <meta
+    property="og:description"
+    content="项目沟通与交付，四端同频直达。下载 Windows 桌面端、Android 原生应用，或立即打开网页版开始协作。"
+  />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="舰桥" />
-  <title>舰桥</title>
+  <title>舰桥 · 专注项目协作与交付的多端实时工作台</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <script>
     (() => {
       try {
+        const p = (window.location && window.location.pathname) || '/';
+        const isLanding = p === '/' || p === '/home' || p === '/download-page';
+        document.documentElement.dataset.page = isLanding ? 'landing' : 'app';
+        if (!isLanding) {
+          document.title = '舰桥';
+        }
         const pref = localStorage.getItem('webchat_theme_v1') || 'system';
         const dark =
           pref === 'dark' ||
@@ -20,7 +37,11 @@
             window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         const m = document.getElementById('themeColorMeta');
-        if (m) m.setAttribute('content', dark ? '#111111' : '#ededed');
+        if (m) {
+          const lightColor = isLanding ? '#ffffff' : '#ededed';
+          const darkColor = isLanding ? '#000000' : '#111111';
+          m.setAttribute('content', dark ? darkColor : lightColor);
+        }
       } catch (_) {}
     })();
   </script>
