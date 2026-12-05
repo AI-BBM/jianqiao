@@ -10,10 +10,18 @@ describe('Vue Router Navigation Regression (/app redirect loop fix)', () => {
     return router.currentRoute.value;
   }
 
-  it('navigates cleanly to /, /app, /app/, and /app?view=workspace without infinite redirect', async () => {
+  it('navigates cleanly to /, /home, /download-page, /app, /app/, and /app?view=workspace without infinite redirect', async () => {
     const home = await navigate('/');
     expect(home.name).toBe('home');
     expect(home.path).toBe('/');
+
+    const homeAlias = await navigate('/home');
+    expect(homeAlias.name).toBe('home');
+    expect(homeAlias.path).toBe('/home');
+
+    const downloadAlias = await navigate('/download-page');
+    expect(downloadAlias.name).toBe('home');
+    expect(downloadAlias.path).toBe('/download-page');
 
     const app = await navigate('/app');
     expect(app.name).toBe('app');

@@ -1,0 +1,841 @@
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import {
+  fetchRoomDetail,
+  fetchRoomMessages,
+  fetchRooms,
+  fetchSessionState,
+  logoutSession,
+  markRoomRead,
+  removeUserRoom,
+  sendTextMessage,
+  uploadAttachmentMessage
+} from '../api/client.js';
+import { createSseManager } from '../api/sse.js';
+import ChatWorkspace from './ChatWorkspace.vue';
+import IosGuideModal from './IosGuideModal.vue';
+import JoinRoomModal from './JoinRoomModal.vue';
+import LoginScreen from './LoginScreen.vue';
+import NicknameModal from './NicknameModal.vue';
+import RoomSidebar from './RoomSidebar.vue';
+import SettingsView from './SettingsView.vue';
+import {
+  computeTotalUnread,
+  createViewRouter,
+  isDesktopViewport,
+  resolveTheme,
+  shouldShowSettingsBackButton,
+  SOUND_STORAGE_KEY,
+  THEME_STORAGE_KEY
+} from '../utils/navigation.js';
+import {
+  buildSelfMentionNames,
+  getActiveRooms,
+  LANDING_OPEN_SINGLE_ROOM,
+  LANDING_PROMPT_NICKNAME,
+  resolvePostLoginLanding,
+  shouldShowDesktopSidebar
+} from '../utils/onboarding.js';
+import {
+  applyMessageToRoomList,
+  formatUnreadBadge,
+  loadPinnedRoomOrder,
+  savePinnedRoomOrder,
+  togglePinnedRoomOrder
+} from '../utils/rooms.js';
+import { isSystemNotice } from '../utils/systemNotice.js';
+
+const route = useRoute();
+const router = useRouter();
+
+const bootstrapping = ref(true);
+const auth = ref({
+  authenticated: false,
+  isAdmin: false,
+  needNickname: false,
+  staffName: '',
+  userId: '',
+  phoneMasked: '',
+  nickname: '',
+  rooms: []
+});
+
+const rooms = ref([]);
+const pinnedOrder = ref(loadPinnedRoomOrder());
+const activeRoomToken = ref('');
+const activeRoomDetail = ref(null);
+const messages = ref([]);
+const hasMore = ref(false);
+const loadingMore = ref(false);
+const sending = ref(false);
+const sseStatus = ref('disconnected');
+const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200);
+
+// 3-view WeChat navigation controller ('list' | 'chat' | 'settings')
+const viewNav = createViewRouter({
+  isDesktop: isDesktopViewport(viewportWidth.value),
+  initialToken: ''
+});
+const navState = ref(viewNav.getState());
+
+// Settings state: 3-way theme, sound toggle, admin as_staff toggle, modals
+const themePreference = ref('system');
+const soundEnabled = ref(true);
+const asStaff = ref(true);
+const joinModalOpen = ref(false);
+const iosGuideOpen = ref(false);
+const editNicknameModalOpen = ref(false);
+const notificationPermission = ref(
+  typeof Notification !== 'undefined' ? Notification.permission : 'denied'
+);
+
+const workspaceRef = ref(null);
+const toastText = ref('');
+let toastTimer = null;
+let darkMediaQuery = null;
+
+const routeRoomToken = computed(() => String(route.params?.token || '').trim());
+const selfMentionNames = computed(() => buildSelfMentionNames(auth.value));
+const isDesktop = computed(() => isDesktopViewport(viewportWidth.value));
+const desktopSidebarVisible = computed(() =>
+  shouldShowDesktopSidebar({
+    isAdmin: auth.value.isAdmin,
+    rooms: rooms.value,
+    viewportWidth: viewportWidth.value
+  })
+);
+const isSingleRoomDesktop = computed(() => isDesktop.value && !desktopSidebarVisible.value);
+
+const unreadSummary = computed(() =>
+  computeTotalUnread(rooms.value, activeRoomToken.value, navState.value.view, isDesktop.value)
+);
+
+const settingsShowBack = computed(() =>
+  shouldShowSettingsBackButton({
+    isDesktop: isDesktop.value,
+    settingsSource: navState.value.settingsSource,
+    desktopSidebarVisible: desktopSidebarVisible.value,
+    activeToken: activeRoomToken.value
+  })
+);
+
+const showMandatoryNicknameModal = computed(
+  () => auth.value.authenticated && !auth.value.isAdmin && auth.value.needNickname
+);
+
+const activeRoomSummary = computed(() => {
+  const fromList = rooms.value.find((r) => r.token === activeRoomToken.value);
+  if (activeRoomDetail.value && activeRoomDetail.value.token === activeRoomToken.value) {
+    return { ...(fromList || {}), ...activeRoomDetail.value };
+  }
+  return fromList || activeRoomDetail.value || null;
+});
+
+function syncNavState(next) {
+  navState.value = next || viewNav.getState();
+}
+
+function showToast(msg) {
+  toastText.value = msg;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastText.value = '';
+  }, 2600);
+}
+
+function applyThemePreference(pref, persist = true) {
+  const sysDark = Boolean(darkMediaQuery?.matches);
+  const resolved = resolveTheme(pref, sysDark);
+  themePreference.value = resolved.preference;
+  document.documentElement.dataset.theme = resolved.effective;
+  const meta = document.getElementById('themeColorMeta');
+  if (meta) meta.setAttribute('content', resolved.themeColor);
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, resolved.preference);
+    } catch {}
+  }
+}
+
+function handleToggleSound(next) {
+  soundEnabled.value = Boolean(next);
+  try {
+    localStorage.setItem(SOUND_STORAGE_KEY, soundEnabled.value ? 'on' : 'off');
+  } catch {}
+  showToast(soundEnabled.value ? '已开启新消息提示音' : '已关闭新消息提示音');
+}
+
+function playGentleChime() {
+  if (!soundEnabled.value || typeof window === 'undefined') return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.18);
+  } catch {}
+}
+
+async function requestNotificationPermission() {
+  if (typeof Notification === 'undefined') {
+    showToast('当前浏览器暂不支持系统推送通知');
+    return;
+  }
+  if (Notification.permission === 'granted') {
+    showToast('系统推送通知已开启');
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    showToast('通知权限已被浏览器拦截，请在地址栏设置中允许');
+    return;
+  }
+  try {
+    const res = await Notification.requestPermission();
+    notificationPermission.value = res;
+    if (res === 'granted') showToast('已开启系统消息通知');
+  } catch {}
+}
+
+function handleCheckUpdate() {
+  if (typeof window !== 'undefined' && window.jianqiaoDesktop?.checkForUpdates) {
+    window.jianqiaoDesktop.checkForUpdates();
+    showToast('正在检查桌面端新版本…');
+    return;
+  }
+  showToast('当前已是最新 Web 端版本');
+}
+
+function maybeNotifyIncoming(msg, targetToken) {
+  if (isSystemNotice(msg)) return;
+  const isDocFocused =
+    typeof document !== 'undefined' && document.visibilityState === 'visible' && document.hasFocus();
+  const viewingThisRoom =
+    isDocFocused && targetToken === activeRoomToken.value && navState.value.view === 'chat';
+  if (viewingThisRoom) return;
+
+  playGentleChime();
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+
+  const title = msg.sender_name || '舰桥新消息';
+  const body =
+    String(msg.content || '').trim() ||
+    (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
+  try {
+    const n = new Notification(title, { body: body.slice(0, 120), icon: '/icon.svg' });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {}
+      if (targetToken) {
+        openRoom(targetToken);
+      }
+      n.close();
+    };
+  } catch {}
+}
+
+const sseManager = createSseManager({
+  onStatusChange(status) {
+    sseStatus.value = status;
+  },
+  onMessage(payload) {
+    const msg = payload?.message || payload;
+    if (!msg || typeof msg !== 'object') return;
+    const tok = String(payload?.room_token || msg.room_token || activeRoomToken.value || '').trim();
+    if (!tok) return;
+
+    const viewingActive = tok === activeRoomToken.value && navState.value.view === 'chat';
+    if (tok === activeRoomToken.value) {
+      const idx = messages.value.findIndex((m) => msg.id > 0 && m.id === msg.id);
+      if (idx >= 0) {
+        messages.value[idx] = msg;
+      } else {
+        messages.value = [...messages.value, msg];
+      }
+      if (viewingActive && msg.id > 0) {
+        markRoomRead(auth.value.isAdmin, tok, msg.id).catch(() => {});
+      }
+    }
+
+    if (rooms.value.some((r) => r.token === tok)) {
+      rooms.value = applyMessageToRoomList(rooms.value, tok, msg, {
+        isViewingActive: viewingActive
+      });
+    } else {
+      refreshRoomList(false);
+    }
+
+    maybeNotifyIncoming(msg, tok);
+  },
+  onRead(payload) {
+    const tok = String(payload?.room_token || '').trim();
+    if (!tok) return;
+    const idx = rooms.value.findIndex((r) => r.token === tok);
+    if (idx >= 0) {
+      const copy = [...rooms.value];
+      copy[idx] = {
+        ...copy[idx],
+        unread_count: Math.max(0, Number(payload?.unread_count || 0)),
+        last_read_msg_id: Math.max(
+          Number(copy[idx].last_read_msg_id || 0),
+          Number(payload?.last_read_msg_id || 0)
+        )
+      };
+      rooms.value = copy;
+    }
+  }
+});
+
+async function refreshRoomList(showFeedback = false) {
+  if (!auth.value.authenticated) return;
+  try {
+    const list = await fetchRooms(auth.value.isAdmin);
+    rooms.value = list;
+    if (showFeedback) showToast('会话列表已刷新');
+  } catch (err) {
+    if (err?.status === 401) {
+      handleSessionExpired();
+    } else if (showFeedback) {
+      showToast(err?.message || '刷新失败');
+    }
+  }
+}
+
+async function openRoom(token, { pushRoute = true } = {}) {
+  const clean = String(token || '').trim();
+  if (!clean) return;
+  activeRoomToken.value = clean;
+  syncNavState(viewNav.openChat(clean));
+  messages.value = [];
+  hasMore.value = false;
+
+  if (pushRoute && route.path !== `/r/${clean}`) {
+    router.push(`/r/${clean}`).catch(() => {});
+  }
+
+  try {
+    const [detail, msgRes] = await Promise.all([
+      fetchRoomDetail(clean).catch(() => null),
+      fetchRoomMessages(clean, { limit: 50 })
+    ]);
+    if (activeRoomToken.value !== clean) return;
+    if (detail && detail.room) {
+      activeRoomDetail.value = detail.room;
+      if (!rooms.value.some((r) => r.token === clean)) {
+        rooms.value = [detail.room, ...rooms.value];
+      }
+    }
+    messages.value = msgRes.messages;
+    hasMore.value = msgRes.hasMore;
+
+    const latestId = msgRes.messages.length > 0 ? msgRes.messages[msgRes.messages.length - 1].id : 0;
+    const idx = rooms.value.findIndex((r) => r.token === clean);
+    if (idx >= 0) {
+      const copy = [...rooms.value];
+      copy[idx] = { ...copy[idx], unread_count: 0 };
+      rooms.value = copy;
+    }
+    if (latestId > 0) {
+      markRoomRead(auth.value.isAdmin, clean, latestId).catch(() => {});
+    }
+    workspaceRef.value?.scrollToBottom();
+  } catch (err) {
+    if (err?.status === 401) {
+      handleSessionExpired();
+    } else {
+      showToast(err?.message || '加载会话失败');
+    }
+  }
+}
+
+async function handleJoinRoom(token) {
+  joinModalOpen.value = false;
+  await openRoom(token, { pushRoute: true });
+  refreshRoomList(false);
+}
+
+async function handleLoadMore({ afterPrepend } = {}) {
+  if (!activeRoomToken.value || loadingMore.value || messages.value.length === 0) return;
+  const oldestId = messages.value[0]?.id || 0;
+  if (!oldestId) return;
+  loadingMore.value = true;
+  try {
+    const res = await fetchRoomMessages(activeRoomToken.value, { limit: 50, beforeId: oldestId });
+    const existing = new Set(messages.value.map((m) => m.id).filter(Boolean));
+    const fresh = res.messages.filter((m) => !m.id || !existing.has(m.id));
+    if (fresh.length > 0) {
+      messages.value = [...fresh, ...messages.value];
+    }
+    hasMore.value = res.hasMore && fresh.length > 0;
+    afterPrepend?.();
+  } catch (err) {
+    showToast(err?.message || '加载历史消息失败');
+  } finally {
+    loadingMore.value = false;
+  }
+}
+
+async function handleSendText({ content, replyToId }) {
+  if (!activeRoomToken.value || sending.value) return;
+  sending.value = true;
+  try {
+    const sent = await sendTextMessage(activeRoomToken.value, {
+      content,
+      isAdmin: auth.value.isAdmin && asStaff.value,
+      replyToId
+    });
+    if (sent && sent.id) {
+      const exists = messages.value.some((m) => m.id === sent.id);
+      if (!exists) {
+        messages.value = [...messages.value, sent];
+      }
+      rooms.value = applyMessageToRoomList(rooms.value, activeRoomToken.value, sent, {
+        isViewingActive: true,
+        isSelfSent: true
+      });
+      workspaceRef.value?.scrollToBottom();
+    }
+  } catch (err) {
+    if (err?.status === 401) handleSessionExpired();
+    else showToast(err?.message || '发送失败');
+  } finally {
+    sending.value = false;
+  }
+}
+
+async function handleUploadFile({ file, replyToId }) {
+  if (!activeRoomToken.value || !file) return;
+  sending.value = true;
+  try {
+    const sent = await uploadAttachmentMessage(activeRoomToken.value, file, {
+      isAdmin: auth.value.isAdmin && asStaff.value,
+      replyToId
+    });
+    if (sent && sent.id) {
+      const exists = messages.value.some((m) => m.id === sent.id);
+      if (!exists) {
+        messages.value = [...messages.value, sent];
+      }
+      rooms.value = applyMessageToRoomList(rooms.value, activeRoomToken.value, sent, {
+        isViewingActive: true,
+        isSelfSent: true
+      });
+      workspaceRef.value?.scrollToBottom();
+    }
+  } catch (err) {
+    if (err?.status === 401) handleSessionExpired();
+    else showToast(err?.message || '上传附件失败');
+  } finally {
+    sending.value = false;
+  }
+}
+
+function handleTogglePin(token) {
+  const { pinned, order } = togglePinnedRoomOrder(pinnedOrder.value, token);
+  pinnedOrder.value = order;
+  savePinnedRoomOrder(order);
+  showToast(pinned ? '已置顶会话' : '已取消置顶');
+}
+
+async function handleRemoveRoom(room) {
+  if (!room?.token || auth.value.isAdmin) return;
+  if (!window.confirm(`确定将「${room.name || room.token}」移出会话列表吗？`)) return;
+  const ok = await removeUserRoom(room.token);
+  if (ok) {
+    rooms.value = rooms.value.filter((r) => r.token !== room.token);
+    if (pinnedOrder.value.includes(room.token)) {
+      const nextPins = pinnedOrder.value.filter((t) => t !== room.token);
+      pinnedOrder.value = nextPins;
+      savePinnedRoomOrder(nextPins);
+    }
+    if (activeRoomToken.value === room.token) {
+      activeRoomToken.value = '';
+      activeRoomDetail.value = null;
+      messages.value = [];
+      syncNavState(viewNav.openList());
+      router.replace('/app?view=workspace').catch(() => {});
+    }
+    showToast('已移出会话列表');
+  } else {
+    showToast('移除失败，请稍后重试');
+  }
+}
+
+function handleBackToList() {
+  syncNavState(viewNav.openList());
+  if (route.path !== '/app') {
+    router.push('/app?view=workspace').catch(() => {});
+  }
+}
+
+function handleOpenSettings(source) {
+  syncNavState(viewNav.openSettings(source));
+}
+
+function handleBackFromSettings() {
+  syncNavState(viewNav.goBackFromSettings());
+}
+
+function applyPostAuthLanding(preferredToken = '') {
+  const targetToken = preferredToken || routeRoomToken.value;
+  const landing = resolvePostLoginLanding({
+    isAdmin: auth.value.isAdmin,
+    needNickname: auth.value.needNickname,
+    rooms: rooms.value
+  });
+
+  if (landing.action === LANDING_PROMPT_NICKNAME) {
+    if (route.path === '/app' && !route.query.view) {
+      router.replace('/app?view=workspace').catch(() => {});
+    }
+    if (targetToken) {
+      openRoom(targetToken, { pushRoute: false });
+    } else {
+      syncNavState(viewNav.openList());
+    }
+    return;
+  }
+
+  if (targetToken) {
+    openRoom(targetToken, { pushRoute: true });
+    return;
+  }
+
+  if (landing.action === LANDING_OPEN_SINGLE_ROOM && landing.singleRoom) {
+    openRoom(landing.singleRoom.token, { pushRoute: true });
+    return;
+  }
+
+  const activeList = getActiveRooms(rooms.value);
+  if (isDesktop.value && activeList.length > 0) {
+    openRoom(activeList[0].token, { pushRoute: true });
+  } else {
+    syncNavState(viewNav.openList());
+    if (route.path === '/' || (route.path === '/app' && !route.query.view)) {
+      router.replace('/app?view=workspace').catch(() => {});
+    }
+  }
+}
+
+async function bootstrapSession(preferredToken = '', loginResult = null) {
+  bootstrapping.value = true;
+  try {
+    const st = await fetchSessionState();
+    if (st.authenticated) {
+      if (loginResult?.needNickname && !st.isAdmin) {
+        st.needNickname = true;
+      }
+      auth.value = st;
+      asStaff.value = Boolean(st.isAdmin);
+      if (st.isAdmin) {
+        rooms.value = await fetchRooms(true).catch(() => []);
+      } else {
+        rooms.value = st.rooms.length > 0 ? st.rooms : await fetchRooms(false).catch(() => []);
+      }
+      sseManager.startGlobal(st.isAdmin);
+      applyPostAuthLanding(preferredToken);
+    } else {
+      auth.value = st;
+      rooms.value = [];
+      activeRoomToken.value = '';
+      activeRoomDetail.value = null;
+      sseManager.stop();
+    }
+  } finally {
+    bootstrapping.value = false;
+  }
+}
+
+function handleAuthenticated({ preferredRoomToken, loginResult } = {}) {
+  bootstrapSession(preferredRoomToken || routeRoomToken.value, loginResult);
+}
+
+function handleNicknameSaved({ nickname }) {
+  const wasMandatory = showMandatoryNicknameModal.value;
+  editNicknameModalOpen.value = false;
+  auth.value = {
+    ...auth.value,
+    nickname,
+    needNickname: false
+  };
+  showToast(`称呼已保存：${nickname}`);
+  if (wasMandatory && !activeRoomToken.value) {
+    applyPostAuthLanding();
+  }
+}
+
+function handleSessionExpired() {
+  sseManager.stop();
+  auth.value = {
+    authenticated: false,
+    isAdmin: false,
+    needNickname: false,
+    staffName: '',
+    userId: '',
+    phoneMasked: '',
+    nickname: '',
+    rooms: []
+  };
+  rooms.value = [];
+  activeRoomToken.value = '';
+  activeRoomDetail.value = null;
+  messages.value = [];
+  router.replace('/app').catch(() => {});
+  showToast('登录状态已过期，请重新登录');
+}
+
+async function handleLogout() {
+  const wasAdmin = auth.value.isAdmin;
+  sseManager.stop();
+  await logoutSession(wasAdmin);
+  auth.value = {
+    authenticated: false,
+    isAdmin: false,
+    needNickname: false,
+    staffName: '',
+    userId: '',
+    phoneMasked: '',
+    nickname: '',
+    rooms: []
+  };
+  rooms.value = [];
+  activeRoomToken.value = '';
+  activeRoomDetail.value = null;
+  messages.value = [];
+  router.replace('/app').catch(() => {});
+}
+
+function onWindowResize() {
+  viewportWidth.value = window.innerWidth;
+  syncNavState(viewNav.setDesktop(isDesktopViewport(viewportWidth.value)));
+}
+
+function onSystemThemeChange() {
+  if (themePreference.value === 'system') {
+    applyThemePreference('system', false);
+  }
+}
+
+watch(routeRoomToken, (tok) => {
+  if (auth.value.authenticated && tok && tok !== activeRoomToken.value) {
+    openRoom(tok, { pushRoute: false });
+  }
+});
+
+onMounted(() => {
+  try {
+    darkMediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)') || null;
+    darkMediaQuery?.addEventListener?.('change', onSystemThemeChange);
+  } catch {}
+  let savedTheme = 'system';
+  try {
+    savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || 'system';
+    soundEnabled.value = localStorage.getItem(SOUND_STORAGE_KEY) !== 'off';
+  } catch {}
+  applyThemePreference(savedTheme, false);
+  window.addEventListener('resize', onWindowResize);
+  bootstrapSession();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWindowResize);
+  try {
+    darkMediaQuery?.removeEventListener?.('change', onSystemThemeChange);
+  } catch {}
+  sseManager.stop();
+  if (toastTimer) clearTimeout(toastTimer);
+});
+</script>
+
+<template>
+  <div v-if="bootstrapping" class="boot-screen">
+    <div class="boot-spinner" />
+    <span>正在加载舰桥…</span>
+  </div>
+
+  <LoginScreen
+    v-else-if="!auth.authenticated"
+    :route-room-token="routeRoomToken"
+    @authenticated="handleAuthenticated"
+  />
+
+  <div
+    v-else
+    id="chatApp"
+    class="chat-app chat-shell"
+    :class="{ 'is-single-room-desktop': isSingleRoomDesktop }"
+    :data-view="navState.view"
+    :data-settings-source="navState.settingsSource"
+  >
+    <!-- Page 1 (Mobile Home) / Left Column (Desktop): WeChat Session List -->
+    <RoomSidebar
+      :auth="auth"
+      :rooms="rooms"
+      :pinned-order="pinnedOrder"
+      :active-room-token="activeRoomToken"
+      :self-mention-names="selfMentionNames"
+      :settings-active="navState.view === 'settings'"
+      @select-room="(r) => openRoom(r.token)"
+      @toggle-pin="handleTogglePin"
+      @remove-room="handleRemoveRoom"
+      @open-join-modal="joinModalOpen = true"
+      @open-settings="handleOpenSettings('desktop')"
+    />
+
+    <!-- Page 2 (Mobile Detail) / Right Column (Desktop): Minimal Chat Detail -->
+    <ChatWorkspace
+      ref="workspaceRef"
+      :auth="auth"
+      :room="activeRoomSummary"
+      :messages="messages"
+      :has-more="hasMore"
+      :loading-more="loadingMore"
+      :sending="sending"
+      :self-mention-names="selfMentionNames"
+      :other-rooms-unread="unreadSummary.otherRooms"
+      :sse-status="sseStatus"
+      @back="handleBackToList"
+      @load-more="handleLoadMore"
+      @send-text="handleSendText"
+      @upload-file="handleUploadFile"
+      @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
+    />
+
+    <!-- Page 3: Independent WeChat-style Settings Page -->
+    <SettingsView
+      :auth="auth"
+      :show-back-button="settingsShowBack"
+      :as-staff="asStaff"
+      :sound-enabled="soundEnabled"
+      :theme-preference="themePreference"
+      :notification-permission="notificationPermission"
+      @back="handleBackFromSettings"
+      @edit-nickname="editNicknameModalOpen = true"
+      @toggle-staff="(v) => (asStaff = Boolean(v))"
+      @request-notification="requestNotificationPermission"
+      @toggle-sound="handleToggleSound"
+      @select-theme="(pref) => applyThemePreference(pref, true)"
+      @check-update="handleCheckUpdate"
+      @open-ios-guide="iosGuideOpen = true"
+      @logout="handleLogout"
+    />
+
+    <!-- Mobile Bottom Tab Bar (visible on Home List & Tab-entered Settings) -->
+    <nav id="mobileTabbar" class="mobile-tabbar" aria-label="主导航">
+      <button
+        id="tabMessagesBtn"
+        type="button"
+        class="tabbar-item"
+        :class="{ active: navState.view === 'list' }"
+        aria-label="消息"
+        @click="handleBackToList"
+      >
+        <span class="tabbar-icon-wrap">
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path
+              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"
+            />
+          </svg>
+          <span v-if="unreadSummary.total > 0" id="tabMessagesBadge" class="tabbar-badge">
+            {{ formatUnreadBadge(unreadSummary.total) }}
+          </span>
+        </span>
+        <span class="tabbar-label">消息</span>
+      </button>
+
+      <button
+        id="tabSettingsBtn"
+        type="button"
+        class="tabbar-item"
+        :class="{ active: navState.view === 'settings' }"
+        aria-label="配置"
+        @click="handleOpenSettings('tab')"
+      >
+        <span class="tabbar-icon-wrap">
+          <svg
+            viewBox="0 0 24 24"
+            width="22"
+            height="22"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="3" />
+            <path
+              d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+            />
+          </svg>
+        </span>
+        <span class="tabbar-label">配置</span>
+      </button>
+    </nav>
+
+    <NicknameModal
+      v-if="showMandatoryNicknameModal || editNicknameModalOpen"
+      :initial-nickname="auth.nickname"
+      :dismissible="!showMandatoryNicknameModal"
+      @close="editNicknameModalOpen = false"
+      @saved="handleNicknameSaved"
+    />
+
+    <JoinRoomModal
+      v-if="joinModalOpen"
+      @close="joinModalOpen = false"
+      @join="handleJoinRoom"
+    />
+
+    <IosGuideModal v-if="iosGuideOpen" @close="iosGuideOpen = false" />
+  </div>
+
+  <div v-if="toastText" id="toast" class="toast">{{ toastText }}</div>
+</template>
+
+<style scoped>
+.boot-screen {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--text-muted);
+  font-size: 13.5px;
+}
+
+.boot-spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>
