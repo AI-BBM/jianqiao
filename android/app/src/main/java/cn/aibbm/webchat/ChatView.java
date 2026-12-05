@@ -1339,7 +1339,8 @@ public final class ChatView extends LinearLayout {
             LinearLayout row = new LinearLayout(ctx);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.TOP);
-            row.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 6));
+            int rowPadH = UiTheme.dp(ctx, ChatBubbleLayoutHelper.ROW_HORIZONTAL_PADDING_DP);
+            row.setPadding(rowPadH, UiTheme.dp(ctx, 8), rowPadH, UiTheme.dp(ctx, 6));
 
             ChatAvatarHelper.AvatarSpec avSpec = ChatAvatarHelper.resolve(sender, msg.senderRole, mine);
             TextView avatarView = new TextView(ctx);
@@ -1448,12 +1449,10 @@ public final class ChatView extends LinearLayout {
                 }
                 bubble.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9));
                 LayoutParams bLp = new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT);
-                int oppMargin = fullWidth ? UiTheme.dp(ctx, 4) : UiTheme.dp(ctx, 28);
-                if (mine) {
-                    bLp.leftMargin = oppMargin;
-                } else {
-                    bLp.rightMargin = oppMargin;
-                }
+                ChatBubbleLayoutHelper.BubbleMarginsDp bubbleMargins =
+                        ChatBubbleLayoutHelper.resolveTextBubbleMarginsDp(mine, fullWidth);
+                bLp.leftMargin = UiTheme.dp(ctx, bubbleMargins.getLeftMarginDp());
+                bLp.rightMargin = UiTheme.dp(ctx, bubbleMargins.getRightMarginDp());
                 contentCol.addView(bubble, bLp);
 
                 CopyTextLongClickListener copyListener = new CopyTextLongClickListener(ctx, textBody);
@@ -1601,7 +1600,7 @@ public final class ChatView extends LinearLayout {
                     fnTv.setTextSize(14);
                     fnTv.setTypeface(Typeface.DEFAULT_BOLD);
                     fnTv.setTextColor(theme.textPrimary);
-                    fnTv.setMaxWidth(UiTheme.dp(ctx, 170));
+                    fnTv.setMaxWidth(UiTheme.dp(ctx, ChatBubbleLayoutHelper.FILE_CARD_TITLE_MAX_WIDTH_DP));
                     fnTv.setSingleLine(true);
                     fnTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
                     infoCol.addView(fnTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1617,8 +1616,10 @@ public final class ChatView extends LinearLayout {
 
                     LayoutParams fcLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     if (hasText) fcLp.topMargin = UiTheme.dp(ctx, 6);
-                    if (mine) fcLp.leftMargin = UiTheme.dp(ctx, 28);
-                    else fcLp.rightMargin = UiTheme.dp(ctx, 28);
+                    ChatBubbleLayoutHelper.BubbleMarginsDp fileMargins =
+                            ChatBubbleLayoutHelper.resolveFileCardMarginsDp(mine);
+                    fcLp.leftMargin = UiTheme.dp(ctx, fileMargins.getLeftMarginDp());
+                    fcLp.rightMargin = UiTheme.dp(ctx, fileMargins.getRightMarginDp());
                     contentCol.addView(fileCard, fcLp);
                 }
             }
