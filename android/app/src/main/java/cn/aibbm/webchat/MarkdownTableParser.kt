@@ -28,6 +28,59 @@ object MarkdownTableParser {
         val rowCount: Int get() = rows.size
     }
 
+    /**
+     * Pure view/window configuration policy for DocumentViewerActivity.
+     * Table fullscreen mode enters sensor landscape + immersive full-bleed layout
+     * with no top header, no copy button, and a minimal translucent floating back pill.
+     */
+    data class TableFullscreenConfig(
+        val isTableFullscreen: Boolean,
+        val forceSensorLandscape: Boolean,
+        val lockPortrait: Boolean,
+        val immersiveSystemBars: Boolean,
+        val showTopHeader: Boolean,
+        val showCopyButton: Boolean,
+        val showFloatingBackButton: Boolean,
+        val floatingBackLabel: String,
+        val floatingBackContentDesc: String,
+        val contentTopClearanceDp: Int,
+        val contentSidePaddingDp: Int
+    )
+
+    @JvmStatic
+    fun resolveFullscreenConfig(tableMarkdown: String?): TableFullscreenConfig {
+        val isTableMode = !tableMarkdown.isNullOrBlank()
+        return if (isTableMode) {
+            TableFullscreenConfig(
+                isTableFullscreen = true,
+                forceSensorLandscape = true,
+                lockPortrait = false,
+                immersiveSystemBars = true,
+                showTopHeader = false,
+                showCopyButton = false,
+                showFloatingBackButton = true,
+                floatingBackLabel = "← 返回",
+                floatingBackContentDesc = "返回",
+                contentTopClearanceDp = 52,
+                contentSidePaddingDp = 12
+            )
+        } else {
+            TableFullscreenConfig(
+                isTableFullscreen = false,
+                forceSensorLandscape = false,
+                lockPortrait = true,
+                immersiveSystemBars = false,
+                showTopHeader = true,
+                showCopyButton = false,
+                showFloatingBackButton = false,
+                floatingBackLabel = "← 返回",
+                floatingBackContentDesc = "返回",
+                contentTopClearanceDp = 12,
+                contentSidePaddingDp = 12
+            )
+        }
+    }
+
     private val FENCE_REGEX = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
     private val SEP_CELL_REGEX = Regex("^:?-{1,}:?$")
 

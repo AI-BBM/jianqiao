@@ -2,16 +2,16 @@ package cn.aibbm.webchat;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.graphics.drawable.AnimatedImageDrawable;
@@ -25,10 +25,12 @@ import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.text.TextUtils;
 import android.util.LruCache;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -152,12 +154,15 @@ public final class DocumentViewerActivity extends Activity {
     private final Object pdfLock = new Object();
 
     private UiTheme theme;
+    private LinearLayout headerBar;
+    private View headerDivider;
     private TextView titleView;
     private TextView subtitleView;
     private Button openExternalBtn;
     private FrameLayout contentContainer;
     private LinearLayout loadingPanel;
     private TextView loadingText;
+    private MarkdownTableParser.TableFullscreenConfig tableFullscreenConfig;
 
     private File currentFile;
     private String currentDisplayName = "";
@@ -182,6 +187,14 @@ public final class DocumentViewerActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        String initialTableMd = getIntent() != null ? getIntent().getStringExtra(EXTRA_TABLE_MARKDOWN) : null;
+        tableFullscreenConfig = MarkdownTableParser.resolveFullscreenConfig(initialTableMd);
+        if (tableFullscreenConfig.getForceSensorLandscape()) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        } else if (tableFullscreenConfig.getLockPortrait()) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        }
+
         boolean night = isSystemNightMode();
         theme = new UiTheme(night);
 
@@ -189,21 +202,21 @@ public final class DocumentViewerActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(theme.bgPrimary);
 
-        // Top toolbar
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(theme.bgHeader);
-        header.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 10), UiTheme.dp(this, 10), UiTheme.dp(this, 10));
-        root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // Top toolbar (hidden in fullscreen table mode)
+        headerBar = new LinearLayout(this);
+        headerBar.setOrientation(LinearLayout.HORIZONTAL);
+        headerBar.setGravity(Gravity.CENTER_VERTICAL);
+        headerBar.setBackgroundColor(theme.bgHeader);
+        headerBar.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 10), UiTheme.dp(this, 10), UiTheme.dp(this, 10));
+        root.addView(headerBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         Button backBtn = makeToolbarButton("← 返回", v -> finish());
-        header.addView(backBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
+        headerBar.addView(backBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.setPadding(UiTheme.dp(this, 10), 0, UiTheme.dp(this, 10), 0);
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        headerBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         titleView = new TextView(this);
         titleView.setText("文档预览");
@@ -223,11 +236,16 @@ public final class DocumentViewerActivity extends Activity {
         openExternalBtn = makeToolbarButton("其他应用打开", v -> openExternally());
         openExternalBtn.setEnabled(false);
         openExternalBtn.setAlpha(0.5f);
-        header.addView(openExternalBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
+        headerBar.addView(openExternalBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
 
-        View div = new View(this);
-        div.setBackgroundColor(theme.divider);
-        root.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 1)));
+        headerDivider = new View(this);
+        headerDivider.setBackgroundColor(theme.divider);
+        root.addView(headerDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 1)));
+
+        if (!tableFullscreenConfig.getShowTopHeader()) {
+            headerBar.setVisibility(View.GONE);
+            headerDivider.setVisibility(View.GONE);
+        }
 
         contentContainer = new FrameLayout(this);
         contentContainer.setBackgroundColor(theme.bgPrimary);
@@ -247,7 +265,11 @@ public final class DocumentViewerActivity extends Activity {
         contentContainer.addView(loadingPanel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         setContentView(root);
-        applySystemBarTheme(night);
+        if (tableFullscreenConfig.getImmersiveSystemBars()) {
+            applyImmersiveTableWindow(night);
+        } else {
+            applySystemBarTheme(night);
+        }
         beginLoadFromIntent(getIntent());
     }
 
@@ -662,8 +684,13 @@ public final class DocumentViewerActivity extends Activity {
     // ==================== Fullscreen Markdown Table Viewer ====================
 
     private void showFullscreenMarkdownTable(String title, String rawMarkdown) {
-        String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "表格全屏查看";
-        titleView.setText(displayTitle);
+        MarkdownTableParser.TableFullscreenConfig cfg = tableFullscreenConfig != null
+                ? tableFullscreenConfig
+                : MarkdownTableParser.resolveFullscreenConfig(rawMarkdown);
+        if (!cfg.getShowTopHeader()) {
+            if (headerBar != null) headerBar.setVisibility(View.GONE);
+            if (headerDivider != null) headerDivider.setVisibility(View.GONE);
+        }
 
         List<MarkdownTableParser.Block> blocks = MarkdownTableParser.parse(rawMarkdown);
         MarkdownTableParser.TableBlock tableBlock = null;
@@ -674,31 +701,92 @@ public final class DocumentViewerActivity extends Activity {
             }
         }
 
-        final String copyPayload = tableBlock != null ? tableBlock.getRawMarkdown() : rawMarkdown;
-        openExternalBtn.setText("复制表格");
-        openExternalBtn.setEnabled(true);
-        openExternalBtn.setAlpha(1.0f);
-        openExternalBtn.setOnClickListener(v -> {
-            try {
-                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) {
-                    cm.setPrimaryClip(ClipData.newPlainText("jianqiao_table", copyPayload));
-                    Toast.makeText(DocumentViewerActivity.this, "表格内容已复制", Toast.LENGTH_SHORT).show();
-                }
-            } catch (Exception ignored) {}
-        });
-
         contentContainer.removeAllViews();
+        final View tableView;
         if (tableBlock != null) {
-            subtitleView.setText(tableBlock.getColumnCount() + "列 · " + tableBlock.getRowCount() + "行 · 可上下左右滑动");
-            View tableView = MarkdownTableViewBuilder.buildFullscreenTableView(this, tableBlock, theme);
+            tableView = MarkdownTableViewBuilder.buildFullscreenTableView(
+                    this,
+                    tableBlock,
+                    theme,
+                    cfg.getContentTopClearanceDp(),
+                    cfg.getContentSidePaddingDp()
+            );
             contentContainer.addView(
                     tableView,
                     new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             );
         } else {
-            subtitleView.setText("Markdown 表格");
+            tableView = null;
             showTextReader(rawMarkdown);
+        }
+
+        if (cfg.getShowFloatingBackButton()) {
+            final TextView floatingBack = MarkdownTableViewBuilder.buildFloatingBackButton(
+                    this,
+                    theme,
+                    cfg,
+                    v -> finish()
+            );
+            final int baseLeftMargin = UiTheme.dp(this, 12);
+            final int baseTopMargin = UiTheme.dp(this, 10);
+            FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.START
+            );
+            backLp.leftMargin = baseLeftMargin;
+            backLp.topMargin = baseTopMargin;
+            contentContainer.addView(floatingBack, backLp);
+
+            contentContainer.setOnApplyWindowInsetsListener((view, insets) -> {
+                int safeLeft = 0;
+                int safeTop = 0;
+                int safeRight = 0;
+                int safeBottom = 0;
+
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Insets sys = insets.getInsets(
+                            WindowInsets.Type.displayCutout() | WindowInsets.Type.navigationBars()
+                    );
+                    safeLeft = sys.left;
+                    safeTop = sys.top;
+                    safeRight = sys.right;
+                    safeBottom = sys.bottom;
+                } else {
+                    safeLeft = insets.getSystemWindowInsetLeft();
+                    safeTop = insets.getSystemWindowInsetTop();
+                    safeRight = insets.getSystemWindowInsetRight();
+                    safeBottom = insets.getSystemWindowInsetBottom();
+                    if (Build.VERSION.SDK_INT >= 28) {
+                        DisplayCutout cutout = insets.getDisplayCutout();
+                        if (cutout != null) {
+                            safeLeft = Math.max(safeLeft, cutout.getSafeInsetLeft());
+                            safeTop = Math.max(safeTop, cutout.getSafeInsetTop());
+                            safeRight = Math.max(safeRight, cutout.getSafeInsetRight());
+                            safeBottom = Math.max(safeBottom, cutout.getSafeInsetBottom());
+                        }
+                    }
+                }
+
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) floatingBack.getLayoutParams();
+                if (lp != null) {
+                    lp.leftMargin = safeLeft + baseLeftMargin;
+                    lp.topMargin = safeTop + baseTopMargin;
+                    floatingBack.setLayoutParams(lp);
+                }
+                if (tableView != null) {
+                    MarkdownTableViewBuilder.applyFullscreenTableInsets(
+                            tableView,
+                            safeLeft,
+                            safeTop,
+                            safeRight,
+                            safeBottom,
+                            cfg
+                    );
+                }
+                return insets;
+            });
+            contentContainer.requestApplyInsets();
         }
     }
 
@@ -1106,6 +1194,54 @@ public final class DocumentViewerActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
+    private void applyImmersiveTableWindow(boolean isDark) {
+        Window w = getWindow();
+        if (w == null) return;
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.parseColor(isDark ? "#111111" : "#EDEDED"));
+
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(lp);
+            } catch (Throwable ignored) {}
+        }
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                w.setDecorFitsSystemWindows(false);
+                WindowInsetsController controller = w.getInsetsController();
+                if (controller != null) {
+                    int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    controller.setSystemBarsAppearance(isDark ? 0 : mask, mask);
+                    controller.hide(WindowInsets.Type.statusBars());
+                    controller.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    );
+                }
+            } catch (Throwable ignored) {}
+        } else {
+            View decor = w.getDecorView();
+            if (decor != null) {
+                int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY;
+                if (!isDark) {
+                    flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                    if (Build.VERSION.SDK_INT >= 27) {
+                        flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                    }
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     private void applySystemBarTheme(boolean isDark) {
         int bgColor = Color.parseColor(isDark ? "#111111" : "#EDEDED");
         int navColor = Color.parseColor(isDark ? "#191919" : "#F7F7F7");
@@ -1139,6 +1275,25 @@ public final class DocumentViewerActivity extends Activity {
                     }
                 }
                 decor.setSystemUiVisibility(flags);
+            }
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && tableFullscreenConfig != null && tableFullscreenConfig.getImmersiveSystemBars()) {
+            applyImmersiveTableWindow(theme != null && theme.night);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (tableFullscreenConfig != null && tableFullscreenConfig.getImmersiveSystemBars()) {
+            applyImmersiveTableWindow(theme != null && theme.night);
+            if (contentContainer != null) {
+                contentContainer.requestApplyInsets();
             }
         }
     }
