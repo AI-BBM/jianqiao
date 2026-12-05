@@ -137,4 +137,29 @@ class RoomListSortHelperTest {
         // Total unread sums all non-archived rooms (2 + 5 + 0 + 1 = 8), ignores archived 99
         assertEquals(8, RoomListSortHelper.countTotalUnread(sampleRooms()))
     }
+
+    @Test
+    fun buildPinConfirmDialogSpec_formatsPinUnpinAndFallbackName() {
+        val pinSpec = RoomListSortHelper.buildPinConfirmDialogSpec("舰桥开发群", false)
+        assertEquals("置顶聊天", pinSpec.title)
+        assertEquals("确定将「舰桥开发群」置顶到会话列表顶部吗？", pinSpec.message)
+        assertEquals("确认置顶", pinSpec.positiveLabel)
+        assertEquals("取消", pinSpec.negativeLabel)
+        assertEquals("已置顶聊天", pinSpec.resultToast)
+        assertTrue(pinSpec.willPin)
+
+        val unpinSpec = RoomListSortHelper.buildPinConfirmDialogSpec("  舰桥开发群  ", true)
+        assertEquals("取消置顶", unpinSpec.title)
+        assertEquals("确定取消「舰桥开发群」的置顶吗？", unpinSpec.message)
+        assertEquals("确认取消", unpinSpec.positiveLabel)
+        assertEquals("取消", unpinSpec.negativeLabel)
+        assertEquals("已取消置顶", unpinSpec.resultToast)
+        assertFalse(unpinSpec.willPin)
+
+        val fallbackPin = RoomListSortHelper.buildPinConfirmDialogSpec("   ", false)
+        assertEquals("确定将「该会话」置顶到会话列表顶部吗？", fallbackPin.message)
+
+        val fallbackUnpin = RoomListSortHelper.buildPinConfirmDialogSpec(null, true)
+        assertEquals("确定取消「该会话」的置顶吗？", fallbackUnpin.message)
+    }
 }
