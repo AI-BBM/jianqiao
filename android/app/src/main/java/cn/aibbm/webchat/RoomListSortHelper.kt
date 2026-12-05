@@ -14,6 +14,39 @@ object RoomListSortHelper {
         val order: List<String>
     )
 
+    data class PinConfirmDialogSpec(
+        val title: String,
+        val message: String,
+        val positiveLabel: String,
+        val negativeLabel: String,
+        val resultToast: String,
+        val willPin: Boolean
+    )
+
+    @JvmStatic
+    fun buildPinConfirmDialogSpec(roomDisplayName: String?, alreadyPinned: Boolean): PinConfirmDialogSpec {
+        val safeName = roomDisplayName?.trim().orEmpty().ifEmpty { "该会话" }
+        return if (!alreadyPinned) {
+            PinConfirmDialogSpec(
+                title = "置顶聊天",
+                message = "确定将「$safeName」置顶到会话列表顶部吗？",
+                positiveLabel = "确认置顶",
+                negativeLabel = "取消",
+                resultToast = "已置顶聊天",
+                willPin = true
+            )
+        } else {
+            PinConfirmDialogSpec(
+                title = "取消置顶",
+                message = "确定取消「$safeName」的置顶吗？",
+                positiveLabel = "确认取消",
+                negativeLabel = "取消",
+                resultToast = "已取消置顶",
+                willPin = false
+            )
+        }
+    }
+
     @JvmStatic
     fun normalizePinOrder(raw: Collection<String>?): List<String> {
         if (raw == null || raw.isEmpty()) return emptyList()
@@ -112,7 +145,7 @@ object RoomListSortHelper {
      */
     @JvmStatic
     fun filterAndSortRooms(
-        rooms: List<Models.RoomInfo>?,
+        rooms: List<Models.RoomInfo?>?,
         pinnedOrder: List<String>?,
         rawQuery: String?
     ): List<Models.RoomInfo> {
@@ -161,7 +194,7 @@ object RoomListSortHelper {
     }
 
     @JvmStatic
-    fun countTotalUnread(rooms: List<Models.RoomInfo>?): Int {
+    fun countTotalUnread(rooms: List<Models.RoomInfo?>?): Int {
         if (rooms == null) return 0
         var total = 0
         for (r in rooms) {

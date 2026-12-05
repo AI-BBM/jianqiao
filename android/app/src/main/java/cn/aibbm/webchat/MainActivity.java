@@ -878,16 +878,28 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (room == null || room.token == null || room.token.isEmpty()) return;
         if (isFinishing() || isDestroyed()) return;
         boolean alreadyPinned = RoomListSortHelper.isPinned(ApiClient.getPinnedRoomOrder(this), room.token);
-        String actionLabel = alreadyPinned ? "取消置顶" : "置顶聊天";
-        new AlertDialog.Builder(this)
-                .setTitle(room.displayName())
-                .setItems(new CharSequence[]{actionLabel}, (dialog, which) -> {
+        RoomListSortHelper.PinConfirmDialogSpec spec =
+                RoomListSortHelper.buildPinConfirmDialogSpec(room.displayName(), alreadyPinned);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(spec.getTitle())
+                .setMessage(spec.getMessage())
+                .setNegativeButton(spec.getNegativeLabel(), null)
+                .setPositiveButton(spec.getPositiveLabel(), (d, which) -> {
                     boolean nowPinned = ApiClient.togglePinnedRoom(MainActivity.this, room.token);
                     Toast.makeText(MainActivity.this, nowPinned ? "已置顶聊天" : "已取消置顶", Toast.LENGTH_SHORT).show();
                     renderRoomList();
                 })
-                .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dialog.show();
+        Button posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (posBtn != null) {
+            posBtn.setTextColor(theme.accentGreen);
+            posBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        Button negBtn = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+        if (negBtn != null) {
+            negBtn.setTextColor(theme.textSecondary);
+        }
     }
 
     private void renderRoomList() {
