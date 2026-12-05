@@ -77,6 +77,21 @@ public final class AppState {
                 return "image/heif";
             case "mp4":
                 return "video/mp4";
+            case "m4v":
+                return "video/x-m4v";
+            case "mov":
+                return "video/quicktime";
+            case "webm":
+                return "video/webm";
+            case "mkv":
+                return "video/x-matroska";
+            case "3gp":
+            case "3gpp":
+                return "video/3gpp";
+            case "ts":
+                return "video/mp2t";
+            case "avi":
+                return "video/x-msvideo";
             case "mp3":
                 return "audio/mpeg";
             case "wav":

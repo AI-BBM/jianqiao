@@ -13,11 +13,17 @@ import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.graphics.Insets;
 import android.graphics.Matrix;
+import android.graphics.PorterDuff;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.pdf.PdfRenderer;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.ExifInterface;
+import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,6 +33,8 @@ import android.text.TextUtils;
 import android.util.LruCache;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -40,6 +48,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TableLayout;
 import android.widget.TableRow;
 import android.widget.TextView;
@@ -182,6 +191,59 @@ public final class DocumentViewerActivity extends Activity {
     // Animated drawable & HD zoomable image view refs for cleanup
     private AnimatedImageDrawable activeAnimatedDrawable;
     private ZoomableImageView activeZoomImageView;
+
+    // Native in-app video player state (TextureView + MediaPlayer, zero WebView)
+    private boolean isVideoMode = false;
+    private File activeVideoFile;
+    private FrameLayout videoStage;
+    private TextureView videoTextureView;
+    private Surface videoSurface;
+    private MediaPlayer videoMediaPlayer;
+    private ProgressBar videoLoadingSpinner;
+    private LinearLayout videoControlsPanel;
+    private Button videoPlayPauseBtn;
+    private Button videoMuteBtn;
+    private Button videoOrientationBtn;
+    private SeekBar videoSeekBar;
+    private TextView videoTimeView;
+    private int videoWidth = 0;
+    private int videoHeight = 0;
+    private long videoDurationMs = 0L;
+    private long videoSavedPositionMs = 0L;
+    private boolean videoPrepared = false;
+    private boolean videoCompleted = false;
+    private boolean videoMuted = false;
+    private boolean videoLandscape = false;
+    private boolean videoControlsVisible = true;
+    private boolean videoUserSeeking = false;
+    private AudioManager videoAudioManager;
+    private AudioFocusRequest videoAudioFocusRequest;
+
+    private final Runnable videoProgressTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!isVideoMode || videoMediaPlayer == null || !videoPrepared) return;
+            try {
+                if (!videoUserSeeking) {
+                    long pos = Math.max(0L, videoMediaPlayer.getCurrentPosition());
+                    videoSavedPositionMs = pos;
+                    updateVideoProgressUi(pos, videoDurationMs);
+                }
+                if (videoMediaPlayer.isPlaying()) {
+                    uiHandler.postDelayed(this, VideoPlaybackHelper.PROGRESS_POLL_INTERVAL_MS);
+                }
+            } catch (Exception ignored) {}
+        }
+    };
+
+    private final Runnable videoAutoHideControls = () -> {
+        if (!isVideoMode || videoMediaPlayer == null || !videoPrepared) return;
+        try {
+            if (videoMediaPlayer.isPlaying() && !videoUserSeeking && videoControlsVisible) {
+                setVideoControlsVisible(false);
+            }
+        } catch (Exception ignored) {}
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -361,6 +423,9 @@ public final class DocumentViewerActivity extends Activity {
                 break;
             case DocFormat.KIND_TEXT:
                 renderText(file);
+                break;
+            case DocFormat.KIND_VIDEO:
+                renderVideo(file);
                 break;
             default:
                 renderUnsupportedFallback(file, "暂不支持应用内预览此文件格式");
@@ -979,6 +1044,654 @@ public final class DocumentViewerActivity extends Activity {
         contentContainer.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    // ==================== Native Video Player (TextureView + MediaPlayer) ====================
+
+    private void renderVideo(File file) {
+        releaseVideoPlayer();
+        isVideoMode = true;
+        activeVideoFile = file;
+        videoWidth = 0;
+        videoHeight = 0;
+        videoDurationMs = 0L;
+        videoSavedPositionMs = 0L;
+        videoPrepared = false;
+        videoCompleted = false;
+        videoMuted = false;
+        videoLandscape = false;
+        videoControlsVisible = true;
+        videoUserSeeking = false;
+
+        contentContainer.removeAllViews();
+
+        videoStage = new FrameLayout(this);
+        videoStage.setBackgroundColor(Color.BLACK);
+        videoStage.setOnClickListener(v -> toggleVideoControlsVisibility());
+
+        videoTextureView = new TextureView(this);
+        FrameLayout.LayoutParams texLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+        );
+        videoStage.addView(videoTextureView, texLp);
+
+        videoLoadingSpinner = new ProgressBar(this);
+        FrameLayout.LayoutParams spinLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+        );
+        videoStage.addView(videoLoadingSpinner, spinLp);
+
+        // WeChat-style translucent bottom playback control bar
+        videoControlsPanel = new LinearLayout(this);
+        videoControlsPanel.setOrientation(LinearLayout.VERTICAL);
+        videoControlsPanel.setBackground(UiTheme.roundedBordered(
+                Color.argb(208, 18, 20, 24),
+                Color.argb(72, 255, 255, 255),
+                Math.max(1, UiTheme.dp(this, 1)),
+                UiTheme.dp(this, 14)
+        ));
+        videoControlsPanel.setPadding(
+                UiTheme.dp(this, 14),
+                UiTheme.dp(this, 10),
+                UiTheme.dp(this, 14),
+                UiTheme.dp(this, 10)
+        );
+        videoControlsPanel.setClickable(true);
+
+        // Row 1: SeekBar + time readout
+        LinearLayout seekRow = new LinearLayout(this);
+        seekRow.setOrientation(LinearLayout.HORIZONTAL);
+        seekRow.setGravity(Gravity.CENTER_VERTICAL);
+        videoControlsPanel.addView(seekRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        videoSeekBar = new SeekBar(this);
+        videoSeekBar.setMax(VideoPlaybackHelper.DEFAULT_SEEK_MAX);
+        videoSeekBar.setProgress(0);
+        try {
+            int green = Color.parseColor("#07C160");
+            if (videoSeekBar.getProgressDrawable() != null) {
+                videoSeekBar.getProgressDrawable().setColorFilter(green, PorterDuff.Mode.SRC_IN);
+            }
+            if (videoSeekBar.getThumb() != null) {
+                videoSeekBar.getThumb().setColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN);
+            }
+        } catch (Exception ignored) {}
+        videoSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                long previewMs = VideoPlaybackHelper.seekProgressToPositionMs(
+                        progress, videoDurationMs, VideoPlaybackHelper.DEFAULT_SEEK_MAX);
+                videoTimeView.setText(VideoPlaybackHelper.formatProgressText(previewMs, videoDurationMs));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                videoUserSeeking = true;
+                cancelVideoControlsAutoHide();
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                videoUserSeeking = false;
+                if (videoMediaPlayer == null || !videoPrepared) return;
+                long targetMs = VideoPlaybackHelper.seekProgressToPositionMs(
+                        seekBar.getProgress(), videoDurationMs, VideoPlaybackHelper.DEFAULT_SEEK_MAX);
+                videoSavedPositionMs = targetMs;
+                videoCompleted = false;
+                seekMediaPlayerSafely(videoMediaPlayer, targetMs);
+                updateVideoProgressUi(targetMs, videoDurationMs);
+                updateVideoPlayButtonLabel();
+                if (isVideoCurrentlyPlaying()) {
+                    scheduleVideoControlsAutoHide();
+                }
+            }
+        });
+        seekRow.addView(videoSeekBar, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        videoTimeView = new TextView(this);
+        videoTimeView.setText("00:00 / 00:00");
+        videoTimeView.setTextSize(12);
+        videoTimeView.setTextColor(Color.parseColor("#E5E7EB"));
+        videoTimeView.setTypeface(Typeface.MONOSPACE);
+        videoTimeView.setPadding(UiTheme.dp(this, 8), 0, 0, 0);
+        seekRow.addView(videoTimeView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        // Row 2: Play/Pause, Mute/Unmute, Landscape/Portrait buttons
+        LinearLayout actionRow = new LinearLayout(this);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        actionRowLp.topMargin = UiTheme.dp(this, 8);
+        videoControlsPanel.addView(actionRow, actionRowLp);
+
+        videoPlayPauseBtn = makeVideoControlButton("播放", true, v -> toggleVideoPlayPause());
+        actionRow.addView(videoPlayPauseBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                UiTheme.dp(this, 34)
+        ));
+
+        View spacer = new View(this);
+        actionRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        videoMuteBtn = makeVideoControlButton("静音", false, v -> toggleVideoMute());
+        LinearLayout.LayoutParams muteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                UiTheme.dp(this, 34)
+        );
+        muteLp.rightMargin = UiTheme.dp(this, 8);
+        actionRow.addView(videoMuteBtn, muteLp);
+
+        videoOrientationBtn = makeVideoControlButton("横屏", false, v -> toggleVideoOrientation());
+        actionRow.addView(videoOrientationBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                UiTheme.dp(this, 34)
+        ));
+
+        final int baseSideMargin = UiTheme.dp(this, 14);
+        final int baseBottomMargin = UiTheme.dp(this, 16);
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+        );
+        panelLp.leftMargin = baseSideMargin;
+        panelLp.rightMargin = baseSideMargin;
+        panelLp.bottomMargin = baseBottomMargin;
+        videoStage.addView(videoControlsPanel, panelLp);
+
+        videoStage.setOnApplyWindowInsetsListener((view, insets) -> {
+            int safeLeft = 0;
+            int safeTop = 0;
+            int safeRight = 0;
+            int safeBottom = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets sys = insets.getInsets(
+                        WindowInsets.Type.displayCutout() | WindowInsets.Type.navigationBars()
+                );
+                safeLeft = sys.left;
+                safeTop = sys.top;
+                safeRight = sys.right;
+                safeBottom = sys.bottom;
+            } else {
+                safeLeft = insets.getSystemWindowInsetLeft();
+                safeTop = insets.getSystemWindowInsetTop();
+                safeRight = insets.getSystemWindowInsetRight();
+                safeBottom = insets.getSystemWindowInsetBottom();
+                if (Build.VERSION.SDK_INT >= 28) {
+                    DisplayCutout cutout = insets.getDisplayCutout();
+                    if (cutout != null) {
+                        safeLeft = Math.max(safeLeft, cutout.getSafeInsetLeft());
+                        safeTop = Math.max(safeTop, cutout.getSafeInsetTop());
+                        safeRight = Math.max(safeRight, cutout.getSafeInsetRight());
+                        safeBottom = Math.max(safeBottom, cutout.getSafeInsetBottom());
+                    }
+                }
+            }
+            if (videoControlsPanel != null) {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoControlsPanel.getLayoutParams();
+                if (lp != null) {
+                    lp.leftMargin = safeLeft + baseSideMargin;
+                    lp.rightMargin = safeRight + baseSideMargin;
+                    lp.bottomMargin = safeBottom + baseBottomMargin;
+                    videoControlsPanel.setLayoutParams(lp);
+                }
+            }
+            if (headerBar != null) {
+                int basePad = UiTheme.dp(this, 10);
+                if (videoLandscape) {
+                    headerBar.setPadding(basePad + safeLeft, basePad + safeTop, basePad + safeRight, basePad);
+                } else {
+                    headerBar.setPadding(basePad, basePad, basePad, basePad);
+                }
+            }
+            return insets;
+        });
+
+        videoStage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                updateFittedVideoLayout();
+            }
+        });
+
+        videoTextureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
+                if (isFinishing() || isDestroyed() || !isVideoMode) return;
+                if (videoSurface != null) {
+                    try {
+                        videoSurface.release();
+                    } catch (Exception ignored) {}
+                }
+                videoSurface = new Surface(surfaceTexture);
+                if (videoMediaPlayer != null && videoPrepared) {
+                    try {
+                        videoMediaPlayer.setSurface(videoSurface);
+                        updateFittedVideoLayout();
+                    } catch (Exception ignored) {}
+                } else {
+                    prepareVideoMediaPlayer(file);
+                }
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surfaceTexture, int width, int height) {
+                updateFittedVideoLayout();
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surfaceTexture) {
+                if (videoMediaPlayer != null) {
+                    try {
+                        videoMediaPlayer.setSurface(null);
+                    } catch (Exception ignored) {}
+                }
+                if (videoSurface != null) {
+                    try {
+                        videoSurface.release();
+                    } catch (Exception ignored) {}
+                    videoSurface = null;
+                }
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surfaceTexture) {}
+        });
+
+        contentContainer.addView(videoStage, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        videoStage.requestApplyInsets();
+    }
+
+    private Button makeVideoControlButton(String text, boolean primary, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(12.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        int bg = primary ? Color.parseColor("#07C160") : Color.argb(60, 255, 255, 255);
+        b.setBackground(UiTheme.rounded(bg, UiTheme.dp(this, 8)));
+        b.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 4), UiTheme.dp(this, 12), UiTheme.dp(this, 4));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private void prepareVideoMediaPlayer(File file) {
+        if (file == null || !file.isFile() || videoSurface == null) {
+            fallbackVideoToUnsupported(file, VideoPlaybackHelper.formatPlaybackErrorMessage(0, 0));
+            return;
+        }
+        try {
+            MediaPlayer mp = new MediaPlayer();
+            videoMediaPlayer = mp;
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build());
+            mp.setDataSource(file.getAbsolutePath());
+            mp.setSurface(videoSurface);
+
+            mp.setOnVideoSizeChangedListener((player, width, height) -> {
+                if (player != videoMediaPlayer) return;
+                if (width > 0 && height > 0) {
+                    videoWidth = width;
+                    videoHeight = height;
+                    updateFittedVideoLayout();
+                }
+            });
+
+            mp.setOnPreparedListener(player -> {
+                if (isFinishing() || isDestroyed() || player != videoMediaPlayer) return;
+                videoPrepared = true;
+                videoCompleted = false;
+                videoDurationMs = Math.max(0L, player.getDuration());
+                if (player.getVideoWidth() > 0 && player.getVideoHeight() > 0) {
+                    videoWidth = player.getVideoWidth();
+                    videoHeight = player.getVideoHeight();
+                }
+                if (videoLoadingSpinner != null) {
+                    videoLoadingSpinner.setVisibility(View.GONE);
+                }
+                updateFittedVideoLayout();
+                float vol = videoMuted ? 0f : 1f;
+                player.setVolume(vol, vol);
+                if (videoSavedPositionMs > 0L && videoDurationMs > 0L) {
+                    seekMediaPlayerSafely(player, VideoPlaybackHelper.clampPositionMs(videoSavedPositionMs, videoDurationMs));
+                }
+                requestVideoAudioFocus();
+                player.start();
+                setKeepScreenOn(true);
+                updateVideoProgressUi(videoSavedPositionMs, videoDurationMs);
+                updateVideoPlayButtonLabel();
+                startVideoProgressPolling();
+                scheduleVideoControlsAutoHide();
+            });
+
+            mp.setOnCompletionListener(player -> {
+                if (isFinishing() || isDestroyed() || player != videoMediaPlayer) return;
+                videoCompleted = true;
+                videoSavedPositionMs = videoDurationMs;
+                stopVideoProgressPolling();
+                cancelVideoControlsAutoHide();
+                setKeepScreenOn(false);
+                abandonVideoAudioFocus();
+                updateVideoProgressUi(videoDurationMs, videoDurationMs);
+                updateVideoPlayButtonLabel();
+                setVideoControlsVisible(true);
+            });
+
+            mp.setOnErrorListener((player, what, extra) -> {
+                if (isFinishing() || isDestroyed()) return true;
+                fallbackVideoToUnsupported(file, VideoPlaybackHelper.formatPlaybackErrorMessage(what, extra));
+                return true;
+            });
+
+            mp.prepareAsync();
+        } catch (Throwable t) {
+            fallbackVideoToUnsupported(file, VideoPlaybackHelper.formatPlaybackErrorMessage(0, 0));
+        }
+    }
+
+    private void fallbackVideoToUnsupported(File file, String reason) {
+        releaseVideoPlayer();
+        if (videoLandscape) {
+            videoLandscape = false;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            restoreNormalSystemBars();
+        }
+        if (headerBar != null) headerBar.setVisibility(View.VISIBLE);
+        if (headerDivider != null) headerDivider.setVisibility(View.VISIBLE);
+        renderUnsupportedFallback(file, reason);
+    }
+
+    private void updateFittedVideoLayout() {
+        if (videoStage == null || videoTextureView == null) return;
+        int stageW = videoStage.getWidth();
+        int stageH = videoStage.getHeight();
+        if (stageW <= 0 || stageH <= 0) return;
+        VideoPlaybackHelper.FittedSize fitted = VideoPlaybackHelper.computeFittedVideoSize(
+                videoWidth, videoHeight, stageW, stageH);
+        if (fitted.getWidth() <= 0 || fitted.getHeight() <= 0) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) videoTextureView.getLayoutParams();
+        if (lp == null) {
+            lp = new FrameLayout.LayoutParams(fitted.getWidth(), fitted.getHeight(), Gravity.CENTER);
+        } else {
+            lp.width = fitted.getWidth();
+            lp.height = fitted.getHeight();
+            lp.gravity = Gravity.CENTER;
+        }
+        videoTextureView.setLayoutParams(lp);
+    }
+
+    private void toggleVideoPlayPause() {
+        if (videoMediaPlayer == null || !videoPrepared) return;
+        try {
+            if (videoMediaPlayer.isPlaying()) {
+                videoSavedPositionMs = Math.max(0L, videoMediaPlayer.getCurrentPosition());
+                videoMediaPlayer.pause();
+                stopVideoProgressPolling();
+                cancelVideoControlsAutoHide();
+                setKeepScreenOn(false);
+                abandonVideoAudioFocus();
+                setVideoControlsVisible(true);
+            } else {
+                if (videoCompleted) {
+                    seekMediaPlayerSafely(videoMediaPlayer, 0L);
+                    videoSavedPositionMs = 0L;
+                    videoCompleted = false;
+                }
+                requestVideoAudioFocus();
+                videoMediaPlayer.start();
+                setKeepScreenOn(true);
+                startVideoProgressPolling();
+                scheduleVideoControlsAutoHide();
+            }
+            updateVideoPlayButtonLabel();
+        } catch (Exception ignored) {}
+    }
+
+    private void toggleVideoMute() {
+        videoMuted = !videoMuted;
+        if (videoMediaPlayer != null && videoPrepared) {
+            try {
+                float vol = videoMuted ? 0f : 1f;
+                videoMediaPlayer.setVolume(vol, vol);
+            } catch (Exception ignored) {}
+        }
+        if (videoMuteBtn != null) {
+            videoMuteBtn.setText(videoMuted ? "取消静音" : "静音");
+        }
+        if (isVideoCurrentlyPlaying()) {
+            scheduleVideoControlsAutoHide();
+        }
+    }
+
+    private void toggleVideoOrientation() {
+        videoLandscape = !videoLandscape;
+        if (videoLandscape) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            applyImmersiveTableWindow(true);
+            if (videoOrientationBtn != null) videoOrientationBtn.setText("竖屏");
+        } else {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            restoreNormalSystemBars();
+            if (videoOrientationBtn != null) videoOrientationBtn.setText("横屏");
+        }
+        if (videoStage != null) {
+            videoStage.requestApplyInsets();
+        }
+        if (isVideoCurrentlyPlaying()) {
+            scheduleVideoControlsAutoHide();
+        }
+    }
+
+    private void toggleVideoControlsVisibility() {
+        setVideoControlsVisible(!videoControlsVisible);
+    }
+
+    private void setVideoControlsVisible(boolean visible) {
+        videoControlsVisible = visible;
+        int vis = visible ? View.VISIBLE : View.GONE;
+        if (videoControlsPanel != null) {
+            videoControlsPanel.setVisibility(vis);
+        }
+        if (headerBar != null) {
+            headerBar.setVisibility(vis);
+        }
+        if (headerDivider != null) {
+            headerDivider.setVisibility(vis);
+        }
+        if (visible && isVideoCurrentlyPlaying()) {
+            scheduleVideoControlsAutoHide();
+        } else {
+            cancelVideoControlsAutoHide();
+        }
+    }
+
+    private void updateVideoProgressUi(long positionMs, long durationMs) {
+        if (videoSeekBar != null) {
+            videoSeekBar.setProgress(VideoPlaybackHelper.positionToSeekProgress(
+                    positionMs, durationMs, VideoPlaybackHelper.DEFAULT_SEEK_MAX));
+        }
+        if (videoTimeView != null) {
+            videoTimeView.setText(VideoPlaybackHelper.formatProgressText(positionMs, durationMs));
+        }
+    }
+
+    private void updateVideoPlayButtonLabel() {
+        if (videoPlayPauseBtn == null) return;
+        videoPlayPauseBtn.setText(
+                VideoPlaybackHelper.resolvePlayButtonLabel(isVideoCurrentlyPlaying(), videoCompleted)
+        );
+    }
+
+    private boolean isVideoCurrentlyPlaying() {
+        try {
+            return videoMediaPlayer != null && videoPrepared && videoMediaPlayer.isPlaying();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void seekMediaPlayerSafely(MediaPlayer mp, long targetMs) {
+        if (mp == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                mp.seekTo(targetMs, MediaPlayer.SEEK_CLOSEST);
+            } else {
+                mp.seekTo((int) targetMs);
+            }
+        } catch (Exception ignored) {
+            try {
+                mp.seekTo((int) targetMs);
+            } catch (Exception ignored2) {}
+        }
+    }
+
+    private void startVideoProgressPolling() {
+        uiHandler.removeCallbacks(videoProgressTick);
+        uiHandler.post(videoProgressTick);
+    }
+
+    private void stopVideoProgressPolling() {
+        uiHandler.removeCallbacks(videoProgressTick);
+    }
+
+    private void scheduleVideoControlsAutoHide() {
+        uiHandler.removeCallbacks(videoAutoHideControls);
+        uiHandler.postDelayed(videoAutoHideControls, VideoPlaybackHelper.CONTROLS_AUTO_HIDE_MS);
+    }
+
+    private void cancelVideoControlsAutoHide() {
+        uiHandler.removeCallbacks(videoAutoHideControls);
+    }
+
+    private void setKeepScreenOn(boolean keepOn) {
+        Window w = getWindow();
+        if (w == null) return;
+        if (keepOn) {
+            w.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            w.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private void requestVideoAudioFocus() {
+        try {
+            if (videoAudioManager == null) {
+                videoAudioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            }
+            if (videoAudioManager == null) return;
+            if (Build.VERSION.SDK_INT >= 26) {
+                if (videoAudioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build();
+                    videoAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(attrs)
+                            .setAcceptsDelayedFocusGain(false)
+                            .build();
+                }
+                videoAudioManager.requestAudioFocus(videoAudioFocusRequest);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void abandonVideoAudioFocus() {
+        try {
+            if (videoAudioManager != null && Build.VERSION.SDK_INT >= 26 && videoAudioFocusRequest != null) {
+                videoAudioManager.abandonAudioFocusRequest(videoAudioFocusRequest);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseVideoPlayer() {
+        isVideoMode = false;
+        videoPrepared = false;
+        videoCompleted = false;
+        videoUserSeeking = false;
+        stopVideoProgressPolling();
+        cancelVideoControlsAutoHide();
+        setKeepScreenOn(false);
+        abandonVideoAudioFocus();
+        if (videoMediaPlayer != null) {
+            try {
+                if (videoMediaPlayer.isPlaying()) {
+                    videoMediaPlayer.stop();
+                }
+            } catch (Exception ignored) {}
+            try {
+                videoMediaPlayer.reset();
+            } catch (Exception ignored) {}
+            try {
+                videoMediaPlayer.release();
+            } catch (Exception ignored) {}
+            videoMediaPlayer = null;
+        }
+        if (videoSurface != null) {
+            try {
+                videoSurface.release();
+            } catch (Exception ignored) {}
+            videoSurface = null;
+        }
+        activeVideoFile = null;
+        videoTextureView = null;
+        videoStage = null;
+        videoLoadingSpinner = null;
+        videoControlsPanel = null;
+        videoPlayPauseBtn = null;
+        videoMuteBtn = null;
+        videoOrientationBtn = null;
+        videoSeekBar = null;
+        videoTimeView = null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void restoreNormalSystemBars() {
+        Window w = getWindow();
+        if (w != null) {
+            if (Build.VERSION.SDK_INT >= 30) {
+                try {
+                    w.setDecorFitsSystemWindows(true);
+                    WindowInsetsController controller = w.getInsetsController();
+                    if (controller != null) {
+                        controller.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    }
+                } catch (Throwable ignored) {}
+            } else {
+                View decor = w.getDecorView();
+                if (decor != null) {
+                    decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                }
+            }
+        }
+        if (headerBar != null) {
+            int basePad = UiTheme.dp(this, 10);
+            headerBar.setPadding(basePad, basePad, basePad, basePad);
+        }
+        applySystemBarTheme(theme != null && theme.night);
+    }
+
     // ==================== Unsupported / Legacy Fallback ====================
 
     private void renderUnsupportedFallback(File file, String reason) {
@@ -1280,10 +1993,42 @@ public final class DocumentViewerActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        if (isVideoMode && videoMediaPlayer != null && videoPrepared) {
+            try {
+                videoSavedPositionMs = Math.max(0L, videoMediaPlayer.getCurrentPosition());
+                if (videoMediaPlayer.isPlaying()) {
+                    videoMediaPlayer.pause();
+                }
+            } catch (Exception ignored) {}
+            stopVideoProgressPolling();
+            cancelVideoControlsAutoHide();
+            setKeepScreenOn(false);
+            abandonVideoAudioFocus();
+            updateVideoProgressUi(videoSavedPositionMs, videoDurationMs);
+            updateVideoPlayButtonLabel();
+            setVideoControlsVisible(true);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (isVideoMode && videoMediaPlayer != null && videoPrepared) {
+            long target = VideoPlaybackHelper.clampPositionMs(videoSavedPositionMs, videoDurationMs);
+            seekMediaPlayerSafely(videoMediaPlayer, target);
+            updateVideoProgressUi(target, videoDurationMs);
+            updateVideoPlayButtonLabel();
+        }
+    }
+
+    @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus && tableFullscreenConfig != null && tableFullscreenConfig.getImmersiveSystemBars()) {
-            applyImmersiveTableWindow(theme != null && theme.night);
+        if (hasFocus && ((tableFullscreenConfig != null && tableFullscreenConfig.getImmersiveSystemBars())
+                || (isVideoMode && videoLandscape))) {
+            applyImmersiveTableWindow(isVideoMode || (theme != null && theme.night));
         }
     }
 
@@ -1295,12 +2040,21 @@ public final class DocumentViewerActivity extends Activity {
             if (contentContainer != null) {
                 contentContainer.requestApplyInsets();
             }
+        } else if (isVideoMode) {
+            if (videoLandscape) {
+                applyImmersiveTableWindow(true);
+            }
+            if (videoStage != null) {
+                videoStage.post(this::updateFittedVideoLayout);
+                videoStage.requestApplyInsets();
+            }
         }
     }
 
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        releaseVideoPlayer();
         releaseActiveZoomImageView();
         if (Build.VERSION.SDK_INT >= 28 && activeAnimatedDrawable != null) {
             try {
