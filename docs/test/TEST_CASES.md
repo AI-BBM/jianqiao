@@ -4,7 +4,7 @@
 > 适用范围：
 > - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）、`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）、`v2.4.5` 长按会话置顶/取消置顶标准双按钮确认弹窗升级（[Issue #79](https://github.com/AI-BBM/jianqiao/issues/79) / [PR #80](https://github.com/AI-BBM/jianqiao/pull/80)）、`v2.4.6` 相册级 4096px + `BitmapRegionDecoder` 高清查看大图与 Markdown 宽表格原生横向滚动（[Issue #83](https://github.com/AI-BBM/jianqiao/issues/83) / [PR #84](https://github.com/AI-BBM/jianqiao/pull/84)），以及 **`v2.4.7` 全屏看表自动横屏、极简悬浮返回与全应用竖屏锁定**（[Issue #91](https://github.com/AI-BBM/jianqiao/issues/91) / [PR #92](https://github.com/AI-BBM/jianqiao/pull/92)）
 > - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
-> - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69)、微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)，以及 **官方网站与四端下载上手指南页面 [Issue #87](https://github.com/AI-BBM/jianqiao/issues/87) / [PR #88](https://github.com/AI-BBM/jianqiao/pull/88)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
+> - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69)、微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)、官方网站与四端下载上手指南页面 [Issue #87](https://github.com/AI-BBM/jianqiao/issues/87) / [PR #88](https://github.com/AI-BBM/jianqiao/pull/88)，以及 **新消息贴底自动吸附滚动修复 [Issue #95](https://github.com/AI-BBM/jianqiao/issues/95) / [PR #96](https://github.com/AI-BBM/jianqiao/pull/96)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
 > - Desktop：Windows Electron 独立桌面客户端（`desktop/`，Electron 45 + `electron-builder` NSIS 一键安装器 x64，附带 `build/installer.nsh` 沙箱 ACL 授权与 `scripts/patch-pe-metadata.js`），须通过 `cd desktop && npm ci && npm test` 与 `desktop/build.ps1` 构建验证（含 `assets/jianqiao.ico` 与完整 PE VersionInfo）；历史 `v1.x~v2.3.1` Go 托盘能力归档于 `TC-DESK-01~10`。
@@ -88,6 +88,7 @@
 | TC-WEB-06 | Vue 3 网页端微信式多会话置顶与新消息上浮 | #71 / #72 | 移除「全部/常用/不常用」Tab；多会话依次置顶 `A→B→C` 严格呈 `[C,B,A]` 且刷屏持久化，普通区新消息排最顶（在置顶区下），右键/悬停/长按可用 | P0 |
 | TC-WEB-07 | 舰桥官网、四端动态版本下载与离线 SVG 二维码 | #87 / #88 | `/`（含 `/home`）自然纵滚、深浅主题、标语逐段点亮、动态 `/api/client/version` 拉取与异常回退、纯前端 `<svg>` 二维码零外链、5 Tab 上手指南与 8 FAQ | P0 |
 | TC-WEB-08 | 官网公开保密红线与 `/app` / `/r/:token` 零回归隔离 | #87 / #88 | 官网零内部架构/协作总线/大模型名称泄露；点击「打开网页版」与直访 `/app` / `/r/:token` 隔离 `data-page="app"` 零样式污染及工作台功能零回归 | P0 |
+| TC-WEB-09 | 网页端新消息贴底自动吸附与 `↓ N 条新消息` 控制 | #95 / #96 | 进房首刷落底；贴底态连续 SSE、`ResizeObserver`/输入框/附件/引用/视口缩扩/异步图片加载均不误解绑；上翻保位显示 `↓ N 条新消息`；发信强滚底、点胶囊平滑回底、翻页保位 | P0 |
 
 ---
 
@@ -783,7 +784,7 @@
 
 ---
 
-### 10. 独立 Vue 3 + Vite 网页端（`web/`，Issue #59, #60, #62, #63, #67, #71 & #87）
+### 10. 独立 Vue 3 + Vite 网页端（`web/`，Issue #59, #60, #62, #63, #67, #71, #87 & #95）
 
 #### TC-WEB-01：独立网页端 SPA 路由解析、生产构建结构与桌面端兼容（#59 / #62 / #63）
 - **前置条件**：检出 `web/`（`router.js`、`vite.config.js`），运行 `cd web && npm ci && npm test && npm run build`。
@@ -870,3 +871,16 @@
   1. 公开官网源码、构建产物与页面渲染文本中内部架构、协作总线及大模型/供应商名称命中数均为 **0**。
   2. 跳转 `/app` 与直访工作台路由均切换为 `html[data-page="app"]` 与标题 `舰桥`，无 `.lp-root` 残留或纵向滚动/样式污染，`430×590` 视口登录页、扫码与 403 弹窗完全兼容 Electron 桌面端。
   3. 已登录工作台（`#chatApp.chat-app.chat-shell` + `#msgList`）保留既有微信置顶、双栏/单项目与移动端 `.mobile-tabbar` 全部能力，0 Console/Page 报错。
+
+#### TC-WEB-09：网页端新消息贴底自动吸附、几何变化防误判与 `↓ N 条新消息` 回底控制（#95 / PR #96）
+- **前置条件**：检出 `web/`（`scroll.js`、`ChatWorkspace.vue`、`ChatShellApp.vue`、`legacy.css`、`scroll.test.js`），运行 `npm test` 与 `npm run build` 并在桌面（`1280×800`）及移动端（`390×844`）真实浏览器访问生产构建 `web/dist/`。
+- **操作步骤**：
+  1. 运行 `cd web && npm test` 核验 `test/scroll.test.js` 贴底状态机全套单元测试（`NEAR_BOTTOM_TOLERANCE_PX = 80`、`JUMP_SHOW_THRESHOLD_PX = 200`、`detectGeometryChange`、`createScrollController`）。
+  2. 进入包含长历史消息的房间，核查首刷后 `#msgList` 距离底部距离（`scrollHeight - (scrollTop + clientHeight)`）及 `#scrollBottomBtn` 状态；随后保持贴底态连续接收多条 SSE 推送消息。
+  3. 保持贴底态依次触发：输入框多行增高、展开 `+` 附件面板、点击引用消息展示 `#replyBanner`、缩放浏览器视口高度、接收含延迟加载图片的 SSE 消息，随后再接收新 SSE 消息。
+  4. 主动向上滚动超过 `200px` 浏览历史消息，记录 `scrollTop` 并经 SSE 推送 2 条他人消息；随后发送一条己方消息；再次上翻并收到 1 条他人消息后点击 `#scrollBottomBtn` 再收一条 SSE 新消息；最后滑至顶部点击「加载更早消息」（`#loadMoreBtn`）。
+- **预期结果**：
+  1. `test/scroll.test.js` 7 项单元测试全绿通过。
+  2. 进房首刷与贴底态连续接收多条 SSE 新消息均精确吸附到底部（`gap <= 2px`），且不显示 `#scrollBottomBtn`。
+  3. 贴底态下任何容器/内容几何变化均由 `detectGeometryChange` 与双容器 `ResizeObserver` / 媒体 `load` 捕获事件及时重锁底部，`pinnedToBottom` 不被误取消，后续来信仍自动吸附到底（`gap <= 2px`）。
+  4. 主动上翻超过 `200px` 先显示 `↓ 回到底部`，收到 2 条他人新消息后 `scrollTop` 严格保位不变且 `#scrollBottomBtn` 显示 **`↓ 2 条新消息`**（`.has-unread`）；己方发信立即强滚至底并清零计数；点击 `#scrollBottomBtn` 平滑回底并恢复后续新消息自动吸附；点击「加载更早消息」按 `scrollHeight` 增量补偿 `scrollTop`，严格保位不跳底。
