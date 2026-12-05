@@ -2,6 +2,8 @@ package cn.aibbm.webchat;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -54,8 +56,32 @@ public final class DocumentViewerActivity extends Activity {
     public static final String EXTRA_NAME = "doc_extra_name";
     public static final String EXTRA_MIME = "doc_extra_mime";
     public static final String EXTRA_LOCAL_PATH = "doc_extra_local_path";
+    public static final String EXTRA_TABLE_MARKDOWN = "doc_extra_table_markdown";
 
     private static final int MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+
+    private static final class RawImageMeta {
+        final int rawWidth;
+        final int rawHeight;
+        final int exifOrientation;
+
+        RawImageMeta(int rawWidth, int rawHeight, int exifOrientation) {
+            this.rawWidth = rawWidth;
+            this.rawHeight = rawHeight;
+            this.exifOrientation = exifOrientation;
+        }
+    }
+
+    public static void openMarkdownTable(Context ctx, String title, String tableMarkdown) {
+        if (ctx == null || tableMarkdown == null || tableMarkdown.trim().isEmpty()) return;
+        Intent i = new Intent(ctx, DocumentViewerActivity.class);
+        i.putExtra(EXTRA_TABLE_MARKDOWN, tableMarkdown);
+        i.putExtra(EXTRA_NAME, (title != null && !title.trim().isEmpty()) ? title.trim() : "表格全屏查看");
+        if (!(ctx instanceof Activity)) {
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        ctx.startActivity(i);
+    }
 
     public static void openAttachment(Context ctx, String url, String fileName, String mimeType) {
         Intent i = new Intent(ctx, DocumentViewerActivity.class);
@@ -148,8 +174,9 @@ public final class DocumentViewerActivity extends Activity {
     private Button pdfPrevBtn;
     private Button pdfNextBtn;
 
-    // Animated drawable ref for cleanup
+    // Animated drawable & HD zoomable image view refs for cleanup
     private AnimatedImageDrawable activeAnimatedDrawable;
+    private ZoomableImageView activeZoomImageView;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -245,6 +272,13 @@ public final class DocumentViewerActivity extends Activity {
             showErrorCard("参数缺失，无法打开文件");
             return;
         }
+        String tableMd = intent.getStringExtra(EXTRA_TABLE_MARKDOWN);
+        if (tableMd != null && !tableMd.trim().isEmpty()) {
+            String title = intent.getStringExtra(EXTRA_NAME);
+            showFullscreenMarkdownTable(title, tableMd);
+            return;
+        }
+
         String localPath = intent.getStringExtra(EXTRA_LOCAL_PATH);
         String url = intent.getStringExtra(EXTRA_URL);
         String name = intent.getStringExtra(EXTRA_NAME);
@@ -625,10 +659,53 @@ public final class DocumentViewerActivity extends Activity {
         dlg.show();
     }
 
-    // ==================== Image Viewer (Pinch-to-Zoom & Pan + GIF) ====================
+    // ==================== Fullscreen Markdown Table Viewer ====================
+
+    private void showFullscreenMarkdownTable(String title, String rawMarkdown) {
+        String displayTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "表格全屏查看";
+        titleView.setText(displayTitle);
+
+        List<MarkdownTableParser.Block> blocks = MarkdownTableParser.parse(rawMarkdown);
+        MarkdownTableParser.TableBlock tableBlock = null;
+        for (MarkdownTableParser.Block b : blocks) {
+            if (b instanceof MarkdownTableParser.TableBlock) {
+                tableBlock = (MarkdownTableParser.TableBlock) b;
+                break;
+            }
+        }
+
+        final String copyPayload = tableBlock != null ? tableBlock.getRawMarkdown() : rawMarkdown;
+        openExternalBtn.setText("复制表格");
+        openExternalBtn.setEnabled(true);
+        openExternalBtn.setAlpha(1.0f);
+        openExternalBtn.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("jianqiao_table", copyPayload));
+                    Toast.makeText(DocumentViewerActivity.this, "表格内容已复制", Toast.LENGTH_SHORT).show();
+                }
+            } catch (Exception ignored) {}
+        });
+
+        contentContainer.removeAllViews();
+        if (tableBlock != null) {
+            subtitleView.setText(tableBlock.getColumnCount() + "列 · " + tableBlock.getRowCount() + "行 · 可上下左右滑动");
+            View tableView = MarkdownTableViewBuilder.buildFullscreenTableView(this, tableBlock, theme);
+            contentContainer.addView(
+                    tableView,
+                    new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            );
+        } else {
+            subtitleView.setText("Markdown 表格");
+            showTextReader(rawMarkdown);
+        }
+    }
+
+    // ==================== Image Viewer (Album-Grade 4096px + BitmapRegionDecoder + GIF) ====================
 
     private void renderImage(File file) {
-        loadingText.setText("正在加载图片...");
+        loadingText.setText("正在加载高清图片...");
         ioPool.execute(() -> {
             try {
                 boolean isGif = "gif".equals(DocFormat.extractExtension(currentDisplayName))
@@ -643,13 +720,14 @@ public final class DocumentViewerActivity extends Activity {
                     return;
                 }
 
-                Bitmap bmp = decodeSafeImageBitmap(file, 1600);
+                RawImageMeta meta = readRawImageMeta(file);
+                Bitmap bmp = decodeSafeImageBitmap(file, ImageZoomDecodeHelper.DEFAULT_MAX_DECODE_DIM, meta);
                 if (bmp == null) {
                     throw new IllegalStateException("图片解码失败");
                 }
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    showImageBitmap(bmp);
+                    showImageBitmap(bmp, file, meta);
                 });
             } catch (Throwable e) {
                 uiHandler.post(() -> {
@@ -660,15 +738,21 @@ public final class DocumentViewerActivity extends Activity {
         });
     }
 
-    private void showImageBitmap(Bitmap bmp) {
+    private void showImageBitmap(Bitmap bmp, File sourceFile, RawImageMeta meta) {
+        releaseActiveZoomImageView();
         contentContainer.removeAllViews();
         ZoomableImageView ziv = new ZoomableImageView(this);
         ziv.setBackgroundColor(Color.BLACK);
+        if (sourceFile != null && meta != null && meta.rawWidth > 0 && meta.rawHeight > 0) {
+            ziv.setOriginalImageSource(sourceFile, meta.rawWidth, meta.rawHeight, meta.exifOrientation);
+        }
         ziv.setImageBitmap(bmp);
+        activeZoomImageView = ziv;
         contentContainer.addView(ziv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private void showImageDrawable(Drawable drawable) {
+        releaseActiveZoomImageView();
         contentContainer.removeAllViews();
         ZoomableImageView ziv = new ZoomableImageView(this);
         ziv.setBackgroundColor(Color.BLACK);
@@ -677,7 +761,15 @@ public final class DocumentViewerActivity extends Activity {
             activeAnimatedDrawable = (AnimatedImageDrawable) drawable;
             activeAnimatedDrawable.start();
         }
+        activeZoomImageView = ziv;
         contentContainer.addView(ziv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void releaseActiveZoomImageView() {
+        if (activeZoomImageView != null) {
+            activeZoomImageView.releaseResources();
+            activeZoomImageView = null;
+        }
     }
 
     // ==================== Text / Code Reader ====================
@@ -729,6 +821,48 @@ public final class DocumentViewerActivity extends Activity {
         scroll.setBackgroundColor(theme.bgCard);
 
         boolean isMarkdown = DocFormat.isMarkdownFile(currentDisplayName, currentMime);
+        if (isMarkdown && MarkdownTableParser.hasMarkdownTable(content)) {
+            LinearLayout docCol = new LinearLayout(this);
+            docCol.setOrientation(LinearLayout.VERTICAL);
+            int pad = UiTheme.dp(this, 16);
+            docCol.setPadding(pad, pad, pad, UiTheme.dp(this, 28));
+            List<MarkdownTableParser.Block> blocks = MarkdownTableParser.parse(content);
+            for (int i = 0; i < blocks.size(); i++) {
+                MarkdownTableParser.Block b = blocks.get(i);
+                if (b instanceof MarkdownTableParser.TextBlock) {
+                    TextView tv = new TextView(this);
+                    tv.setTextSize(15f);
+                    tv.setTypeface(Typeface.DEFAULT);
+                    tv.setTextColor(theme.textPrimary);
+                    tv.setLineSpacing(UiTheme.dp(this, 3), 1.2f);
+                    MarkdownRenderer.renderMarkdownDocument(tv, ((MarkdownTableParser.TextBlock) b).getMarkdown(), theme);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (i > 0) lp.topMargin = UiTheme.dp(this, 10);
+                    docCol.addView(tv, lp);
+                } else if (b instanceof MarkdownTableParser.TableBlock) {
+                    final MarkdownTableParser.TableBlock tb = (MarkdownTableParser.TableBlock) b;
+                    View tableCard = MarkdownTableViewBuilder.buildInlineTableCard(
+                            this,
+                            tb,
+                            theme,
+                            false,
+                            true,
+                            v -> openMarkdownTable(DocumentViewerActivity.this, currentDisplayName + " · 表格", tb.getRawMarkdown()),
+                            null
+                    );
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    lp.topMargin = UiTheme.dp(this, i > 0 ? 10 : 2);
+                    lp.bottomMargin = UiTheme.dp(this, 4);
+                    docCol.addView(tableCard, lp);
+                }
+            }
+            scroll.addView(docCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            contentContainer.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+
         boolean isCodeLike = !isMarkdown && DocFormat.isCodeLikeText(currentDisplayName);
         TextView tv = new TextView(this);
         tv.setTextSize(isCodeLike ? 13f : 15f);
@@ -848,39 +982,65 @@ public final class DocumentViewerActivity extends Activity {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
     }
 
-    private static Bitmap decodeSafeImageBitmap(File file, int maxDim) {
+    private static RawImageMeta readRawImageMeta(File file) {
+        int rawW = 0;
+        int rawH = 0;
+        int orient = ImageZoomDecodeHelper.EXIF_NORMAL;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+            rawW = Math.max(0, bounds.outWidth);
+            rawH = Math.max(0, bounds.outHeight);
+        } catch (Throwable ignored) {}
+        try {
+            ExifInterface exif = new ExifInterface(file.getAbsolutePath());
+            orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+        } catch (Throwable ignored) {}
+        return new RawImageMeta(rawW, rawH, orient);
+    }
+
+    private static Bitmap decodeSafeImageBitmap(File file, int maxDim, RawImageMeta meta) {
         Bitmap bmp = null;
+        boolean decodedByImageDecoder = false;
         try {
             bmp = decodeSampledBitmapFile(file, maxDim, Bitmap.Config.ARGB_8888);
         } catch (OutOfMemoryError oom) {
             try {
-                bmp = decodeSampledBitmapFile(file, 1024, Bitmap.Config.RGB_565);
+                bmp = decodeSampledBitmapFile(file, ImageZoomDecodeHelper.FALLBACK_MAX_DECODE_DIM, Bitmap.Config.ARGB_8888);
+            } catch (OutOfMemoryError oom2) {
+                try {
+                    bmp = decodeSampledBitmapFile(file, ImageZoomDecodeHelper.LOW_MEM_MAX_DECODE_DIM, Bitmap.Config.RGB_565);
+                } catch (Throwable ignored) {}
             } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
+
         if (bmp == null && Build.VERSION.SDK_INT >= 28) {
             try {
                 ImageDecoder.Source src = ImageDecoder.createSource(file);
                 bmp = ImageDecoder.decodeBitmap(src, (decoder, info, source) -> {
                     int w = info.getSize().getWidth();
                     int h = info.getSize().getHeight();
-                    int sample = computeSampleSize(w, h, maxDim);
+                    int sample = ImageZoomDecodeHelper.computeSafeSampleSize(
+                            w, h, maxDim, ImageZoomDecodeHelper.DEFAULT_MAX_DECODE_PIXELS);
                     if (sample > 1) {
                         decoder.setTargetSampleSize(sample);
                     }
                     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                 });
+                decodedByImageDecoder = (bmp != null);
             } catch (Throwable ignored) {}
         }
-        if (bmp != null) {
-            bmp = applyExifOrientation(file, bmp);
+        // ImageDecoder (API 28+) already applies EXIF orientation automatically — only rotate BitmapFactory results!
+        if (bmp != null && !decodedByImageDecoder) {
+            int orient = meta != null ? meta.exifOrientation : ImageZoomDecodeHelper.EXIF_NORMAL;
+            bmp = applyExifOrientation(orient, bmp);
         }
         return bmp;
     }
 
-    private static Bitmap applyExifOrientation(File file, Bitmap bmp) {
+    private static Bitmap applyExifOrientation(int orient, Bitmap bmp) {
         try {
-            ExifInterface exif = new ExifInterface(file.getAbsolutePath());
-            int orient = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
             Matrix m = new Matrix();
             switch (orient) {
                 case ExifInterface.ORIENTATION_ROTATE_90:
@@ -897,6 +1057,14 @@ public final class DocumentViewerActivity extends Activity {
                     break;
                 case ExifInterface.ORIENTATION_FLIP_VERTICAL:
                     m.postScale(1f, -1f);
+                    break;
+                case ExifInterface.ORIENTATION_TRANSPOSE:
+                    m.postRotate(90f);
+                    m.postScale(-1f, 1f);
+                    break;
+                case ExifInterface.ORIENTATION_TRANSVERSE:
+                    m.postRotate(270f);
+                    m.postScale(-1f, 1f);
                     break;
                 default:
                     return bmp;
@@ -915,7 +1083,8 @@ public final class DocumentViewerActivity extends Activity {
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
-        int sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxDim);
+        int sample = ImageZoomDecodeHelper.computeSafeSampleSize(
+                bounds.outWidth, bounds.outHeight, maxDim, ImageZoomDecodeHelper.DEFAULT_MAX_DECODE_PIXELS);
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sample;
         opts.inPreferredConfig = cfg;
@@ -923,12 +1092,7 @@ public final class DocumentViewerActivity extends Activity {
     }
 
     private static int computeSampleSize(int w, int h, int maxDim) {
-        int sample = 1;
-        int longest = Math.max(w, h);
-        while (longest / sample > maxDim) {
-            sample *= 2;
-        }
-        return sample;
+        return ImageZoomDecodeHelper.computeSafeSampleSize(w, h, maxDim, ImageZoomDecodeHelper.DEFAULT_MAX_DECODE_PIXELS);
     }
 
     private static String safeErr(Throwable e) {
@@ -982,6 +1146,7 @@ public final class DocumentViewerActivity extends Activity {
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        releaseActiveZoomImageView();
         if (Build.VERSION.SDK_INT >= 28 && activeAnimatedDrawable != null) {
             try {
                 activeAnimatedDrawable.stop();

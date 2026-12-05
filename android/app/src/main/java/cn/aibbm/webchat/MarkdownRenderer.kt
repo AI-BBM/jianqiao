@@ -94,6 +94,21 @@ object MarkdownRenderer {
         markwon.setMarkdown(textView, normalized)
     }
 
+    @JvmStatic
+    fun renderTableCell(textView: TextView, raw: String?, theme: UiTheme, isMine: Boolean) {
+        val text = raw?.trim() ?: ""
+        if (text.isEmpty()) {
+            textView.text = ""
+            return
+        }
+        val style = if (isMine) STYLE_BUBBLE_MINE else STYLE_BUBBLE_OTHER
+        val markwon = getOrCreate(textView.context.applicationContext, theme.night, style)
+        val node = markwon.parse(text)
+        val rendered = markwon.render(node)
+        val trimmed = trimTrailingNewlines(rendered)
+        markwon.setParsedMarkdown(textView, trimmed)
+    }
+
     private fun applyMarkdownTrimmed(
         markwon: Markwon,
         textView: TextView,

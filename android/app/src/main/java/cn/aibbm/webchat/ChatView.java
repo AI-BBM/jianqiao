@@ -1430,7 +1430,8 @@ public final class ChatView extends LinearLayout {
 
             // Text bubble (only when text is present; pure image messages NEVER get wrapped in a green bubble!)
             if (hasText || (!hasAtt)) {
-                boolean fullWidth = MarkdownPreviewFormatter.needsFullBubbleWidth(textBody);
+                boolean hasTable = hasText && MarkdownTableParser.hasMarkdownTable(textBody);
+                boolean fullWidth = hasTable || MarkdownPreviewFormatter.needsFullBubbleWidth(textBody);
                 int widthMode = fullWidth ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
 
                 LinearLayout bubble = new LinearLayout(ctx);
@@ -1455,21 +1456,63 @@ public final class ChatView extends LinearLayout {
                 }
                 contentCol.addView(bubble, bLp);
 
-                TextView bodyTv = new TextView(ctx);
-                bodyTv.setTextSize(15);
-                bodyTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
-                bodyTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
-                bodyTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
-                MarkdownRenderer.renderChatBubble(
-                        bodyTv,
-                        textBody,
-                        theme,
-                        mine,
-                        owner.knownMentionNames,
-                        owner.selfMentionNames
-                );
-                bodyTv.setOnLongClickListener(new CopyTextLongClickListener(ctx, textBody));
-                bubble.addView(bodyTv, new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT));
+                CopyTextLongClickListener copyListener = new CopyTextLongClickListener(ctx, textBody);
+                if (!hasTable) {
+                    TextView bodyTv = new TextView(ctx);
+                    bodyTv.setTextSize(15);
+                    bodyTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
+                    bodyTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
+                    bodyTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
+                    MarkdownRenderer.renderChatBubble(
+                            bodyTv,
+                            textBody,
+                            theme,
+                            mine,
+                            owner.knownMentionNames,
+                            owner.selfMentionNames
+                    );
+                    bodyTv.setOnLongClickListener(copyListener);
+                    bubble.addView(bodyTv, new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT));
+                } else {
+                    bubble.setOnLongClickListener(copyListener);
+                    List<MarkdownTableParser.Block> blocks = MarkdownTableParser.parse(textBody);
+                    for (int bIdx = 0; bIdx < blocks.size(); bIdx++) {
+                        MarkdownTableParser.Block blk = blocks.get(bIdx);
+                        if (blk instanceof MarkdownTableParser.TextBlock) {
+                            TextView partTv = new TextView(ctx);
+                            partTv.setTextSize(15);
+                            partTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
+                            partTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
+                            partTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
+                            MarkdownRenderer.renderChatBubble(
+                                    partTv,
+                                    ((MarkdownTableParser.TextBlock) blk).getMarkdown(),
+                                    theme,
+                                    mine,
+                                    owner.knownMentionNames,
+                                    owner.selfMentionNames
+                            );
+                            partTv.setOnLongClickListener(copyListener);
+                            LayoutParams partLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            if (bIdx > 0) partLp.topMargin = UiTheme.dp(ctx, 8);
+                            bubble.addView(partTv, partLp);
+                        } else if (blk instanceof MarkdownTableParser.TableBlock) {
+                            final MarkdownTableParser.TableBlock tb = (MarkdownTableParser.TableBlock) blk;
+                            View tableCard = MarkdownTableViewBuilder.buildInlineTableCard(
+                                    ctx,
+                                    tb,
+                                    theme,
+                                    mine,
+                                    false,
+                                    v -> DocumentViewerActivity.openMarkdownTable(ctx, "表格查看", tb.getRawMarkdown()),
+                                    copyListener
+                            );
+                            LayoutParams tblLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            if (bIdx > 0) tblLp.topMargin = UiTheme.dp(ctx, 8);
+                            bubble.addView(tableCard, tblLp);
+                        }
+                    }
+                }
             }
 
             // Attachment rendering: clean rounded image thumbnail (NO outer green bubble) OR clean file card
