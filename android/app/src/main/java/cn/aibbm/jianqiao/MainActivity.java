@@ -246,8 +246,12 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private boolean autoLandedSingleRoom = false;
     private boolean nicknameDialogShowing = false;
     private boolean inChatScreen = false;
+    private boolean authBootstrapped = false;
     private RoomMembersDialog roomMembersDialog;
     private Runnable pendingPresenceRefreshTask;
+    private IncomingShareHelper.StagedSharePayload pendingSharePayload;
+    private ShareTargetDialog activeShareTargetDialog;
+    private boolean stagingIncomingShare = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -311,6 +315,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
         sseClient = new ForegroundSseClient(this, this);
         pendingRoomToken = extractTokenFromIntent(getIntent());
+        ioPool.execute(() -> IncomingShareHelper.cleanupStaleCache(getApplicationContext()));
+        handlePossibleIncomingShare(getIntent());
 
         ChatPushService.startOrReconnect(this, false);
         AppUpdater.cleanupStaleApks(getApplicationContext());
@@ -424,11 +430,15 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             uiHandler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 bootSpinner.setVisibility(View.GONE);
+                authBootstrapped = true;
                 authState = st;
                 if (st.authenticated) {
                     enterAuthenticatedApp(st);
                 } else {
                     showLoginScreen();
+                    if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
+                        Toast.makeText(MainActivity.this, "请先登录舰桥，登录后自动继续发送", Toast.LENGTH_LONG).show();
+                    }
                 }
             });
         });
@@ -469,6 +479,16 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             cachedRooms.clear();
             cachedRooms.addAll(st.userRooms);
             renderRoomList();
+        }
+
+        if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
+            if (!st.isAdmin && st.needNickname) {
+                showNicknameOnboardingDialog();
+            } else {
+                showPendingShareTargetDialog();
+            }
+            refreshRooms(false);
+            return;
         }
 
         if (pendingRoomToken != null && !pendingRoomToken.isEmpty()) {
@@ -699,7 +719,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                                 chatView.setSelfMentionNames(authState.selfMentionNames());
                                 dialog.dismiss();
                                 Toast.makeText(MainActivity.this, "称呼已保存：" + res.nickname, Toast.LENGTH_SHORT).show();
-                                tryApplySingleRoomLanding();
+                                if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
+                                    showPendingShareTargetDialog();
+                                } else {
+                                    tryApplySingleRoomLanding();
+                                }
                             } else {
                                 okBtn.setEnabled(true);
                                 okBtn.setText("保存并进入");
@@ -864,7 +888,18 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     cachedRooms.clear();
                     cachedRooms.addAll(rooms);
                     renderRoomList();
-                    tryApplySingleRoomLanding();
+                    if (activeShareTargetDialog != null && activeShareTargetDialog.isShowing()) {
+                        activeShareTargetDialog.updateRooms(cachedRooms, ApiClient.getPinnedRoomOrder(MainActivity.this));
+                    }
+                    if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
+                        if (activeShareTargetDialog == null || !activeShareTargetDialog.isShowing()) {
+                            if (authState.authenticated && (authState.isAdmin || !authState.needNickname)) {
+                                showPendingShareTargetDialog();
+                            }
+                        }
+                    } else {
+                        tryApplySingleRoomLanding();
+                    }
                     if (showToast) {
                         Toast.makeText(MainActivity.this, "会话列表已刷新", Toast.LENGTH_SHORT).show();
                     }
@@ -1353,6 +1388,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (handlePossibleIncomingShare(intent)) {
+            return;
+        }
         String token = extractTokenFromIntent(intent);
         if (!token.isEmpty()) {
             if (authState.authenticated) {
@@ -1361,6 +1399,233 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 pendingRoomToken = token;
             }
         }
+    }
+
+    private boolean handlePossibleIncomingShare(Intent intent) {
+        IncomingShareHelper.RawShareRequest raw = IncomingShareHelper.extractFromIntent(intent);
+        if (raw == null || raw.isEmpty()) {
+            return false;
+        }
+        IncomingShareHelper.clearConsumedShareIntent(intent);
+        if (stagingIncomingShare) {
+            Toast.makeText(this, "正在准备分享内容，请稍候...", Toast.LENGTH_SHORT).show();
+            return true;
+        }
+        stagingIncomingShare = true;
+        Toast.makeText(this, "正在读取分享内容...", Toast.LENGTH_SHORT).show();
+        ioPool.execute(() -> {
+            IncomingShareHelper.StagedSharePayload staged =
+                    IncomingShareHelper.stageIncomingShare(getApplicationContext(), raw);
+            uiHandler.post(() -> {
+                stagingIncomingShare = false;
+                if (isFinishing() || isDestroyed()) {
+                    IncomingShareHelper.cleanupStagedPayload(staged);
+                    return;
+                }
+                if (staged == null || staged.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "无法读取分享的文件内容，请重试", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                replacePendingSharePayload(staged);
+                if (staged.getSkippedCount() > 0) {
+                    Toast.makeText(
+                            MainActivity.this,
+                            "已忽略 " + staged.getSkippedCount() + " 个不可读取的文件",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                }
+                if (authState.authenticated) {
+                    if (!authState.isAdmin && authState.needNickname) {
+                        showNicknameOnboardingDialog();
+                    } else {
+                        showPendingShareTargetDialog();
+                        if (cachedRooms.isEmpty()) {
+                            refreshRooms(false);
+                        }
+                    }
+                } else if (authBootstrapped) {
+                    Toast.makeText(MainActivity.this, "请先登录舰桥，登录后自动继续发送", Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+        return true;
+    }
+
+    private void replacePendingSharePayload(IncomingShareHelper.StagedSharePayload next) {
+        IncomingShareHelper.StagedSharePayload old = pendingSharePayload;
+        pendingSharePayload = next;
+        if (old != null && old != next) {
+            IncomingShareHelper.cleanupStagedPayload(old);
+        }
+    }
+
+    private void dismissShareTargetDialogOnly() {
+        if (activeShareTargetDialog != null) {
+            activeShareTargetDialog.dismissCompleted();
+            activeShareTargetDialog = null;
+        }
+    }
+
+    private void showPendingShareTargetDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        IncomingShareHelper.StagedSharePayload payload = pendingSharePayload;
+        if (payload == null || payload.isEmpty()) return;
+
+        dismissShareTargetDialogOnly();
+        ShareTargetDialog dlg = new ShareTargetDialog(
+                this,
+                theme,
+                payload,
+                cachedRooms,
+                ApiClient.getPinnedRoomOrder(this),
+                new ShareTargetDialog.Listener() {
+                    @Override
+                    public void onConfirmSend(Models.RoomInfo room) {
+                        sendPendingShareToRoom(room);
+                    }
+
+                    @Override
+                    public void onRequestRefreshRooms() {
+                        refreshRooms(true);
+                    }
+
+                    @Override
+                    public void onCancelled() {
+                        activeShareTargetDialog = null;
+                        IncomingShareHelper.StagedSharePayload toClean = pendingSharePayload;
+                        pendingSharePayload = null;
+                        if (toClean != null) {
+                            ioPool.execute(() -> IncomingShareHelper.cleanupStagedPayload(toClean));
+                        }
+                    }
+                }
+        );
+        activeShareTargetDialog = dlg;
+        dlg.show();
+    }
+
+    private void sendPendingShareToRoom(Models.RoomInfo targetRoom) {
+        IncomingShareHelper.StagedSharePayload payload = pendingSharePayload;
+        if (targetRoom == null || targetRoom.token == null || targetRoom.token.isEmpty()
+                || payload == null || payload.isEmpty()) {
+            dismissShareTargetDialogOnly();
+            return;
+        }
+
+        final String roomToken = targetRoom.token;
+        final String roomName = targetRoom.displayName();
+        final int totalItems = payload.totalSendItemCount();
+
+        ioPool.execute(() -> {
+            int sentCount = 0;
+            int failCount = 0;
+            String lastError = "";
+            Models.ChatMessage lastSentMsg = null;
+
+            List<IncomingShareHelper.StagedShareFile> files = payload.getFiles();
+            for (int i = 0; i < files.size(); i++) {
+                final int step = i + 1;
+                uiHandler.post(() -> {
+                    if (activeShareTargetDialog != null && activeShareTargetDialog.isShowing()) {
+                        String tip = totalItems > 1
+                                ? ("正在发送 (" + step + "/" + totalItems + ")...")
+                                : "正在发送文件...";
+                        activeShareTargetDialog.setSendingState(true, tip);
+                    }
+                });
+                IncomingShareHelper.StagedShareFile sf = files.get(i);
+                try {
+                    Models.ChatMessage sent = ApiClient.sendFileMessage(
+                            MainActivity.this,
+                            roomToken,
+                            sf.getDisplayName(),
+                            sf.getMimeType(),
+                            sf.getFile(),
+                            authState.isAdmin
+                    );
+                    sentCount++;
+                    if (sent != null) lastSentMsg = sent;
+                } catch (ApiClient.AuthExpiredException e) {
+                    uiHandler.post(() -> {
+                        dismissShareTargetDialogOnly();
+                        handleAuthExpired(e.getMessage());
+                        Toast.makeText(MainActivity.this, "登录后将自动继续发送", Toast.LENGTH_LONG).show();
+                    });
+                    return;
+                } catch (Throwable e) {
+                    failCount++;
+                    lastError = e.getMessage() != null ? e.getMessage() : "网络异常";
+                }
+            }
+
+            String text = payload.getSharedText();
+            if (text != null && !text.trim().isEmpty()) {
+                final int step = files.size() + 1;
+                uiHandler.post(() -> {
+                    if (activeShareTargetDialog != null && activeShareTargetDialog.isShowing()) {
+                        String tip = totalItems > 1
+                                ? ("正在发送 (" + step + "/" + totalItems + ")...")
+                                : "正在发送文本...";
+                        activeShareTargetDialog.setSendingState(true, tip);
+                    }
+                });
+                try {
+                    Models.ChatMessage sent = ApiClient.sendTextMessage(
+                            MainActivity.this,
+                            roomToken,
+                            text.trim(),
+                            authState.isAdmin
+                    );
+                    sentCount++;
+                    if (sent != null) lastSentMsg = sent;
+                } catch (ApiClient.AuthExpiredException e) {
+                    uiHandler.post(() -> {
+                        dismissShareTargetDialogOnly();
+                        handleAuthExpired(e.getMessage());
+                        Toast.makeText(MainActivity.this, "登录后将自动继续发送", Toast.LENGTH_LONG).show();
+                    });
+                    return;
+                } catch (Throwable e) {
+                    failCount++;
+                    lastError = e.getMessage() != null ? e.getMessage() : "网络异常";
+                }
+            }
+
+            IncomingShareHelper.cleanupStagedPayload(payload);
+            final int finalSent = sentCount;
+            final int finalFail = failCount;
+            final String finalErr = lastError;
+            final Models.ChatMessage finalLastMsg = lastSentMsg;
+
+            uiHandler.post(() -> {
+                pendingSharePayload = null;
+                dismissShareTargetDialogOnly();
+                if (isFinishing() || isDestroyed()) return;
+
+                if (finalLastMsg != null) {
+                    applySentMessageToCachedRooms(roomToken, finalLastMsg);
+                }
+                if (finalSent > 0) {
+                    openRoom(roomToken, targetRoom.displayName(), targetRoom.customerPhone);
+                }
+
+                if (finalFail == 0 && finalSent > 0) {
+                    Toast.makeText(MainActivity.this, "已发送至 " + roomName, Toast.LENGTH_SHORT).show();
+                } else if (finalSent > 0) {
+                    Toast.makeText(
+                            MainActivity.this,
+                            "已发送 " + finalSent + " 项，失败 " + finalFail + " 项：" + finalErr,
+                            Toast.LENGTH_LONG
+                    ).show();
+                } else {
+                    Toast.makeText(
+                            MainActivity.this,
+                            "发送失败：" + (finalErr.isEmpty() ? "请稍后重试" : finalErr),
+                            Toast.LENGTH_LONG
+                    ).show();
+                }
+            });
+        });
     }
 
     private String extractTokenFromIntent(Intent intent) {
@@ -1490,6 +1755,12 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     @Override
     protected void onDestroy() {
         dismissRoomMembersDialog();
+        dismissShareTargetDialogOnly();
+        IncomingShareHelper.StagedSharePayload leftover = pendingSharePayload;
+        pendingSharePayload = null;
+        if (leftover != null) {
+            IncomingShareHelper.cleanupStagedPayload(leftover);
+        }
         uiHandler.removeCallbacksAndMessages(null);
         sseClient.stop();
         chatView.destroy();
