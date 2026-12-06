@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "cn.aibbm.webchat"
+    namespace = "cn.aibbm.jianqiao"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "cn.aibbm.webchat"
+        applicationId = "cn.aibbm.jianqiao"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "2.4.11"
+        versionCode = 22
+        versionName = "2.5.0"
     }
 
     buildFeatures {
