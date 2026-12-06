@@ -572,7 +572,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             if (!localRooms.isEmpty()) {
                 cachedRooms.clear();
                 cachedRooms.addAll(localRooms);
-                renderRoomList();
+                // Do not reconcile system notifications against potentially stale offline cache;
+                // refreshRooms() right below will reconcile once authoritative server state arrives.
+                renderRoomList(false);
             }
         }
 
@@ -925,6 +927,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void handleAuthExpired(String message) {
         if (isFinishing() || isDestroyed()) return;
         ApiClient.clearSession(this);
+        ChatPushService.cancelAllMessageNotifications(getApplicationContext());
         ioPool.execute(() -> {
             cacheDb.clearAll();
             LocalCacheDb.clearOutboxDir(getApplicationContext());
@@ -963,6 +966,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 .setMessage("确定要退出当前账号吗？")
                 .setPositiveButton("退出", (d, w) -> {
                     boolean wasAdmin = authState.isAdmin;
+                    ChatPushService.cancelAllMessageNotifications(getApplicationContext());
                     ioPool.execute(() -> {
                         ApiClient.logout(MainActivity.this, wasAdmin);
                         cacheDb.clearAll();
@@ -974,6 +978,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                             cachedRooms.clear();
                             selectBottomTab(BOTTOM_TAB_MESSAGES);
                             PushKeepAliveJobService.cancel(getApplicationContext());
+                            ChatPushService.cancelAllMessageNotifications(getApplicationContext());
                             ChatPushService.startOrReconnect(getApplicationContext(), true);
                             showLoginScreen();
                         });
@@ -1055,6 +1060,10 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     }
 
     private void renderRoomList() {
+        renderRoomList(true);
+    }
+
+    private void renderRoomList(boolean reconcileNotifications) {
         List<String> pinnedOrder = ApiClient.getPinnedRoomOrder(this);
         roomListView.setSelfMentionNames(authState.selfMentionNames());
         roomListView.updateRooms(cachedRooms, pinnedOrder);
@@ -1064,6 +1073,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             navMsgBadge.setVisibility(View.VISIBLE);
         } else {
             navMsgBadge.setVisibility(View.GONE);
+        }
+        if (reconcileNotifications) {
+            ChatPushService.reconcileRoomNotifications(this, cachedRooms);
         }
     }
 
@@ -1086,6 +1098,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (roomToken == null || roomToken.isEmpty()) return;
         inChatScreen = true;
         AppState.activeRoomToken = roomToken;
+        ChatPushService.cancelRoomNotification(this, roomToken);
 
         String title = titleHint;
         String subtitle = subtitleHint;
@@ -1422,6 +1435,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void markRoomReadAsync(String roomToken, long lastReadMsgId) {
         if (roomToken == null || roomToken.isEmpty() || lastReadMsgId <= 0L) return;
+        ChatPushService.cancelRoomNotification(this, roomToken);
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
                 r.applyReadMonotonic(lastReadMsgId, 0);
@@ -1434,6 +1448,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             if (synced != null && synced.ok) {
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
+                    if (synced.unreadCount <= 0) {
+                        ChatPushService.cancelRoomNotification(MainActivity.this, roomToken);
+                    }
                     for (Models.RoomInfo r : cachedRooms) {
                         if (roomToken.equals(r.token)) {
                             if (r.applyReadMonotonic(synced.lastReadMsgId, synced.unreadCount)) {
@@ -1749,6 +1766,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     @Override
     public void onReadEvent(String roomToken, long lastReadMsgId, int unreadCount) {
         if (isFinishing() || isDestroyed()) return;
+        if (unreadCount <= 0 && roomToken != null && !roomToken.isEmpty()) {
+            ChatPushService.cancelRoomNotification(this, roomToken);
+        }
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
                 if (r.applyReadMonotonic(lastReadMsgId, unreadCount)) {
@@ -2065,6 +2085,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             sseClient.start(authState.isAdmin);
             refreshRooms(false);
             if (inChatScreen && !chatView.getRoomToken().isEmpty()) {
+                ChatPushService.cancelRoomNotification(this, chatView.getRoomToken());
                 syncRoomMessagesIncremental(chatView.getRoomToken(), false);
             }
             configView.refreshDynamicStatuses();

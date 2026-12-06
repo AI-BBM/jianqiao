@@ -13,6 +13,7 @@ import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.service.notification.StatusBarNotification;
 
 import org.json.JSONObject;
 
@@ -21,15 +22,16 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class ChatPushService extends Service {
     public static final String ACTION_START = "cn.aibbm.jianqiao.ACTION_START";
     public static final String ACTION_RECONNECT = "cn.aibbm.jianqiao.ACTION_RECONNECT";
 
-    private static final String CHANNEL_SERVICE = "webchat_service_v2";
-    private static final String CHANNEL_MESSAGES = "webchat_messages";
-    private static final int FOREGROUND_NOTIF_ID = 1001;
+    private static final String CHANNEL_SERVICE = NotificationSyncHelper.CHANNEL_SERVICE;
+    private static final String CHANNEL_MESSAGES = NotificationSyncHelper.CHANNEL_MESSAGES;
+    private static final int FOREGROUND_NOTIF_ID = NotificationSyncHelper.FOREGROUND_NOTIF_ID;
 
     private volatile boolean running = false;
     private volatile boolean immediateReconnect = false;
@@ -54,6 +56,66 @@ public final class ChatPushService extends Service {
             }
         } catch (Throwable ignored) {
             // Safely handle Android 12+ ForegroundServiceStartNotAllowedException
+        }
+    }
+
+    /**
+     * Cancels the system status-bar message notification associated with [roomToken].
+     * Never touches [FOREGROUND_NOTIF_ID].
+     */
+    public static void cancelRoomNotification(Context ctx, String roomToken) {
+        if (ctx == null) return;
+        int notifId = NotificationSyncHelper.notificationIdForRoom(roomToken);
+        if (notifId < NotificationSyncHelper.MESSAGE_NOTIF_ID_MIN || notifId == FOREGROUND_NOTIF_ID) {
+            return;
+        }
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(notifId);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Cancels all active chat message notifications while strictly preserving the foreground
+     * keep-alive service notification (FOREGROUND_NOTIF_ID = 1001 / CHANNEL_SERVICE).
+     * Never calls NotificationManager.cancelAll().
+     */
+    public static void cancelAllMessageNotifications(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getApplicationContext()
+                    .getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            StatusBarNotification[] active = nm.getActiveNotifications();
+            if (active == null || active.length == 0) return;
+            for (StatusBarNotification sbn : active) {
+                if (sbn == null) continue;
+                int id = sbn.getId();
+                Notification notif = sbn.getNotification();
+                String channelId = notif != null ? notif.getChannelId() : null;
+                if (NotificationSyncHelper.isMessageNotification(id, channelId)) {
+                    nm.cancel(sbn.getTag(), id);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Reconciles active message notifications against the synced room list:
+     * cancels notifications for all rooms with zero unread count, and when total unread is 0
+     * sweeps any orphaned message notifications (e.g. archived/removed rooms).
+     */
+    public static void reconcileRoomNotifications(Context ctx, List<Models.RoomInfo> rooms) {
+        if (ctx == null || rooms == null || rooms.isEmpty()) return;
+        List<String> toCancel = NotificationSyncHelper.roomsToCancelOnSync(rooms);
+        for (String roomToken : toCancel) {
+            cancelRoomNotification(ctx, roomToken);
+        }
+        if (NotificationSyncHelper.shouldCancelAllMessageNotifications(rooms)) {
+            cancelAllMessageNotifications(ctx);
         }
     }
 
@@ -288,16 +350,20 @@ public final class ChatPushService extends Service {
 
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
+                String eventType = "message";
                 StringBuilder dataBuf = new StringBuilder();
                 while (running && (line = br.readLine()) != null) {
                     if (line.isEmpty()) {
                         if (dataBuf.length() > 0) {
-                            handleEventJSON(dataBuf.toString(), isAdmin, myStaffName, myUserID);
+                            handleEventJSON(eventType, dataBuf.toString(), isAdmin, myStaffName, myUserID);
                             dataBuf.setLength(0);
                         }
+                        eventType = "message";
                         continue;
                     }
-                    if (line.startsWith("data:")) {
+                    if (line.startsWith("event:")) {
+                        eventType = line.substring(6).trim();
+                    } else if (line.startsWith("data:")) {
                         if (dataBuf.length() > 0) dataBuf.append('\n');
                         dataBuf.append(line.substring(5).trim());
                     }
@@ -311,8 +377,17 @@ public final class ChatPushService extends Service {
         }
     }
 
-    private void handleEventJSON(String raw, boolean isAdmin, String myStaffName, String myUserID) {
+    private void handleEventJSON(String eventType, String raw, boolean isAdmin, String myStaffName, String myUserID) {
         try {
+            String cancelRoomToken = NotificationSyncHelper.parseReadEventRoomToCancel(eventType, raw);
+            if (!cancelRoomToken.isEmpty()) {
+                cancelRoomNotification(this, cancelRoomToken);
+                return;
+            }
+            if ("read".equalsIgnoreCase(eventType) || "presence".equalsIgnoreCase(eventType)) {
+                return;
+            }
+
             JSONObject ev = new JSONObject(raw);
             String roomToken = ev.optString("room_token", "");
             String roomName = ev.optString("room_name", "舰桥");
@@ -356,6 +431,10 @@ public final class ChatPushService extends Service {
     private void postMessageNotification(String roomToken, String roomName, String senderName, String body) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
+        int notifId = NotificationSyncHelper.notificationIdForRoom(roomToken);
+        if (notifId < NotificationSyncHelper.MESSAGE_NOTIF_ID_MIN || notifId == FOREGROUND_NOTIF_ID) {
+            return;
+        }
 
         PowerManager.WakeLock wakeLock = null;
         try {
@@ -372,7 +451,6 @@ public final class ChatPushService extends Service {
             openIntent.putExtra(AppState.EXTRA_TARGET_URL, AppState.BASE_URL + "/r/" + roomToken);
             openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
 
-            int notifId = (Math.abs(roomToken.hashCode()) % 100000) + 2000;
             PendingIntent pi = PendingIntent.getActivity(
                     this, notifId, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
             );
