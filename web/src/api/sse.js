@@ -2,7 +2,7 @@
  * Reconnecting SSE client supporting global (`/api/admin/events`, `/api/users/events`)
  * and single-room (`/api/rooms/{token}/events`) streams.
  */
-export function createSseManager({ onMessage, onRead, onStatusChange }) {
+export function createSseManager({ onMessage, onRead, onPresence, onStatusChange }) {
   let es = null;
   let currentUrl = '';
   let reconnectTimer = null;
@@ -66,8 +66,16 @@ export function createSseManager({ onMessage, onRead, onStatusChange }) {
       } catch {}
     };
 
+    const handlePresenceEvent = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        onPresence?.(parsed);
+      } catch {}
+    };
+
     es.addEventListener('message', handleMessageEvent);
     es.addEventListener('read', handleReadEvent);
+    es.addEventListener('presence', handlePresenceEvent);
 
     es.onerror = () => {
       onStatusChange?.('reconnecting');
