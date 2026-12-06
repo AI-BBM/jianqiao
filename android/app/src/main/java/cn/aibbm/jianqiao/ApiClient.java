@@ -40,9 +40,30 @@ public final class ApiClient {
     private static final String KEY_USER_SESSION = "user_session_token";
     private static final String KEY_USER_PHONE_MASKED = "user_phone_masked";
     private static final String KEY_USER_NICKNAME = "user_nickname";
+    private static final String KEY_CACHED_AUTH_VALID = "cached_auth_valid_v1";
+    private static final String KEY_CACHED_AUTH_IS_ADMIN = "cached_auth_is_admin_v1";
+    private static final String KEY_CACHED_AUTH_STAFF_NAME = "cached_auth_staff_name_v1";
+    private static final String KEY_CACHED_AUTH_USER_ID = "cached_auth_user_id_v1";
+    private static final String KEY_CACHED_AUTH_NICKNAME = "cached_auth_nickname_v1";
+    private static final String KEY_CACHED_AUTH_PHONE_MASKED = "cached_auth_phone_masked_v1";
+    private static final String KEY_CACHED_AUTH_NEED_NICKNAME = "cached_auth_need_nickname_v1";
     private static final String KEY_PINNED_ROOMS = "pinned_rooms";
     private static final String KEY_PINNED_ROOMS_ORDERED = "pinned_rooms_ordered_v2";
     private static final String USER_AGENT = "WebChatAndroid/2.0";
+    private static final int TEXT_SEND_CONNECT_TIMEOUT_MS = 8000;
+    private static final int TEXT_SEND_READ_TIMEOUT_MS = 12000;
+    private static final int AUTH_CHECK_CONNECT_TIMEOUT_MS = 6000;
+    private static final int AUTH_CHECK_READ_TIMEOUT_MS = 8000;
+
+    public static final class AuthFetchResult {
+        public final Models.AuthState state;
+        public final LocalSyncPolicy.AuthBootDecision decision;
+
+        public AuthFetchResult(Models.AuthState state, LocalSyncPolicy.AuthBootDecision decision) {
+            this.state = state != null ? state : new Models.AuthState();
+            this.decision = decision != null ? decision : LocalSyncPolicy.AuthBootDecision.UNAUTHENTICATED;
+        }
+    }
 
     public static final class AuthExpiredException extends IOException {
         public AuthExpiredException(String msg) {
@@ -307,7 +328,46 @@ public final class ApiClient {
                 .remove(KEY_USER_SESSION)
                 .remove(KEY_USER_PHONE_MASKED)
                 .remove(KEY_USER_NICKNAME)
+                .remove(KEY_CACHED_AUTH_VALID)
+                .remove(KEY_CACHED_AUTH_IS_ADMIN)
+                .remove(KEY_CACHED_AUTH_STAFF_NAME)
+                .remove(KEY_CACHED_AUTH_USER_ID)
+                .remove(KEY_CACHED_AUTH_NICKNAME)
+                .remove(KEY_CACHED_AUTH_PHONE_MASKED)
+                .remove(KEY_CACHED_AUTH_NEED_NICKNAME)
                 .apply();
+    }
+
+    public static void saveCachedAuthIdentity(Context ctx, Models.AuthState state) {
+        if (ctx == null || state == null || !state.authenticated) return;
+        ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_CACHED_AUTH_VALID, true)
+                .putBoolean(KEY_CACHED_AUTH_IS_ADMIN, state.isAdmin)
+                .putString(KEY_CACHED_AUTH_STAFF_NAME, state.staffName != null ? state.staffName : "")
+                .putString(KEY_CACHED_AUTH_USER_ID, state.userId != null ? state.userId : "")
+                .putString(KEY_CACHED_AUTH_NICKNAME, state.nickname != null ? state.nickname : "")
+                .putString(KEY_CACHED_AUTH_PHONE_MASKED, state.phoneMasked != null ? state.phoneMasked : "")
+                .putBoolean(KEY_CACHED_AUTH_NEED_NICKNAME, state.needNickname)
+                .apply();
+    }
+
+    public static Models.AuthState loadCachedAuthIdentity(Context ctx) {
+        if (ctx == null || !hasAnySession(ctx)) return null;
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!sp.getBoolean(KEY_CACHED_AUTH_VALID, false)) {
+            return null;
+        }
+        Models.AuthState st = new Models.AuthState();
+        st.authenticated = true;
+        st.offlineCached = true;
+        st.isAdmin = sp.getBoolean(KEY_CACHED_AUTH_IS_ADMIN, false);
+        st.staffName = sp.getString(KEY_CACHED_AUTH_STAFF_NAME, "");
+        st.userId = sp.getString(KEY_CACHED_AUTH_USER_ID, "");
+        st.nickname = sp.getString(KEY_CACHED_AUTH_NICKNAME, "");
+        st.phoneMasked = sp.getString(KEY_CACHED_AUTH_PHONE_MASKED, "");
+        st.needNickname = sp.getBoolean(KEY_CACHED_AUTH_NEED_NICKNAME, false);
+        return st;
     }
 
     public static String getAdminSessionToken(Context ctx) {
@@ -408,35 +468,63 @@ public final class ApiClient {
     }
 
     public static Models.AuthState fetchAuthState(Context ctx) {
+        return fetchAuthStateDetailed(ctx).state;
+    }
+
+    public static AuthFetchResult fetchAuthStateDetailed(Context ctx) {
         Models.AuthState state = new Models.AuthState();
         String adminTok = getAdminSessionToken(ctx);
         String userTok = getUserSessionToken(ctx);
         if (adminTok.isEmpty() && userTok.isEmpty()) {
-            return state;
+            return new AuthFetchResult(state, LocalSyncPolicy.AuthBootDecision.UNAUTHENTICATED);
         }
 
+        int lastHttpCode = 0;
+
         if (!adminTok.isEmpty()) {
-            HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/admin/me", null);
+            HttpResult res = requestJson(
+                    ctx,
+                    "GET",
+                    AppState.BASE_URL + "/api/admin/me",
+                    null,
+                    AUTH_CHECK_CONNECT_TIMEOUT_MS,
+                    AUTH_CHECK_READ_TIMEOUT_MS
+            );
+            lastHttpCode = res.code;
             if (res.isOk()) {
                 try {
                     JSONObject obj = new JSONObject(res.body);
                     if (obj.optBoolean("authenticated", false)) {
                         state.authenticated = true;
+                        state.offlineCached = false;
                         state.isAdmin = true;
                         state.staffName = obj.optString("staff_name", "");
-                        return state;
+                        saveCachedAuthIdentity(ctx, state);
+                        return new AuthFetchResult(state, LocalSyncPolicy.AuthBootDecision.ONLINE_OK);
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                    // Non-JSON 200 (e.g. Wi-Fi captive portal HTML) must not be treated as 401 expiry
+                    lastHttpCode = 0;
+                }
             }
         }
 
         if (!userTok.isEmpty()) {
-            HttpResult res = requestJson(ctx, "GET", AppState.BASE_URL + "/api/users/me", null);
+            HttpResult res = requestJson(
+                    ctx,
+                    "GET",
+                    AppState.BASE_URL + "/api/users/me",
+                    null,
+                    AUTH_CHECK_CONNECT_TIMEOUT_MS,
+                    AUTH_CHECK_READ_TIMEOUT_MS
+            );
+            lastHttpCode = res.code;
             if (res.isOk()) {
                 try {
                     JSONObject obj = new JSONObject(res.body);
                     if (obj.optBoolean("authenticated", false)) {
                         state.authenticated = true;
+                        state.offlineCached = false;
                         state.isAdmin = false;
                         state.needNickname = obj.optBoolean("need_nickname", false);
                         JSONObject user = obj.optJSONObject("user");
@@ -450,13 +538,28 @@ public final class ApiClient {
                         if (rooms != null) {
                             state.userRooms.addAll(Models.parseRoomsArray(rooms));
                         }
-                        return state;
+                        saveCachedAuthIdentity(ctx, state);
+                        return new AuthFetchResult(state, LocalSyncPolicy.AuthBootDecision.ONLINE_OK);
                     }
-                } catch (Exception ignored) {}
+                } catch (Exception ignored) {
+                    // Non-JSON 200 (e.g. Wi-Fi captive portal HTML) must not be treated as 401 expiry
+                    lastHttpCode = 0;
+                }
             }
         }
 
-        return state;
+        Models.AuthState cached = loadCachedAuthIdentity(ctx);
+        LocalSyncPolicy.AuthBootDecision decision = LocalSyncPolicy.resolveAuthBootDecision(
+                true,
+                lastHttpCode,
+                false,
+                cached != null
+        );
+        if (decision == LocalSyncPolicy.AuthBootDecision.OFFLINE_CACHE_OK && cached != null) {
+            cached.offlineCached = true;
+            return new AuthFetchResult(cached, decision);
+        }
+        return new AuthFetchResult(state, decision);
     }
 
     public static HttpResult adminLogin(Context ctx, String staffName, String password) throws Exception {
@@ -550,6 +653,7 @@ public final class ApiClient {
                         .putString(KEY_USER_NICKNAME, parsed.authState.nickname)
                         .apply();
             }
+            saveCachedAuthIdentity(ctx, parsed.authState);
         }
         return parsed;
     }
@@ -566,6 +670,8 @@ public final class ApiClient {
             ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
                     .putString(KEY_USER_NICKNAME, savedName)
+                    .putString(KEY_CACHED_AUTH_NICKNAME, savedName)
+                    .putBoolean(KEY_CACHED_AUTH_NEED_NICKNAME, false)
                     .apply();
         }
         return parsed;
@@ -740,7 +846,14 @@ public final class ApiClient {
         if (asStaff) {
             payload.put("as_staff", true);
         }
-        HttpResult res = requestJson(ctx, "POST", AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages", payload.toString());
+        HttpResult res = requestJson(
+                ctx,
+                "POST",
+                AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages",
+                payload.toString(),
+                TEXT_SEND_CONNECT_TIMEOUT_MS,
+                TEXT_SEND_READ_TIMEOUT_MS
+        );
         if (res.code == 401) {
             throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
         }
@@ -776,7 +889,7 @@ public final class ApiClient {
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(15000);
+            conn.setConnectTimeout(10000);
             conn.setReadTimeout(90000);
             conn.setDoOutput(true);
             conn.setFixedLengthStreamingMode(totalLen);
@@ -899,12 +1012,23 @@ public final class ApiClient {
     }
 
     private static HttpResult requestJson(Context ctx, String method, String urlStr, String jsonBody) {
+        return requestJson(ctx, method, urlStr, jsonBody, 12000, 20000);
+    }
+
+    private static HttpResult requestJson(
+            Context ctx,
+            String method,
+            String urlStr,
+            String jsonBody,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod(method);
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(20000);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("User-Agent", USER_AGENT);
             applyAuthHeaders(ctx, conn);
@@ -924,7 +1048,8 @@ public final class ApiClient {
             String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             return new HttpResult(code, body);
         } catch (Exception e) {
-            return new HttpResult(0, "{\"error\":\"" + e.getMessage() + "\"}");
+            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            return new HttpResult(0, "{\"error\":" + JSONObject.quote(msg) + "}");
         } finally {
             if (conn != null) conn.disconnect();
         }

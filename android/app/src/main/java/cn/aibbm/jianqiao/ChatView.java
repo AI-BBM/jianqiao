@@ -30,9 +30,11 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -51,6 +53,7 @@ public final class ChatView extends LinearLayout {
         void onSendText(String text);
         void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
+        void onFailedMessageClick(Models.ChatMessage msg);
     }
 
     private static final class RoundedOutlineProvider extends ViewOutlineProvider {
@@ -903,7 +906,16 @@ public final class ChatView extends LinearLayout {
     }
 
     public void appendOrUpdateMessage(Models.ChatMessage msg, boolean forceScrollToBottom) {
-        if (msg == null) return;
+        mergeIncomingSseMessage(msg, forceScrollToBottom);
+    }
+
+    public ChatSendStateHelper.MergeIncomingResult mergeIncomingSseMessage(
+            Models.ChatMessage msg,
+            boolean forceScrollToBottom
+    ) {
+        if (msg == null) {
+            return new ChatSendStateHelper.MergeIncomingResult(new ArrayList<>(messages), null, null, false);
+        }
         boolean wasAtBottom = ChatAutoScrollPolicy.resolveEffectiveAtBottom(
                 pinnedToBottom,
                 isCurrentlyNearBottom(),
@@ -911,17 +923,10 @@ public final class ChatView extends LinearLayout {
         );
         boolean shouldScroll = ChatAutoScrollPolicy.shouldAutoScrollOnIncoming(wasAtBottom, forceScrollToBottom);
 
-        boolean updated = false;
-        for (int i = 0; i < messages.size(); i++) {
-            if (msg.id > 0 && messages.get(i).id == msg.id) {
-                messages.set(i, msg);
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) {
-            messages.add(msg);
-        }
+        ChatSendStateHelper.MergeIncomingResult res =
+                ChatSendStateHelper.mergeIncomingServerMessage(messages, msg, isMine(msg));
+        messages.clear();
+        messages.addAll(res.getMessages());
         rebuildMentionPool();
 
         if (shouldScroll) {
@@ -932,6 +937,100 @@ public final class ChatView extends LinearLayout {
         if (shouldScroll) {
             scheduleScrollToTrueBottom();
         }
+        return res;
+    }
+
+    public void appendOptimisticMessage(Models.ChatMessage msg) {
+        if (msg == null) return;
+        messages.add(msg);
+        rebuildMentionPool();
+        pinnedToBottom = true;
+        userScrollActive = false;
+        adapter.notifyDataSetChanged();
+        scheduleScrollToTrueBottom();
+    }
+
+    public void replaceLocalMessageWithServer(String localId, Models.ChatMessage serverMsg) {
+        if (serverMsg == null) return;
+        boolean wasAtBottom = ChatAutoScrollPolicy.resolveEffectiveAtBottom(
+                pinnedToBottom,
+                isCurrentlyNearBottom(),
+                autoScrollInFlight
+        );
+        List<Models.ChatMessage> updated = ChatSendStateHelper.reconcileSendSuccess(messages, localId != null ? localId : "", serverMsg);
+        messages.clear();
+        messages.addAll(updated);
+        rebuildMentionPool();
+        adapter.notifyDataSetChanged();
+        if (wasAtBottom) {
+            pinnedToBottom = true;
+            scheduleScrollToTrueBottom();
+        }
+    }
+
+    public void markLocalMessageState(String localId, int sendState, String failReason) {
+        if (localId == null || localId.isEmpty()) return;
+        boolean changed = false;
+        for (Models.ChatMessage m : messages) {
+            if (localId.equals(m.localId)) {
+                m.sendState = sendState;
+                m.failReason = failReason != null ? failReason : "";
+                changed = true;
+                break;
+            }
+        }
+        if (changed) {
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    public void removeLocalMessage(String localId) {
+        if (localId == null || localId.isEmpty()) return;
+        boolean removed = false;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            if (localId.equals(messages.get(i).localId)) {
+                messages.remove(i);
+                removed = true;
+                break;
+            }
+        }
+        if (removed) {
+            rebuildMentionPool();
+            adapter.notifyDataSetChanged();
+        }
+    }
+
+    public void mergeServerMessages(List<Models.ChatMessage> serverList, boolean forceScrollToBottom) {
+        boolean wasAtBottom = ChatAutoScrollPolicy.resolveEffectiveAtBottom(
+                pinnedToBottom,
+                isCurrentlyNearBottom(),
+                autoScrollInFlight
+        );
+        boolean hadMessages = !messages.isEmpty();
+        List<Models.ChatMessage> merged = ChatSendStateHelper.mergeServerMessagesPreservingLocal(
+                messages,
+                serverList != null ? serverList : new ArrayList<>()
+        );
+        messages.clear();
+        messages.addAll(merged);
+        rebuildMentionPool();
+        boolean shouldScroll = forceScrollToBottom || (!hadMessages && !messages.isEmpty()) || wasAtBottom;
+        if (shouldScroll) {
+            pinnedToBottom = true;
+            userScrollActive = false;
+        }
+        adapter.notifyDataSetChanged();
+        if (shouldScroll && !messages.isEmpty()) {
+            scheduleScrollToTrueBottom();
+        }
+    }
+
+    public Models.ChatMessage findLocalMessage(String localId) {
+        if (localId == null || localId.isEmpty()) return null;
+        for (Models.ChatMessage m : messages) {
+            if (localId.equals(m.localId)) return m;
+        }
+        return null;
     }
 
     private boolean isCurrentlyNearBottom() {
@@ -1063,13 +1162,7 @@ public final class ChatView extends LinearLayout {
     }
 
     public void setSending(boolean sending) {
-        sendBtn.setEnabled(!sending);
-        plusBtn.setEnabled(!sending);
-        tileImage.setEnabled(!sending);
-        tileVideo.setEnabled(!sending);
-        tileFile.setEnabled(!sending);
-        sendBtn.setAlpha(sending ? 0.6f : 1.0f);
-        plusBtn.setAlpha(sending ? 0.5f : 1.0f);
+        // Optimistic sending (v2.5.3): never lock composer controls while messages are in flight.
     }
 
     public void clearInput() {
@@ -1080,13 +1173,11 @@ public final class ChatView extends LinearLayout {
     }
 
     public long getOldestMessageId() {
-        if (messages.isEmpty()) return 0L;
-        return messages.get(0).id;
+        return ChatSendStateHelper.extractOldestServerId(messages);
     }
 
     public long getLatestMessageId() {
-        if (messages.isEmpty()) return 0L;
-        return messages.get(messages.size() - 1).id;
+        return ChatSendStateHelper.extractLatestServerId(messages);
     }
 
     public void clearMemoryThumbCache() {
@@ -1147,6 +1238,53 @@ public final class ChatView extends LinearLayout {
             } finally {
                 synchronized (loadingUrls) {
                     loadingUrls.remove(url);
+                }
+            }
+        });
+    }
+
+    private void loadLocalThumbnailAsync(String localPath) {
+        if (localPath == null || localPath.trim().isEmpty()) return;
+        final String cacheKey = "localfile://" + localPath;
+        Bitmap cached = thumbCache.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) {
+            return;
+        }
+        synchronized (loadingUrls) {
+            if (loadingUrls.contains(cacheKey)) return;
+            loadingUrls.add(cacheKey);
+        }
+        imgPool.execute(() -> {
+            try {
+                File f = new File(localPath);
+                if (f.isFile()) {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inJustDecodeBounds = true;
+                    BitmapFactory.decodeFile(localPath, opts);
+                    int sample = 1;
+                    int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                    while (maxDim / sample > 540) {
+                        sample *= 2;
+                    }
+                    BitmapFactory.Options decOpts = new BitmapFactory.Options();
+                    decOpts.inSampleSize = sample;
+                    decOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+                    Bitmap bmp = BitmapFactory.decodeFile(localPath, decOpts);
+                    if (bmp != null) {
+                        thumbCache.put(cacheKey, bmp);
+                        mainHandler.post(() -> {
+                            boolean keepPinned = ChatAutoScrollPolicy.shouldAutoScrollOnLayoutGrow(pinnedToBottom);
+                            adapter.notifyDataSetChanged();
+                            if (keepPinned) {
+                                scheduleScrollToTrueBottom();
+                            }
+                        });
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                synchronized (loadingUrls) {
+                    loadingUrls.remove(cacheKey);
                 }
             }
         });
@@ -1456,11 +1594,37 @@ public final class ChatView extends LinearLayout {
                 metaRow.addView(atMeTv, amLp);
             }
 
+            boolean showLeftStatus = mine && msg.isLocalPendingOrFailed();
+            boolean hasTextBubble = hasText || (!hasAtt);
+            boolean hasTable = hasText && MarkdownTableParser.hasMarkdownTable(textBody);
+            boolean fullWidthText = hasTextBubble && (hasTable || MarkdownPreviewFormatter.needsFullBubbleWidth(textBody));
+
+            LinearLayout bodyHost = contentCol;
+            if (showLeftStatus) {
+                LinearLayout statusRow = new LinearLayout(ctx);
+                statusRow.setOrientation(LinearLayout.HORIZONTAL);
+                statusRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+                int statusRowWidth = fullWidthText
+                        ? ViewGroup.LayoutParams.MATCH_PARENT
+                        : ViewGroup.LayoutParams.WRAP_CONTENT;
+                contentCol.addView(statusRow, new LayoutParams(statusRowWidth, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                View indicator = buildSendStatusIndicator(ctx, msg);
+                statusRow.addView(indicator);
+
+                LinearLayout bodyHolder = new LinearLayout(ctx);
+                bodyHolder.setOrientation(LinearLayout.VERTICAL);
+                bodyHolder.setGravity(Gravity.END);
+                LayoutParams bhLp = fullWidthText
+                        ? new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        : new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                statusRow.addView(bodyHolder, bhLp);
+                bodyHost = bodyHolder;
+            }
+
             // Text bubble (only when text is present; pure image messages NEVER get wrapped in a green bubble!)
-            if (hasText || (!hasAtt)) {
-                boolean hasTable = hasText && MarkdownTableParser.hasMarkdownTable(textBody);
-                boolean fullWidth = hasTable || MarkdownPreviewFormatter.needsFullBubbleWidth(textBody);
-                int widthMode = fullWidth ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+            if (hasTextBubble) {
+                int widthMode = fullWidthText ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
 
                 LinearLayout bubble = new LinearLayout(ctx);
                 bubble.setOrientation(LinearLayout.VERTICAL);
@@ -1476,11 +1640,13 @@ public final class ChatView extends LinearLayout {
                 }
                 bubble.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 9));
                 LayoutParams bLp = new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT);
-                ChatBubbleLayoutHelper.BubbleMarginsDp bubbleMargins =
-                        ChatBubbleLayoutHelper.resolveTextBubbleMarginsDp(mine, fullWidth);
-                bLp.leftMargin = UiTheme.dp(ctx, bubbleMargins.getLeftMarginDp());
-                bLp.rightMargin = UiTheme.dp(ctx, bubbleMargins.getRightMarginDp());
-                contentCol.addView(bubble, bLp);
+                if (!showLeftStatus) {
+                    ChatBubbleLayoutHelper.BubbleMarginsDp bubbleMargins =
+                            ChatBubbleLayoutHelper.resolveTextBubbleMarginsDp(mine, fullWidthText);
+                    bLp.leftMargin = UiTheme.dp(ctx, bubbleMargins.getLeftMarginDp());
+                    bLp.rightMargin = UiTheme.dp(ctx, bubbleMargins.getRightMarginDp());
+                }
+                bodyHost.addView(bubble, bLp);
 
                 CopyTextLongClickListener copyListener = new CopyTextLongClickListener(ctx, textBody);
                 if (!hasTable) {
@@ -1544,10 +1710,13 @@ public final class ChatView extends LinearLayout {
             // Attachment rendering: clean rounded image thumbnail (NO outer green bubble) OR clean file card
             if (hasAtt) {
                 String attUrl = msg.resolvedAttachmentUrl(owner.roomToken);
+                String localPath = msg.localAttachmentPath != null ? msg.localAttachmentPath.trim() : "";
+                boolean useLocalImage = isImageAtt && attUrl.isEmpty() && !localPath.isEmpty();
                 OnClickListener openListener = new AttachmentClickListener(owner.callback, msg);
 
-                if (isImageAtt && !attUrl.isEmpty()) {
-                    Bitmap cached = owner.thumbCache.get(attUrl);
+                if (isImageAtt && (!attUrl.isEmpty() || useLocalImage)) {
+                    String cacheKey = useLocalImage ? ("localfile://" + localPath) : attUrl;
+                    Bitmap cached = owner.thumbCache.get(cacheKey);
                     int maxW = UiTheme.dp(ctx, 200);
                     int maxH = UiTheme.dp(ctx, 250);
                     int minDim = UiTheme.dp(ctx, 96);
@@ -1568,14 +1737,18 @@ public final class ChatView extends LinearLayout {
                         iv.setImageBitmap(cached);
                     } else {
                         iv.setBackgroundColor(theme.bgSecondary);
-                        owner.loadThumbnailAsync(ctx, attUrl);
+                        if (useLocalImage) {
+                            owner.loadLocalThumbnailAsync(localPath);
+                        } else {
+                            owner.loadThumbnailAsync(ctx, attUrl);
+                        }
                     }
                     imgCard.addView(iv, new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
                     if (cached == null || cached.isRecycled()) {
                         TextView loadingHint = new TextView(ctx);
-                        loadingHint.setText("图片加载中...");
+                        loadingHint.setText(useLocalImage ? "正在准备图片..." : "图片加载中...");
                         loadingHint.setTextSize(11);
                         loadingHint.setTextColor(theme.textMuted);
                         loadingHint.setGravity(Gravity.CENTER);
@@ -1587,7 +1760,7 @@ public final class ChatView extends LinearLayout {
 
                     LayoutParams icLp = new LayoutParams(dims[0], dims[1]);
                     if (hasText) icLp.topMargin = UiTheme.dp(ctx, 6);
-                    contentCol.addView(imgCard, icLp);
+                    bodyHost.addView(imgCard, icLp);
                 } else {
                     // Clean non-image file / video card
                     LinearLayout fileCard = new LinearLayout(ctx);
@@ -1633,34 +1806,77 @@ public final class ChatView extends LinearLayout {
                     infoCol.addView(fnTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
                     String sizeStr = Models.formatFileSize(msg.attachmentSize);
+                    String actionHint = msg.isSending() ? "正在发送..." : (msg.isFailed() ? "发送失败" : "点击预览");
                     TextView hintTv = new TextView(ctx);
-                    hintTv.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + "点击预览");
+                    hintTv.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + actionHint);
                     hintTv.setTextSize(11);
-                    hintTv.setTextColor(theme.textSecondary);
+                    hintTv.setTextColor(msg.isFailed() ? Color.parseColor("#FA5151") : theme.textSecondary);
                     LayoutParams htLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     htLp.topMargin = UiTheme.dp(ctx, 2);
                     infoCol.addView(hintTv, htLp);
 
                     LayoutParams fcLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     if (hasText) fcLp.topMargin = UiTheme.dp(ctx, 6);
-                    ChatBubbleLayoutHelper.BubbleMarginsDp fileMargins =
-                            ChatBubbleLayoutHelper.resolveFileCardMarginsDp(mine);
-                    fcLp.leftMargin = UiTheme.dp(ctx, fileMargins.getLeftMarginDp());
-                    fcLp.rightMargin = UiTheme.dp(ctx, fileMargins.getRightMarginDp());
-                    contentCol.addView(fileCard, fcLp);
+                    if (!showLeftStatus) {
+                        ChatBubbleLayoutHelper.BubbleMarginsDp fileMargins =
+                                ChatBubbleLayoutHelper.resolveFileCardMarginsDp(mine);
+                        fcLp.leftMargin = UiTheme.dp(ctx, fileMargins.getLeftMarginDp());
+                        fcLp.rightMargin = UiTheme.dp(ctx, fileMargins.getRightMarginDp());
+                    }
+                    bodyHost.addView(fileCard, fcLp);
                 }
             }
 
-            // Subtle "引用回复" action below message
-            TextView quoteBtn = new TextView(ctx);
-            quoteBtn.setText("引用回复");
-            quoteBtn.setTextSize(12);
-            quoteBtn.setTextColor(theme.textMuted);
-            quoteBtn.setPadding(UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2));
-            quoteBtn.setOnClickListener(new QuoteClickListener(owner, msg));
-            contentCol.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            // Subtle "引用回复" action below delivered messages only
+            if (!msg.isLocalPendingOrFailed()) {
+                TextView quoteBtn = new TextView(ctx);
+                quoteBtn.setText("引用回复");
+                quoteBtn.setTextSize(12);
+                quoteBtn.setTextColor(theme.textMuted);
+                quoteBtn.setPadding(UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2));
+                quoteBtn.setOnClickListener(new QuoteClickListener(owner, msg));
+                contentCol.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
 
             return row;
+        }
+
+        private View buildSendStatusIndicator(Context ctx, Models.ChatMessage msg) {
+            if (msg.isSending()) {
+                ProgressBar pb = new ProgressBar(ctx);
+                pb.setIndeterminate(true);
+                int sz = UiTheme.dp(ctx, 18);
+                LayoutParams lp = new LayoutParams(sz, sz);
+                lp.rightMargin = UiTheme.dp(ctx, 8);
+                pb.setLayoutParams(lp);
+                pb.setContentDescription("正在发送");
+                return pb;
+            }
+            // WeChat-style red circle exclamation icon (#FA5151) with >= 36dp clickable hit target
+            FrameLayout hitArea = new FrameLayout(ctx);
+            int hitSz = UiTheme.dp(ctx, 36);
+            LayoutParams hLp = new LayoutParams(hitSz, hitSz);
+            hLp.rightMargin = UiTheme.dp(ctx, 2);
+            hitArea.setLayoutParams(hLp);
+            hitArea.setContentDescription("发送失败，点击重新发送或删除");
+            hitArea.setOnClickListener(v -> {
+                if (owner.callback != null) {
+                    owner.callback.onFailedMessageClick(msg);
+                }
+            });
+
+            TextView badge = new TextView(ctx);
+            badge.setText("!");
+            badge.setTextSize(13);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setTextColor(Color.WHITE);
+            badge.setGravity(Gravity.CENTER);
+            int circleSz = UiTheme.dp(ctx, 22);
+            badge.setBackground(UiTheme.rounded(Color.parseColor("#FA5151"), circleSz / 2));
+            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(circleSz, circleSz);
+            bLp.gravity = Gravity.CENTER;
+            hitArea.addView(badge, bLp);
+            return hitArea;
         }
     }
 }

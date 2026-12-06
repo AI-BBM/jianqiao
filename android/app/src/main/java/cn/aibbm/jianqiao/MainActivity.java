@@ -32,7 +32,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,7 +48,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private static final int BOTTOM_TAB_CONFIG = 1;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService ioPool = Executors.newFixedThreadPool(3);
+    private final ExecutorService ioPool = Executors.newFixedThreadPool(4);
+    private final ExecutorService sendPool = Executors.newFixedThreadPool(3);
+    private LocalCacheDb cacheDb;
+    private String downgradedAccountKey = "";
+    private boolean offlineToastShown = false;
     private long lastUpdateCheckMs = 0L;
     private final Runnable periodicUpdateTask = new PeriodicUpdateTask(this);
 
@@ -183,7 +186,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         @Override
         public void onRefreshClick() {
             if (!act.chatView.getRoomToken().isEmpty()) {
-                act.loadRoomMessages(act.chatView.getRoomToken(), 0L, false);
+                act.syncRoomMessagesIncremental(act.chatView.getRoomToken(), true);
             }
         }
 
@@ -195,7 +198,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         @Override
         public void onLoadMoreClick(long beforeId) {
             if (!act.chatView.getRoomToken().isEmpty()) {
-                act.loadRoomMessages(act.chatView.getRoomToken(), beforeId, true);
+                act.loadOlderRoomMessages(act.chatView.getRoomToken(), beforeId);
             }
         }
 
@@ -212,11 +215,24 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         @Override
         public void onOpenAttachment(Models.ChatMessage msg) {
             String url = msg.resolvedAttachmentUrl(act.chatView.getRoomToken());
-            if (url.isEmpty()) {
-                Toast.makeText(act, "附件链接不可用", Toast.LENGTH_SHORT).show();
+            if (!url.isEmpty()) {
+                DocumentViewerActivity.openAttachment(act, url, msg.attachmentName, msg.attachmentMime);
                 return;
             }
-            DocumentViewerActivity.openAttachment(act, url, msg.attachmentName, msg.attachmentMime);
+            String localPath = msg.localAttachmentPath != null ? msg.localAttachmentPath.trim() : "";
+            if (!localPath.isEmpty()) {
+                File f = new File(localPath);
+                if (f.isFile()) {
+                    DocumentViewerActivity.openLocalFile(act, f, msg.attachmentName, msg.attachmentMime);
+                    return;
+                }
+            }
+            Toast.makeText(act, "附件链接不可用", Toast.LENGTH_SHORT).show();
+        }
+
+        @Override
+        public void onFailedMessageClick(Models.ChatMessage msg) {
+            act.showFailedMessageActionDialog(msg);
         }
     }
 
@@ -258,6 +274,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         super.onCreate(savedInstanceState);
 
         ApiClient.restoreCookiesFromPrefs(this);
+        cacheDb = LocalCacheDb.getInstance(this);
         boolean night = isSystemNightMode();
         theme = new UiTheme(night);
 
@@ -423,17 +440,83 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
     }
 
+    private void downgradeStaleSendingOnce(String accountKey) {
+        if (accountKey == null || accountKey.isEmpty()) return;
+        if (accountKey.equals(downgradedAccountKey)) return;
+        downgradedAccountKey = accountKey;
+        cacheDb.downgradeAllSendingToFailed(accountKey, "发送中断，请点击重试");
+    }
+
     private void bootstrapAuth() {
+        Models.AuthState cachedIdentity = ApiClient.loadCachedAuthIdentity(this);
+        if (cachedIdentity != null && cachedIdentity.authenticated) {
+            // Instant offline-capable cold start: enter main shell with SQLite cache immediately,
+            // then validate session online in background (only 401 kicks back to login).
+            bootSpinner.setVisibility(View.GONE);
+            authBootstrapped = true;
+            authState = cachedIdentity;
+            enterAuthenticatedApp(cachedIdentity);
+
+            ioPool.execute(() -> {
+                ApiClient.AuthFetchResult res = ApiClient.fetchAuthStateDetailed(MainActivity.this);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (res.decision == LocalSyncPolicy.AuthBootDecision.EXPIRED_401) {
+                        handleAuthExpired("登录状态已过期，请重新登录");
+                        return;
+                    }
+                    if (res.decision == LocalSyncPolicy.AuthBootDecision.ONLINE_OK && res.state.authenticated) {
+                        offlineToastShown = false;
+                        authState = res.state;
+                        configView.bind(authState);
+                        if (!res.state.isAdmin && !res.state.userRooms.isEmpty()) {
+                            cachedRooms.clear();
+                            cachedRooms.addAll(res.state.userRooms);
+                            renderRoomList();
+                            final String accKey = authState.accountKey();
+                            final List<Models.RoomInfo> snapshot = new ArrayList<>(res.state.userRooms);
+                            ioPool.execute(() -> cacheDb.replaceRooms(accKey, snapshot));
+                        }
+                        refreshRooms(false);
+                        if (inChatScreen && !chatView.getRoomToken().isEmpty()) {
+                            syncRoomMessagesIncremental(chatView.getRoomToken(), false);
+                        }
+                    } else if (res.decision == LocalSyncPolicy.AuthBootDecision.OFFLINE_CACHE_OK) {
+                        if (!offlineToastShown) {
+                            offlineToastShown = true;
+                            Toast.makeText(MainActivity.this, "当前网络不可用，已加载本地离线缓存", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            });
+            return;
+        }
+
+        if (!ApiClient.hasAnySession(this)) {
+            bootSpinner.setVisibility(View.GONE);
+            authBootstrapped = true;
+            authState = new Models.AuthState();
+            showLoginScreen();
+            if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
+                Toast.makeText(MainActivity.this, "请先登录舰桥，登录后自动继续发送", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+
         bootSpinner.setVisibility(View.VISIBLE);
         ioPool.execute(() -> {
-            Models.AuthState st = ApiClient.fetchAuthState(MainActivity.this);
+            ApiClient.AuthFetchResult res = ApiClient.fetchAuthStateDetailed(MainActivity.this);
             uiHandler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 bootSpinner.setVisibility(View.GONE);
                 authBootstrapped = true;
-                authState = st;
-                if (st.authenticated) {
-                    enterAuthenticatedApp(st);
+                if (res.decision == LocalSyncPolicy.AuthBootDecision.EXPIRED_401) {
+                    handleAuthExpired("登录状态已过期，请重新登录");
+                    return;
+                }
+                authState = res.state;
+                if (res.state.authenticated) {
+                    enterAuthenticatedApp(res.state);
                 } else {
                     showLoginScreen();
                     if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
@@ -475,10 +558,22 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         PushKeepAliveJobService.schedule(getApplicationContext());
         sseClient.start(st.isAdmin);
 
+        String accKey = st.accountKey();
+        downgradeStaleSendingOnce(accKey);
+
         if (!st.isAdmin && !st.userRooms.isEmpty()) {
             cachedRooms.clear();
             cachedRooms.addAll(st.userRooms);
             renderRoomList();
+            final List<Models.RoomInfo> snapshot = new ArrayList<>(st.userRooms);
+            ioPool.execute(() -> cacheDb.replaceRooms(accKey, snapshot));
+        } else if (cachedRooms.isEmpty()) {
+            List<Models.RoomInfo> localRooms = cacheDb.loadRooms(accKey);
+            if (!localRooms.isEmpty()) {
+                cachedRooms.clear();
+                cachedRooms.addAll(localRooms);
+                renderRoomList();
+            }
         }
 
         if (pendingSharePayload != null && !pendingSharePayload.isEmpty()) {
@@ -830,6 +925,12 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void handleAuthExpired(String message) {
         if (isFinishing() || isDestroyed()) return;
         ApiClient.clearSession(this);
+        ioPool.execute(() -> {
+            cacheDb.clearAll();
+            LocalCacheDb.clearOutboxDir(getApplicationContext());
+        });
+        downgradedAccountKey = "";
+        offlineToastShown = false;
         PushKeepAliveJobService.cancel(getApplicationContext());
         authState = new Models.AuthState();
         cachedRooms.clear();
@@ -864,7 +965,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     boolean wasAdmin = authState.isAdmin;
                     ioPool.execute(() -> {
                         ApiClient.logout(MainActivity.this, wasAdmin);
+                        cacheDb.clearAll();
+                        LocalCacheDb.clearOutboxDir(getApplicationContext());
                         uiHandler.post(() -> {
+                            downgradedAccountKey = "";
+                            offlineToastShown = false;
                             authState = new Models.AuthState();
                             cachedRooms.clear();
                             selectBottomTab(BOTTOM_TAB_MESSAGES);
@@ -880,11 +985,15 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void refreshRooms(boolean showToast) {
         if (!authState.authenticated) return;
+        final String accKey = authState.accountKey();
+        final boolean adminFlag = authState.isAdmin;
         ioPool.execute(() -> {
             try {
-                List<Models.RoomInfo> rooms = ApiClient.fetchRooms(MainActivity.this, authState.isAdmin);
+                List<Models.RoomInfo> rooms = ApiClient.fetchRooms(MainActivity.this, adminFlag);
+                cacheDb.replaceRooms(accKey, rooms);
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
+                    offlineToastShown = false;
                     cachedRooms.clear();
                     cachedRooms.addAll(rooms);
                     renderRoomList();
@@ -909,7 +1018,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             } catch (Exception e) {
                 uiHandler.post(() -> {
                     if (showToast) {
-                        Toast.makeText(MainActivity.this, e.getMessage(), Toast.LENGTH_SHORT).show();
+                        String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+                        Toast.makeText(MainActivity.this, "刷新失败（" + reason + "），已保留本地缓存", Toast.LENGTH_SHORT).show();
                     }
                 });
             }
@@ -959,11 +1069,14 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void applySentMessageToCachedRooms(String roomToken, Models.ChatMessage sent) {
         if (roomToken == null || roomToken.isEmpty() || sent == null) return;
+        final String accKey = authState.accountKey();
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
                 RoomListSortHelper.applyMessageUpdate(r, sent, System.currentTimeMillis());
                 r.applyReadMonotonic(sent.id, 0);
                 renderRoomList();
+                final Models.RoomInfo updatedRoom = r;
+                ioPool.execute(() -> cacheDb.upsertRoom(accKey, updatedRoom));
                 return;
             }
         }
@@ -996,8 +1109,17 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
         chatView.setBotName(botNameHint);
         chatView.setSelfMentionNames(authState.selfMentionNames());
-        chatView.setMessages(new ArrayList<>(), false);
-        chatView.setHasMore(false);
+
+        // Instant SQLite cache render (latest ~50 server msgs + all local pending/failed msgs)
+        String accKey = authState.accountKey();
+        downgradeStaleSendingOnce(accKey);
+        List<Models.ChatMessage> localCached = cacheDb.loadLatestMessages(accKey, roomToken, PAGE_LIMIT);
+        LocalCacheDb.SyncMeta syncMeta = cacheDb.getSyncMeta(accKey, roomToken);
+        chatView.setMessages(localCached, true);
+        long oldestLocalServer = ChatSendStateHelper.extractOldestServerId(localCached);
+        boolean hasOlderInDb = oldestLocalServer > 0L
+                && !cacheDb.loadOlderServerMessages(accKey, roomToken, oldestLocalServer, 1).isEmpty();
+        chatView.setHasMore(!localCached.isEmpty() && (hasOlderInDb || syncMeta.hasMoreHistory));
 
         loginView.setVisibility(View.GONE);
         mainShell.setVisibility(View.GONE);
@@ -1021,7 +1143,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 });
             } catch (Exception ignored) {}
         });
-        loadRoomMessages(roomToken, 0L, false);
+        syncRoomMessagesIncremental(roomToken, false);
     }
 
     private void closeChatToRoomList() {
@@ -1078,7 +1200,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
                     @Override
                     public void onRefreshSessionAndMembers() {
-                        loadRoomMessages(token, 0L, false);
+                        syncRoomMessagesIncremental(token, true);
                         loadRoomMembersAsync(token, false);
                         Toast.makeText(MainActivity.this, "正在刷新会话与成员状态...", Toast.LENGTH_SHORT).show();
                     }
@@ -1145,32 +1267,161 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
-    private void loadRoomMessages(String roomToken, long beforeId, boolean prepend) {
+    private void syncRoomMessagesIncremental(String roomToken, boolean manualRefresh) {
+        if (roomToken == null || roomToken.isEmpty() || !authState.authenticated) return;
+        final String accKey = authState.accountKey();
         ioPool.execute(() -> {
             try {
-                List<Models.ChatMessage> list = ApiClient.fetchMessages(MainActivity.this, roomToken, PAGE_LIMIT, beforeId, 0L);
+                LocalCacheDb.SyncMeta meta = cacheDb.getSyncMeta(accKey, roomToken);
+                LocalSyncPolicy.SyncPlan plan = LocalSyncPolicy.planRoomSync(meta.maxServerId);
+
+                List<Models.ChatMessage> fetched = new ArrayList<>();
+                boolean isFallbackFull = false;
+                boolean initialFull = (plan.getMode() == LocalSyncPolicy.SyncMode.INITIAL_FULL);
+
+                if (plan.getMode() == LocalSyncPolicy.SyncMode.INCREMENTAL_AFTER_ID) {
+                    long cursorAfterId = plan.getAfterId();
+                    for (int page = 1; page <= plan.getMaxPages(); page++) {
+                        List<Models.ChatMessage> batch = ApiClient.fetchMessages(
+                                MainActivity.this,
+                                roomToken,
+                                plan.getLimit(),
+                                0L,
+                                cursorAfterId
+                        );
+                        if (!batch.isEmpty()) {
+                            fetched.addAll(batch);
+                            long batchMax = ChatSendStateHelper.extractLatestServerId(batch);
+                            if (batchMax > cursorAfterId) {
+                                cursorAfterId = batchMax;
+                            }
+                        }
+                        LocalSyncPolicy.IncrementalStepAction step = LocalSyncPolicy.nextIncrementalStep(
+                                batch.size(),
+                                plan.getLimit(),
+                                page,
+                                plan.getMaxPages()
+                        );
+                        if (step == LocalSyncPolicy.IncrementalStepAction.DONE) {
+                            break;
+                        } else if (step == LocalSyncPolicy.IncrementalStepAction.FALLBACK_FULL_LATEST) {
+                            fetched = ApiClient.fetchMessages(MainActivity.this, roomToken, PAGE_LIMIT, 0L, 0L);
+                            isFallbackFull = true;
+                            break;
+                        }
+                    }
+                } else {
+                    fetched = ApiClient.fetchMessages(MainActivity.this, roomToken, PAGE_LIMIT, 0L, 0L);
+                }
+
+                if (!fetched.isEmpty()) {
+                    cacheDb.upsertServerMessages(accKey, roomToken, fetched);
+                }
+                if (initialFull || isFallbackFull) {
+                    cacheDb.updateHasMoreHistory(accKey, roomToken, fetched.size() >= PAGE_LIMIT);
+                }
+
+                final List<Models.ChatMessage> finalFetched = fetched;
+                final LocalCacheDb.SyncMeta updatedMeta = cacheDb.getSyncMeta(accKey, roomToken);
+                final boolean forceBottom = initialFull || isFallbackFull;
+
                 uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     if (!inChatScreen || !roomToken.equals(chatView.getRoomToken())) return;
-                    if (prepend) {
-                        chatView.prependMessages(list);
-                        chatView.setHasMore(list.size() >= PAGE_LIMIT);
-                    } else {
-                        chatView.setMessages(list, true);
-                        chatView.setHasMore(list.size() >= PAGE_LIMIT);
-                        long latestId = chatView.getLatestMessageId();
+                    offlineToastShown = false;
+                    if (!finalFetched.isEmpty()) {
+                        chatView.mergeServerMessages(finalFetched, forceBottom);
+                    }
+                    long oldestId = chatView.getOldestMessageId();
+                    boolean hasOlderLocal = oldestId > 0L
+                            && !cacheDb.loadOlderServerMessages(accKey, roomToken, oldestId, 1).isEmpty();
+                    chatView.setHasMore(oldestId > 0L && (hasOlderLocal || updatedMeta.hasMoreHistory));
+
+                    long latestId = chatView.getLatestMessageId();
+                    if (latestId > 0L) {
                         markRoomReadAsync(roomToken, latestId);
+                    }
+                    if (manualRefresh) {
+                        Toast.makeText(MainActivity.this, "消息已同步", Toast.LENGTH_SHORT).show();
                     }
                 });
             } catch (ApiClient.AuthExpiredException e) {
                 uiHandler.post(() -> handleAuthExpired(e.getMessage()));
             } catch (Exception e) {
-                uiHandler.post(() -> Toast.makeText(MainActivity.this, "加载消息失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (manualRefresh) {
+                        String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+                        Toast.makeText(MainActivity.this, "当前离线，显示本地缓存（" + reason + "）", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void loadOlderRoomMessages(String roomToken, long beforeId) {
+        if (roomToken == null || roomToken.isEmpty() || !authState.authenticated) return;
+        if (beforeId <= 0L) {
+            chatView.setHasMore(false);
+            return;
+        }
+        final String accKey = authState.accountKey();
+        ioPool.execute(() -> {
+            List<Models.ChatMessage> localOlder = cacheDb.loadOlderServerMessages(accKey, roomToken, beforeId, PAGE_LIMIT);
+            LocalCacheDb.SyncMeta meta = cacheDb.getSyncMeta(accKey, roomToken);
+            LocalSyncPolicy.HistoryLoadSource source = LocalSyncPolicy.planOlderHistoryLoad(
+                    localOlder.size(),
+                    PAGE_LIMIT,
+                    meta.hasMoreHistory
+            );
+
+            if (source == LocalSyncPolicy.HistoryLoadSource.LOCAL_ONLY) {
+                long newOldest = ChatSendStateHelper.extractOldestServerId(localOlder);
+                boolean stillMoreLocal = newOldest > 0L
+                        && !cacheDb.loadOlderServerMessages(accKey, roomToken, newOldest, 1).isEmpty();
+                boolean hasMore = stillMoreLocal || meta.hasMoreHistory;
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!inChatScreen || !roomToken.equals(chatView.getRoomToken())) return;
+                    chatView.prependMessages(localOlder);
+                    chatView.setHasMore(hasMore);
+                });
+                return;
+            }
+
+            try {
+                List<Models.ChatMessage> remote = ApiClient.fetchMessages(MainActivity.this, roomToken, PAGE_LIMIT, beforeId, 0L);
+                if (!remote.isEmpty()) {
+                    cacheDb.upsertServerMessages(accKey, roomToken, remote);
+                }
+                boolean hasMore = remote.size() >= PAGE_LIMIT;
+                cacheDb.updateHasMoreHistory(accKey, roomToken, hasMore);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!inChatScreen || !roomToken.equals(chatView.getRoomToken())) return;
+                    chatView.prependMessages(remote);
+                    chatView.setHasMore(hasMore);
+                });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> handleAuthExpired(e.getMessage()));
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!inChatScreen || !roomToken.equals(chatView.getRoomToken())) return;
+                    if (!localOlder.isEmpty()) {
+                        chatView.prependMessages(localOlder);
+                        Toast.makeText(MainActivity.this, "当前离线，已加载本地历史消息", Toast.LENGTH_SHORT).show();
+                    } else {
+                        String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+                        Toast.makeText(MainActivity.this, "加载历史消息失败：" + reason, Toast.LENGTH_SHORT).show();
+                    }
+                });
             }
         });
     }
 
     private void markRoomReadAsync(String roomToken, long lastReadMsgId) {
-        if (roomToken == null || roomToken.isEmpty()) return;
+        if (roomToken == null || roomToken.isEmpty() || lastReadMsgId <= 0L) return;
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
                 r.applyReadMonotonic(lastReadMsgId, 0);
@@ -1198,34 +1449,61 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void sendText(String text) {
         String roomToken = chatView.getRoomToken();
-        if (roomToken.isEmpty()) return;
-        chatView.setSending(true);
-        ioPool.execute(() -> {
-            try {
-                Models.ChatMessage sent = ApiClient.sendTextMessage(MainActivity.this, roomToken, text, authState.isAdmin);
-                uiHandler.post(() -> {
-                    chatView.setSending(false);
-                    chatView.clearInput();
-                    if (sent != null) {
-                        chatView.appendOrUpdateMessage(sent, true);
-                        applySentMessageToCachedRooms(roomToken, sent);
-                        markRoomReadAsync(roomToken, sent.id);
-                    } else {
-                        loadRoomMessages(roomToken, 0L, false);
-                    }
-                });
-            } catch (ApiClient.AuthExpiredException e) {
-                uiHandler.post(() -> {
-                    chatView.setSending(false);
-                    handleAuthExpired(e.getMessage());
-                });
-            } catch (Exception e) {
-                uiHandler.post(() -> {
-                    chatView.setSending(false);
-                    Toast.makeText(MainActivity.this, "发送失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
-                });
-            }
+        if (roomToken.isEmpty() || text == null || text.trim().isEmpty()) return;
+
+        // WeChat-style optimistic send: append immediately, clear input, never lock composer
+        Models.ChatMessage optimistic = ChatSendStateHelper.createOptimisticTextMessage(
+                roomToken,
+                text,
+                authState,
+                Models.nowIsoUtc()
+        );
+        chatView.clearInput();
+        chatView.appendOptimisticMessage(optimistic);
+
+        final String accKey = authState.accountKey();
+        final boolean asStaff = authState.isAdmin;
+        sendPool.execute(() -> {
+            cacheDb.upsertLocalMessage(accKey, optimistic);
+            dispatchTextSend(accKey, optimistic, asStaff);
         });
+    }
+
+    private void dispatchTextSend(String accKey, Models.ChatMessage localMsg, boolean asStaff) {
+        final String roomToken = localMsg.roomToken;
+        final String localId = localMsg.localId;
+        try {
+            Models.ChatMessage sent = ApiClient.sendTextMessage(MainActivity.this, roomToken, localMsg.content, asStaff);
+            if (sent != null) {
+                cacheDb.replaceLocalWithServerMessage(accKey, roomToken, localId, sent);
+            } else {
+                cacheDb.deleteLocalMessage(accKey, roomToken, localId);
+            }
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (sent != null) {
+                    if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                        chatView.replaceLocalMessageWithServer(localId, sent);
+                    }
+                    applySentMessageToCachedRooms(roomToken, sent);
+                    markRoomReadAsync(roomToken, sent.id);
+                } else if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.removeLocalMessage(localId);
+                    syncRoomMessagesIncremental(roomToken, false);
+                }
+            });
+        } catch (ApiClient.AuthExpiredException e) {
+            uiHandler.post(() -> handleAuthExpired(e.getMessage()));
+        } catch (Throwable e) {
+            String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+            cacheDb.markLocalMessageFailed(accKey, roomToken, localId, reason);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.markLocalMessageState(localId, Models.ChatMessage.STATE_FAILED, reason);
+                }
+            });
+        }
     }
 
     private void launchFilePicker(int pickKind) {
@@ -1241,58 +1519,167 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     }
 
     private void uploadAttachmentUri(Uri uri) {
-        String roomToken = chatView.getRoomToken();
+        final String roomToken = chatView.getRoomToken();
         if (uri == null || roomToken.isEmpty()) return;
         chatView.hidePlusPanel();
-        chatView.setSending(true);
-        Toast.makeText(this, "正在发送附件...", Toast.LENGTH_SHORT).show();
-        ioPool.execute(() -> {
-            File tempFile = null;
+
+        final String accKey = authState.accountKey();
+        final boolean asStaff = authState.isAdmin;
+        final Models.AuthState authSnapshot = authState;
+        sendPool.execute(() -> {
+            String localId = ChatSendStateHelper.generateLocalId();
+            File outboxFile;
+            String fileName;
+            String mime;
             try {
-                String fileName = queryFileName(uri);
-                String mime = getContentResolver().getType(uri);
+                fileName = queryFileName(uri);
+                mime = getContentResolver().getType(uri);
                 if (mime == null || mime.isEmpty()) {
                     mime = AppState.resolveMimeType(fileName, "application/octet-stream");
                 }
-                tempFile = File.createTempFile("jq_upload_", ".bin", getCacheDir());
-                try (InputStream in = getContentResolver().openInputStream(uri);
-                     FileOutputStream fos = new FileOutputStream(tempFile)) {
-                    if (in == null) throw new IllegalStateException("无法读取所选文件");
-                    byte[] buf = new byte[16384];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        fos.write(buf, 0, n);
-                    }
-                    fos.flush();
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    outboxFile = LocalCacheDb.stageOutboxAttachment(MainActivity.this, localId, fileName, in);
                 }
-                Models.ChatMessage sent = ApiClient.sendFileMessage(MainActivity.this, roomToken, fileName, mime, tempFile, authState.isAdmin);
-                uiHandler.post(() -> {
-                    chatView.setSending(false);
-                    if (sent != null) {
-                        chatView.appendOrUpdateMessage(sent, true);
-                        applySentMessageToCachedRooms(roomToken, sent);
-                        markRoomReadAsync(roomToken, sent.id);
-                    } else {
-                        loadRoomMessages(roomToken, 0L, false);
-                    }
-                });
-            } catch (ApiClient.AuthExpiredException e) {
-                uiHandler.post(() -> {
-                    chatView.setSending(false);
-                    handleAuthExpired(e.getMessage());
-                });
             } catch (Throwable e) {
-                String err = e.getMessage() != null ? e.getMessage() : "文件读取或上传失败";
+                String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
                 uiHandler.post(() -> {
-                    chatView.setSending(false);
-                    Toast.makeText(MainActivity.this, "附件发送失败：" + err, Toast.LENGTH_SHORT).show();
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "读取附件失败：" + reason, Toast.LENGTH_SHORT).show();
+                    }
                 });
-            } finally {
-                if (tempFile != null && tempFile.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    tempFile.delete();
-                }
+                return;
             }
+
+            Models.ChatMessage optimistic = ChatSendStateHelper.createOptimisticAttachmentMessage(
+                    roomToken,
+                    fileName,
+                    mime,
+                    outboxFile.length(),
+                    outboxFile.getAbsolutePath(),
+                    authSnapshot,
+                    Models.nowIsoUtc(),
+                    localId
+            );
+            cacheDb.upsertLocalMessage(accKey, optimistic);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.appendOptimisticMessage(optimistic);
+                }
+            });
+            dispatchAttachmentSend(accKey, optimistic, asStaff);
+        });
+    }
+
+    private void dispatchAttachmentSend(String accKey, Models.ChatMessage localMsg, boolean asStaff) {
+        final String roomToken = localMsg.roomToken;
+        final String localId = localMsg.localId;
+        final String localPath = localMsg.localAttachmentPath;
+        try {
+            File file = (localPath != null && !localPath.isEmpty()) ? new File(localPath) : null;
+            if (file == null || !file.isFile()) {
+                throw new IllegalStateException("原临时文件已失效，请重新选择发送");
+            }
+            Models.ChatMessage sent = ApiClient.sendFileMessage(
+                    MainActivity.this,
+                    roomToken,
+                    localMsg.attachmentName,
+                    localMsg.attachmentMime,
+                    file,
+                    asStaff
+            );
+            LocalCacheDb.deleteOutboxFileQuietly(localPath);
+            if (sent != null) {
+                cacheDb.replaceLocalWithServerMessage(accKey, roomToken, localId, sent);
+            } else {
+                cacheDb.deleteLocalMessage(accKey, roomToken, localId);
+            }
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (sent != null) {
+                    if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                        chatView.replaceLocalMessageWithServer(localId, sent);
+                    }
+                    applySentMessageToCachedRooms(roomToken, sent);
+                    markRoomReadAsync(roomToken, sent.id);
+                } else if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.removeLocalMessage(localId);
+                    syncRoomMessagesIncremental(roomToken, false);
+                }
+            });
+        } catch (ApiClient.AuthExpiredException e) {
+            uiHandler.post(() -> handleAuthExpired(e.getMessage()));
+        } catch (Throwable e) {
+            String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+            cacheDb.markLocalMessageFailed(accKey, roomToken, localId, reason);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.markLocalMessageState(localId, Models.ChatMessage.STATE_FAILED, reason);
+                }
+            });
+        }
+    }
+
+    private void showFailedMessageActionDialog(Models.ChatMessage msg) {
+        if (msg == null || isFinishing() || isDestroyed()) return;
+        String detail = (msg.failReason != null && !msg.failReason.trim().isEmpty())
+                ? msg.failReason.trim()
+                : "网络异常，消息未送达";
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("消息发送失败")
+                .setMessage(detail)
+                .setPositiveButton("重新发送", (d, which) -> retryFailedMessage(msg))
+                .setNeutralButton("删除", (d, which) -> deleteFailedMessage(msg))
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.show();
+        Button posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (posBtn != null) {
+            posBtn.setTextColor(theme.accentGreen);
+            posBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        Button neutralBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        if (neutralBtn != null) {
+            neutralBtn.setTextColor(Color.parseColor("#FA5151"));
+        }
+    }
+
+    private void retryFailedMessage(Models.ChatMessage msg) {
+        if (msg == null || msg.localId == null || msg.localId.isEmpty()) return;
+        if (msg.hasAttachment()) {
+            String lp = msg.localAttachmentPath != null ? msg.localAttachmentPath.trim() : "";
+            if (lp.isEmpty() || !new File(lp).isFile()) {
+                Toast.makeText(this, "原临时文件已失效，请重新选择发送", Toast.LENGTH_LONG).show();
+                return;
+            }
+        }
+        msg.sendState = Models.ChatMessage.STATE_SENDING;
+        msg.failReason = "";
+        chatView.markLocalMessageState(msg.localId, Models.ChatMessage.STATE_SENDING, "");
+
+        final String accKey = authState.accountKey();
+        final boolean asStaff = authState.isAdmin;
+        sendPool.execute(() -> {
+            cacheDb.markLocalMessageSending(accKey, msg.roomToken, msg.localId);
+            if (msg.hasAttachment()) {
+                dispatchAttachmentSend(accKey, msg, asStaff);
+            } else {
+                dispatchTextSend(accKey, msg, asStaff);
+            }
+        });
+    }
+
+    private void deleteFailedMessage(Models.ChatMessage msg) {
+        if (msg == null || msg.localId == null || msg.localId.isEmpty()) return;
+        chatView.removeLocalMessage(msg.localId);
+        final String accKey = authState.accountKey();
+        final String roomToken = msg.roomToken;
+        final String localId = msg.localId;
+        final String localPath = msg.localAttachmentPath;
+        ioPool.execute(() -> {
+            cacheDb.deleteLocalMessage(accKey, roomToken, localId);
+            LocalCacheDb.deleteOutboxFileQuietly(localPath);
         });
     }
 
@@ -1313,10 +1700,23 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     public void onMessageEvent(String roomToken, String roomName, Models.ChatMessage message) {
         if (isFinishing() || isDestroyed()) return;
 
+        final String accKey = authState.accountKey();
         boolean viewingThisRoom = inChatScreen && roomToken.equals(chatView.getRoomToken());
         if (viewingThisRoom) {
-            chatView.appendOrUpdateMessage(message, false);
+            ChatSendStateHelper.MergeIncomingResult mergeRes = chatView.mergeIncomingSseMessage(message, false);
+            final String matchedLocalId = mergeRes.getMatchedLocalId();
+            final String matchedLocalAttPath = mergeRes.getMatchedLocalAttachmentPath();
+            if (matchedLocalId != null && !matchedLocalId.isEmpty()) {
+                ioPool.execute(() -> {
+                    cacheDb.replaceLocalWithServerMessage(accKey, roomToken, matchedLocalId, message);
+                    LocalCacheDb.deleteOutboxFileQuietly(matchedLocalAttPath);
+                });
+            } else {
+                ioPool.execute(() -> cacheDb.upsertServerMessage(accKey, roomToken, message));
+            }
             markRoomReadAsync(roomToken, message.id);
+        } else {
+            ioPool.execute(() -> cacheDb.upsertServerMessage(accKey, roomToken, message));
         }
 
         Models.RoomInfo target = null;
@@ -1342,6 +1742,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         renderRoomList();
+        final Models.RoomInfo updatedTarget = target;
+        ioPool.execute(() -> cacheDb.upsertRoom(accKey, updatedTarget));
     }
 
     @Override
@@ -1544,7 +1946,10 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                             authState.isAdmin
                     );
                     sentCount++;
-                    if (sent != null) lastSentMsg = sent;
+                    if (sent != null) {
+                        lastSentMsg = sent;
+                        cacheDb.upsertServerMessage(authState.accountKey(), roomToken, sent);
+                    }
                 } catch (ApiClient.AuthExpiredException e) {
                     uiHandler.post(() -> {
                         dismissShareTargetDialogOnly();
@@ -1577,7 +1982,10 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                             authState.isAdmin
                     );
                     sentCount++;
-                    if (sent != null) lastSentMsg = sent;
+                    if (sent != null) {
+                        lastSentMsg = sent;
+                        cacheDb.upsertServerMessage(authState.accountKey(), roomToken, sent);
+                    }
                 } catch (ApiClient.AuthExpiredException e) {
                     uiHandler.post(() -> {
                         dismissShareTargetDialogOnly();
@@ -1656,6 +2064,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (authState.authenticated) {
             sseClient.start(authState.isAdmin);
             refreshRooms(false);
+            if (inChatScreen && !chatView.getRoomToken().isEmpty()) {
+                syncRoomMessagesIncremental(chatView.getRoomToken(), false);
+            }
             configView.refreshDynamicStatuses();
         }
         AppUpdater.resumePendingInstallIfAuthorized(this);
@@ -1765,6 +2176,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         sseClient.stop();
         chatView.destroy();
         ioPool.shutdownNow();
+        sendPool.shutdownNow();
         super.onDestroy();
     }
 }

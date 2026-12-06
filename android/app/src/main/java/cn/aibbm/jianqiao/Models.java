@@ -23,12 +23,17 @@ public final class Models {
         public boolean authenticated;
         public boolean isAdmin;
         public boolean needNickname;
+        public boolean offlineCached;
         public String staffName = "";
         public String userId = "";
         public String phone = "";
         public String phoneMasked = "";
         public String nickname = "";
         public final List<RoomInfo> userRooms = new ArrayList<>();
+
+        public String accountKey() {
+            return LocalSyncPolicy.resolveAccountKey(isAdmin, staffName, userId, phoneMasked);
+        }
 
         public String displayIdentity() {
             if (isAdmin) {
@@ -372,7 +377,13 @@ public final class Models {
     }
 
     public static final class ChatMessage {
+        public static final int STATE_SENT = 0;
+        public static final int STATE_SENDING = 1;
+        public static final int STATE_FAILED = 2;
+
         public long id = 0L;
+        public String localId = "";
+        public int sendState = STATE_SENT;
         public String roomToken = "";
         public String senderRole = "";
         public String msgType = "";
@@ -384,12 +395,31 @@ public final class Models {
         public String attachmentMime = "";
         public long attachmentSize = 0L;
         public String attachmentUrl = "";
+        public String localAttachmentPath = "";
+        public String failReason = "";
         public String createdAt = "";
+
+        public boolean isSending() {
+            return sendState == STATE_SENDING;
+        }
+
+        public boolean isFailed() {
+            return sendState == STATE_FAILED;
+        }
+
+        public boolean isLocalPendingOrFailed() {
+            return sendState == STATE_SENDING || sendState == STATE_FAILED;
+        }
+
+        public boolean isServerMessage() {
+            return id > 0L && sendState == STATE_SENT;
+        }
 
         public boolean hasAttachment() {
             return (attachmentId != null && !attachmentId.isEmpty())
                     || (attachmentName != null && !attachmentName.isEmpty())
-                    || (attachmentUrl != null && !attachmentUrl.isEmpty());
+                    || (attachmentUrl != null && !attachmentUrl.isEmpty())
+                    || (localAttachmentPath != null && !localAttachmentPath.isEmpty());
         }
 
         public boolean isImageAttachment() {
@@ -648,6 +678,17 @@ public final class Models {
         w = Math.max(minDim, Math.min(maxW, w));
         h = Math.max(minDim, Math.min(maxH, h));
         return new int[]{w, h};
+    }
+
+    public static String nowIsoUtc() {
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return sdf.format(new Date());
+    }
+
+    public static long parseIsoTimestampMillis(String raw) {
+        Date d = parseIsoTimestamp(raw);
+        return d != null ? d.getTime() : 0L;
     }
 
     private static Date parseIsoTimestamp(String raw) {
