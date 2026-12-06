@@ -46,6 +46,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -70,6 +71,9 @@ public final class DocumentViewerActivity extends Activity {
     public static final String EXTRA_TABLE_MARKDOWN = "doc_extra_table_markdown";
 
     private static final int MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+    private static final int MENU_ID_SAVE_GALLERY = 1;
+    private static final int MENU_ID_SAVE_DOWNLOADS = 2;
+    private static final int MENU_ID_OPEN_EXTERNAL = 3;
 
     private static final class RawImageMeta {
         final int rawWidth;
@@ -167,7 +171,8 @@ public final class DocumentViewerActivity extends Activity {
     private View headerDivider;
     private TextView titleView;
     private TextView subtitleView;
-    private Button openExternalBtn;
+    private Button shareBtn;
+    private Button moreBtn;
     private FrameLayout contentContainer;
     private LinearLayout loadingPanel;
     private TextView loadingText;
@@ -176,6 +181,8 @@ public final class DocumentViewerActivity extends Activity {
     private File currentFile;
     private String currentDisplayName = "";
     private String currentMime = "*/*";
+    private volatile boolean isSavingToGallery = false;
+    private volatile boolean isSavingToDownloads = false;
 
     // PDF state
     private ParcelFileDescriptor pdfPfd;
@@ -277,7 +284,7 @@ public final class DocumentViewerActivity extends Activity {
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.setPadding(UiTheme.dp(this, 10), 0, UiTheme.dp(this, 10), 0);
+        titleCol.setPadding(UiTheme.dp(this, 8), 0, UiTheme.dp(this, 8), 0);
         headerBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         titleView = new TextView(this);
@@ -295,10 +302,25 @@ public final class DocumentViewerActivity extends Activity {
         subtitleView.setSingleLine(true);
         titleCol.addView(subtitleView);
 
-        openExternalBtn = makeToolbarButton("其他应用打开", v -> openExternally());
-        openExternalBtn.setEnabled(false);
-        openExternalBtn.setAlpha(0.5f);
-        headerBar.addView(openExternalBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
+        shareBtn = makePrimaryToolbarButton("分享", v -> shareCurrentFile());
+        shareBtn.setEnabled(false);
+        shareBtn.setAlpha(0.45f);
+        LinearLayout.LayoutParams shareLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                UiTheme.dp(this, 34)
+        );
+        shareLp.rightMargin = UiTheme.dp(this, 6);
+        headerBar.addView(shareBtn, shareLp);
+
+        moreBtn = makeToolbarButton("⋯", this::showMoreActionsMenu);
+        moreBtn.setTextSize(16);
+        moreBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        moreBtn.setGravity(Gravity.CENTER);
+        moreBtn.setPadding(0, 0, 0, 0);
+        moreBtn.setContentDescription("更多操作");
+        moreBtn.setEnabled(false);
+        moreBtn.setAlpha(0.45f);
+        headerBar.addView(moreBtn, new LinearLayout.LayoutParams(UiTheme.dp(this, 36), UiTheme.dp(this, 34)));
 
         headerDivider = new View(this);
         headerDivider.setBackgroundColor(theme.divider);
@@ -343,6 +365,23 @@ public final class DocumentViewerActivity extends Activity {
         b.setTextColor(theme.textPrimary);
         b.setBackground(UiTheme.rounded(theme.bgInput, UiTheme.dp(this, 8)));
         b.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 4), UiTheme.dp(this, 10), UiTheme.dp(this, 4));
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    private Button makePrimaryToolbarButton(String text, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(12.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setBackground(UiTheme.rounded(theme.accentGreen, UiTheme.dp(this, 8)));
+        b.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 4), UiTheme.dp(this, 12), UiTheme.dp(this, 4));
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setMinHeight(0);
@@ -407,8 +446,10 @@ public final class DocumentViewerActivity extends Activity {
         String sizeStr = Models.formatFileSize(file.length());
         subtitleView.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + (fromCache ? "本地缓存" : "已下载"));
 
-        openExternalBtn.setEnabled(true);
-        openExternalBtn.setAlpha(1.0f);
+        shareBtn.setEnabled(true);
+        shareBtn.setAlpha(1.0f);
+        moreBtn.setEnabled(true);
+        moreBtn.setAlpha(1.0f);
 
         int kind = DocFormat.detect(currentDisplayName, currentMime);
         switch (kind) {
@@ -951,7 +992,7 @@ public final class DocumentViewerActivity extends Activity {
                     text = text.substring(1);
                 }
                 if (truncated) {
-                    text = text + "\n\n--- [文件超过 2 MB，已截断显示；如需查看完整文件请点击右上角「其他应用打开」] ---";
+                    text = text + "\n\n--- [文件超过 2 MB，已截断显示；如需查看完整文件请点击右上角「⋯」→「其他应用打开」] ---";
                 }
                 final String finalText = text;
                 uiHandler.post(() -> {
@@ -1764,13 +1805,200 @@ public final class DocumentViewerActivity extends Activity {
         contentContainer.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    private void pauseVideoPlaybackIfNeeded() {
+        if (!isVideoMode || videoMediaPlayer == null || !videoPrepared) return;
+        try {
+            if (videoMediaPlayer.isPlaying()) {
+                videoSavedPositionMs = Math.max(0L, videoMediaPlayer.getCurrentPosition());
+                videoMediaPlayer.pause();
+                stopVideoProgressPolling();
+                cancelVideoControlsAutoHide();
+                setKeepScreenOn(false);
+                abandonVideoAudioFocus();
+                updateVideoProgressUi(videoSavedPositionMs, videoDurationMs);
+                updateVideoPlayButtonLabel();
+                setVideoControlsVisible(true);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void shareCurrentFile() {
+        if (currentFile == null || !currentFile.isFile()) {
+            Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pauseVideoPlaybackIfNeeded();
+        final File fileSnapshot = currentFile;
+        final String displaySnapshot = currentDisplayName;
+        final String mimeSnapshot = AttachmentShareHelper.resolveShareMimeType(displaySnapshot, currentMime);
+        final boolean insideRoot = AttachmentShareHelper.isFileInsideDownloadsRoot(getApplicationContext(), fileSnapshot);
+        if (!AttachmentShareHelper.needsShareCopy(insideRoot, fileSnapshot.getName(), mimeSnapshot)) {
+            AttachmentShareHelper.ExportResult res = AttachmentShareHelper.launchPreparedShare(
+                    this, fileSnapshot, displaySnapshot, mimeSnapshot);
+            if (!res.getSuccess() && !res.getMessage().isEmpty()) {
+                Toast.makeText(this, res.getMessage(), Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        ioPool.execute(() -> {
+            File prepared = AttachmentShareHelper.prepareShareableFile(
+                    getApplicationContext(), fileSnapshot, displaySnapshot, mimeSnapshot);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (prepared == null) {
+                    Toast.makeText(this, "准备分享文件失败，请稍后重试", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                AttachmentShareHelper.ExportResult res = AttachmentShareHelper.launchPreparedShare(
+                        DocumentViewerActivity.this, prepared, displaySnapshot, mimeSnapshot);
+                if (!res.getSuccess() && !res.getMessage().isEmpty()) {
+                    Toast.makeText(DocumentViewerActivity.this, res.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    private void showMoreActionsMenu(View anchor) {
+        if (currentFile == null || !currentFile.isFile()) {
+            Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (isVideoMode) {
+            cancelVideoControlsAutoHide();
+        }
+        AttachmentShareHelper.MoreMenuSpec menuSpec = AttachmentShareHelper.resolveMoreMenuSpec(
+                currentDisplayName, currentMime);
+        PopupMenu popup = new PopupMenu(this, anchor);
+        if (menuSpec.getShowSaveToGallery()) {
+            popup.getMenu().add(0, MENU_ID_SAVE_GALLERY, 0, "保存到相册");
+        }
+        if (menuSpec.getShowSaveToDownloads()) {
+            popup.getMenu().add(0, MENU_ID_SAVE_DOWNLOADS, 1, "保存到下载");
+        }
+        if (menuSpec.getShowOpenWithOtherApp()) {
+            popup.getMenu().add(0, MENU_ID_OPEN_EXTERNAL, 2, "其他应用打开");
+        }
+        popup.setOnMenuItemClickListener(item -> {
+            int id = item.getItemId();
+            if (id == MENU_ID_SAVE_GALLERY) {
+                saveCurrentFileToGallery();
+                return true;
+            }
+            if (id == MENU_ID_SAVE_DOWNLOADS) {
+                saveCurrentFileToDownloads();
+                return true;
+            }
+            if (id == MENU_ID_OPEN_EXTERNAL) {
+                openExternally();
+                return true;
+            }
+            return false;
+        });
+        popup.setOnDismissListener(menu -> {
+            if (isVideoMode && isVideoCurrentlyPlaying()) {
+                scheduleVideoControlsAutoHide();
+            }
+        });
+        popup.show();
+    }
+
+    private void saveCurrentFileToGallery() {
+        if (currentFile == null || !currentFile.isFile()) {
+            Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (isSavingToGallery) {
+            Toast.makeText(this, "正在保存到相册，请稍候...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        isSavingToGallery = true;
+        final File fileSnapshot = currentFile;
+        final String displaySnapshot = currentDisplayName;
+        final String mimeSnapshot = currentMime;
+        Toast.makeText(this, "正在保存到相册...", Toast.LENGTH_SHORT).show();
+        ioPool.execute(() -> {
+            AttachmentShareHelper.ExportResult result;
+            try {
+                result = AttachmentShareHelper.saveToSystemGallery(
+                        getApplicationContext(), fileSnapshot, displaySnapshot, mimeSnapshot);
+            } finally {
+                isSavingToGallery = false;
+            }
+            final AttachmentShareHelper.ExportResult finalResult = result;
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(
+                        DocumentViewerActivity.this,
+                        finalResult.getMessage(),
+                        finalResult.getSuccess() ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG
+                ).show();
+            });
+        });
+    }
+
+    private void saveCurrentFileToDownloads() {
+        if (currentFile == null || !currentFile.isFile()) {
+            Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (isSavingToDownloads) {
+            Toast.makeText(this, "正在保存到下载，请稍候...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        isSavingToDownloads = true;
+        final File fileSnapshot = currentFile;
+        final String displaySnapshot = currentDisplayName;
+        final String mimeSnapshot = currentMime;
+        Toast.makeText(this, "正在保存到下载...", Toast.LENGTH_SHORT).show();
+        ioPool.execute(() -> {
+            AttachmentShareHelper.ExportResult result;
+            try {
+                result = AttachmentShareHelper.saveToPublicDownloads(
+                        getApplicationContext(), fileSnapshot, displaySnapshot, mimeSnapshot);
+            } finally {
+                isSavingToDownloads = false;
+            }
+            final AttachmentShareHelper.ExportResult finalResult = result;
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(
+                        DocumentViewerActivity.this,
+                        finalResult.getMessage(),
+                        finalResult.getSuccess() ? Toast.LENGTH_SHORT : Toast.LENGTH_LONG
+                ).show();
+            });
+        });
+    }
+
     private void openExternally() {
         if (currentFile == null || !currentFile.isFile()) {
             Toast.makeText(this, "文件尚未就绪", Toast.LENGTH_SHORT).show();
             return;
         }
-        FileDownloader.exportCachedToPublicDownloads(getApplicationContext(), currentFile, currentDisplayName, currentMime);
-        FileDownloader.openLocalFileWithSystemApp(getApplicationContext(), currentFile.getName(), currentMime);
+        pauseVideoPlaybackIfNeeded();
+        final File fileSnapshot = currentFile;
+        final String displaySnapshot = currentDisplayName;
+        final String mimeSnapshot = AttachmentShareHelper.resolveShareMimeType(displaySnapshot, currentMime);
+        ioPool.execute(() -> FileDownloader.exportCachedToPublicDownloads(
+                getApplicationContext(), fileSnapshot, displaySnapshot, mimeSnapshot));
+
+        final boolean insideRoot = AttachmentShareHelper.isFileInsideDownloadsRoot(getApplicationContext(), fileSnapshot);
+        if (!AttachmentShareHelper.needsShareCopy(insideRoot, fileSnapshot.getName(), mimeSnapshot)) {
+            FileDownloader.openLocalFileWithSystemApp(getApplicationContext(), fileSnapshot.getName(), mimeSnapshot);
+            return;
+        }
+        ioPool.execute(() -> {
+            File prepared = AttachmentShareHelper.prepareShareableFile(
+                    getApplicationContext(), fileSnapshot, displaySnapshot, mimeSnapshot);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (prepared == null) {
+                    Toast.makeText(DocumentViewerActivity.this, "准备外部打开文件失败", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                FileDownloader.openLocalFileWithSystemApp(getApplicationContext(), prepared.getName(), mimeSnapshot);
+            });
+        });
     }
 
     private static Bitmap decodeSampledBitmap(byte[] bytes, int maxDim) {

@@ -1,6 +1,7 @@
 package cn.aibbm.webchat;
 
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -243,6 +244,7 @@ public final class FileDownloader {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return false;
         }
+        Uri uri = null;
         try {
             ContentResolver resolver = ctx.getContentResolver();
             ContentValues values = new ContentValues();
@@ -251,11 +253,14 @@ public final class FileDownloader {
             values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/舰桥");
             values.put(MediaStore.Downloads.IS_PENDING, 1);
 
-            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (uri == null) return false;
             try (InputStream in = new FileInputStream(srcFile);
                  OutputStream out = resolver.openOutputStream(uri)) {
-                if (out == null) return false;
+                if (out == null) {
+                    resolver.delete(uri, null, null);
+                    return false;
+                }
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = in.read(buf)) > 0) {
@@ -268,27 +273,36 @@ public final class FileDownloader {
             resolver.update(uri, done, null, null);
             return true;
         } catch (Exception ignored) {
+            if (uri != null) {
+                try {
+                    ctx.getContentResolver().delete(uri, null, null);
+                } catch (Exception ignored2) {}
+            }
             return false;
         }
     }
 
     private static void openWithSystemApp(Context appCtx, String safeName, String mime) {
         Uri contentUri = AttachmentContentProvider.uriForFile(safeName);
+        String resolvedMime = AttachmentShareHelper.resolveShareMimeType(safeName, mime);
+        String displayName = AttachmentShareHelper.resolveProviderDisplayName(safeName, resolvedMime);
         Intent view = new Intent(Intent.ACTION_VIEW);
-        view.setDataAndType(contentUri, mime);
+        view.setDataAndType(contentUri, resolvedMime);
+        view.setClipData(ClipData.newRawUri(displayName, contentUri));
         view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
 
         try {
-            Intent chooser = Intent.createChooser(view, "打开文件：" + safeName);
-            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(view, "打开文件：" + displayName);
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             appCtx.startActivity(chooser);
         } catch (ActivityNotFoundException e) {
             try {
                 Intent fallback = new Intent(Intent.ACTION_VIEW);
                 fallback.setDataAndType(contentUri, "*/*");
+                fallback.setClipData(ClipData.newRawUri(displayName, contentUri));
                 fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                Intent chooser = Intent.createChooser(fallback, "选择打开方式：" + safeName);
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                Intent chooser = Intent.createChooser(fallback, "选择打开方式：" + displayName);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                 appCtx.startActivity(chooser);
             } catch (Exception ex) {
                 Toast.makeText(appCtx, "未找到可打开此文件的应用，文件已保存在 下载/舰桥", Toast.LENGTH_LONG).show();

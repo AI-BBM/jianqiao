@@ -76,7 +76,7 @@ public final class AttachmentContentProvider extends ContentProvider {
             Object[] row = new Object[cols.length];
             for (int i = 0; i < cols.length; i++) {
                 if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) {
-                    row[i] = file.getName();
+                    row[i] = AttachmentShareHelper.resolveProviderDisplayName(file.getName(), null);
                 } else if (OpenableColumns.SIZE.equals(cols[i])) {
                     row[i] = file.length();
                 }
@@ -91,7 +91,7 @@ public final class AttachmentContentProvider extends ContentProvider {
     @Override
     public String getType(Uri uri) {
         String seg = uri != null ? uri.getLastPathSegment() : "";
-        return AppState.resolveMimeType(seg, null);
+        return AttachmentShareHelper.resolveShareMimeType(seg, null);
     }
 
     @Override
