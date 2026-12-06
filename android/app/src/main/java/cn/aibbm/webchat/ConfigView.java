@@ -309,7 +309,7 @@ public final class ConfigView extends LinearLayout {
                 return pi.versionName;
             }
         } catch (Exception ignored) {}
-        return "2.4.9";
+        return "2.4.10";
     }
 
     private static void openNotificationSettings(Context ctx) {
