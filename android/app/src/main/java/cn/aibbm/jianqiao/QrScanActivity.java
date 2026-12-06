@@ -10,7 +10,9 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.SurfaceTexture;
 import android.graphics.Typeface;
 import android.hardware.Camera;
 import android.net.Uri;
@@ -20,8 +22,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -36,6 +37,7 @@ import android.widget.Toast;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -56,27 +58,39 @@ public final class QrScanActivity extends Activity {
         ctx.startActivity(i);
     }
 
-    private static final class PreviewSurfaceCallback implements SurfaceHolder.Callback {
+    private static final class PreviewTextureListener implements TextureView.SurfaceTextureListener {
         private final QrScanActivity act;
 
-        PreviewSurfaceCallback(QrScanActivity act) {
+        PreviewTextureListener(QrScanActivity act) {
             this.act = act;
         }
 
         @Override
-        public void surfaceCreated(SurfaceHolder holder) {
+        public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+            act.activeSurfaceTexture = surface;
+            act.previewContainerWidth = width;
+            act.previewContainerHeight = height;
             act.surfaceReady = true;
             act.openCameraIfPermitted();
         }
 
         @Override
-        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
+        public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+            act.previewContainerWidth = width;
+            act.previewContainerHeight = height;
+            act.applyPreviewCenterCropTransform(width, height);
+        }
 
         @Override
-        public void surfaceDestroyed(SurfaceHolder holder) {
+        public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
             act.surfaceReady = false;
+            act.activeSurfaceTexture = null;
             act.releaseCamera();
+            return true;
         }
+
+        @Override
+        public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
     }
 
     private static final class FramePreviewCallback implements Camera.PreviewCallback {
@@ -154,7 +168,9 @@ public final class QrScanActivity extends Activity {
 
     // Stage 1: Scanner views
     private FrameLayout scannerStage;
-    private SurfaceView surfaceView;
+    private TextureView previewTextureView;
+    private SurfaceTexture activeSurfaceTexture;
+    private Button torchBtn;
     private TextView scanHintView;
     private LinearLayout permDeniedBox;
 
@@ -171,6 +187,13 @@ public final class QrScanActivity extends Activity {
 
     private Camera camera;
     private boolean surfaceReady = false;
+    private int previewContainerWidth = 0;
+    private int previewContainerHeight = 0;
+    private int previewWidth = 0;
+    private int previewHeight = 0;
+    private boolean torchSupported = false;
+    private boolean torchEnabled = false;
+    private long lastManualFocusMs = 0L;
     private long lastDecodeAttemptMs = 0L;
     private boolean inConfirmStage = false;
     private boolean confirmSubmitted = false;
@@ -205,11 +228,12 @@ public final class QrScanActivity extends Activity {
         scannerStage = new FrameLayout(this);
         scannerStage.setBackgroundColor(Color.BLACK);
 
-        surfaceView = new SurfaceView(this);
-        surfaceView.getHolder().addCallback(new PreviewSurfaceCallback(this));
-        scannerStage.addView(surfaceView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        previewTextureView = new TextureView(this);
+        previewTextureView.setSurfaceTextureListener(new PreviewTextureListener(this));
+        scannerStage.addView(previewTextureView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         ViewfinderOverlayView overlay = new ViewfinderOverlayView(this);
+        overlay.setOnClickListener(v -> triggerManualFocus());
         scannerStage.addView(overlay, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Top bar
@@ -243,8 +267,20 @@ public final class QrScanActivity extends Activity {
         titleTv.setGravity(Gravity.CENTER);
         topBar.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        View spacer = new View(this);
-        topBar.addView(spacer, new LinearLayout.LayoutParams(UiTheme.dp(this, 60), UiTheme.dp(this, 1)));
+        torchBtn = new Button(this);
+        torchBtn.setText("手电筒");
+        torchBtn.setTextSize(12);
+        torchBtn.setAllCaps(false);
+        torchBtn.setTextColor(Color.WHITE);
+        torchBtn.setBackground(UiTheme.rounded(Color.parseColor("#66000000"), UiTheme.dp(this, 8)));
+        torchBtn.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 4), UiTheme.dp(this, 10), UiTheme.dp(this, 4));
+        torchBtn.setMinWidth(0);
+        torchBtn.setMinimumWidth(0);
+        torchBtn.setMinHeight(0);
+        torchBtn.setMinimumHeight(0);
+        torchBtn.setVisibility(View.INVISIBLE);
+        torchBtn.setOnClickListener(v -> toggleTorch());
+        topBar.addView(torchBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 34)));
 
         // Bottom hint + Album fallback button
         LinearLayout bottomBox = new LinearLayout(this);
@@ -470,7 +506,7 @@ public final class QrScanActivity extends Activity {
     }
 
     private void openCameraIfPermitted() {
-        if (inConfirmStage || !surfaceReady || camera != null) return;
+        if (inConfirmStage || !surfaceReady || activeSurfaceTexture == null || camera != null) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         try {
             camera = Camera.open(Camera.CameraInfo.CAMERA_FACING_BACK);
@@ -483,18 +519,51 @@ public final class QrScanActivity extends Activity {
             }
             Camera.Parameters params = camera.getParameters();
             List<String> focusModes = params.getSupportedFocusModes();
-            if (focusModes != null && focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
-                params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+            if (focusModes != null) {
+                if (focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+                    params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+                } else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO)) {
+                    params.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO);
+                } else if (focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO)) {
+                    params.setFocusMode(Camera.Parameters.FOCUS_MODE_AUTO);
+                }
             }
-            Camera.Size best = choosePreviewSize(params.getSupportedPreviewSizes());
+
+            List<String> flashModes = params.getSupportedFlashModes();
+            torchSupported = flashModes != null
+                    && flashModes.contains(Camera.Parameters.FLASH_MODE_TORCH)
+                    && flashModes.contains(Camera.Parameters.FLASH_MODE_OFF);
+            torchEnabled = false;
+            updateTorchButtonUi();
+
+            int cw = previewContainerWidth > 0 ? previewContainerWidth : previewTextureView.getWidth();
+            int ch = previewContainerHeight > 0 ? previewContainerHeight : previewTextureView.getHeight();
+            if (cw <= 0 || ch <= 0) {
+                cw = getResources().getDisplayMetrics().widthPixels;
+                ch = getResources().getDisplayMetrics().heightPixels;
+            }
+
+            QrCameraLayoutHelper.PreviewSize best = choosePreviewSize(params.getSupportedPreviewSizes(), cw, ch);
             if (best != null) {
-                params.setPreviewSize(best.width, best.height);
+                params.setPreviewSize(best.getWidth(), best.getHeight());
             }
             try {
                 camera.setParameters(params);
             } catch (Exception ignored) {}
+
+            // Cache effective preview dimensions once so frame callback avoids per-frame getParameters() Binder calls
+            Camera.Size actualSize = camera.getParameters().getPreviewSize();
+            if (actualSize != null && actualSize.width > 0 && actualSize.height > 0) {
+                previewWidth = actualSize.width;
+                previewHeight = actualSize.height;
+            } else if (best != null) {
+                previewWidth = best.getWidth();
+                previewHeight = best.getHeight();
+            }
+
             camera.setDisplayOrientation(90);
-            camera.setPreviewDisplay(surfaceView.getHolder());
+            applyPreviewCenterCropTransform(cw, ch);
+            camera.setPreviewTexture(activeSurfaceTexture);
             camera.setPreviewCallback(new FramePreviewCallback(this));
             camera.startPreview();
         } catch (Exception e) {
@@ -503,24 +572,87 @@ public final class QrScanActivity extends Activity {
         }
     }
 
-    private Camera.Size choosePreviewSize(List<Camera.Size> sizes) {
+    private QrCameraLayoutHelper.PreviewSize choosePreviewSize(List<Camera.Size> sizes, int containerW, int containerH) {
         if (sizes == null || sizes.isEmpty()) return null;
-        Camera.Size best = null;
-        int bestDiff = Integer.MAX_VALUE;
+        List<QrCameraLayoutHelper.PreviewSize> candidates = new ArrayList<>(sizes.size());
         for (Camera.Size s : sizes) {
-            if (s.width < 640 || s.width > 1920) continue;
-            int diff = Math.abs(s.width - 1280);
-            if (diff < bestDiff) {
-                bestDiff = diff;
-                best = s;
+            if (s != null && s.width > 0 && s.height > 0) {
+                candidates.add(new QrCameraLayoutHelper.PreviewSize(s.width, s.height));
             }
         }
-        return best != null ? best : sizes.get(0);
+        return QrCameraLayoutHelper.chooseBestPreviewSize(candidates, containerW, containerH, 90);
+    }
+
+    private void applyPreviewCenterCropTransform(int containerW, int containerH) {
+        if (previewTextureView == null || previewWidth <= 0 || previewHeight <= 0 || containerW <= 0 || containerH <= 0) {
+            return;
+        }
+        QrCameraLayoutHelper.CenterCropLayout layout = QrCameraLayoutHelper.computeCenterCropLayout(
+                previewWidth, previewHeight, containerW, containerH, 90);
+        Matrix matrix = new Matrix();
+        matrix.setScale(layout.getScaleX(), layout.getScaleY());
+        matrix.postTranslate(layout.getTranslateX(), layout.getTranslateY());
+        previewTextureView.setTransform(matrix);
+    }
+
+    private void triggerManualFocus() {
+        Camera c = camera;
+        if (c == null || inConfirmStage || scanLocked.get()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastManualFocusMs < 800L) return;
+        lastManualFocusMs = now;
+        try {
+            c.cancelAutoFocus();
+        } catch (Exception ignored) {}
+        try {
+            c.autoFocus((success, cam) -> {
+                if (cam == null || cam != camera) return;
+                try {
+                    Camera.Parameters p = cam.getParameters();
+                    List<String> modes = p.getSupportedFocusModes();
+                    if (modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE)) {
+                        p.setFocusMode(Camera.Parameters.FOCUS_MODE_CONTINUOUS_PICTURE);
+                        cam.setParameters(p);
+                    }
+                } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void toggleTorch() {
+        Camera c = camera;
+        if (c == null || !torchSupported) return;
+        boolean next = !torchEnabled;
+        try {
+            Camera.Parameters p = c.getParameters();
+            p.setFlashMode(next ? Camera.Parameters.FLASH_MODE_TORCH : Camera.Parameters.FLASH_MODE_OFF);
+            c.setParameters(p);
+            torchEnabled = next;
+            updateTorchButtonUi();
+        } catch (Exception ignored) {}
+    }
+
+    private void updateTorchButtonUi() {
+        if (torchBtn == null) return;
+        if (!torchSupported) {
+            torchBtn.setVisibility(View.INVISIBLE);
+            return;
+        }
+        torchBtn.setVisibility(View.VISIBLE);
+        torchBtn.setText(torchEnabled ? "关灯" : "手电筒");
+        torchBtn.setBackground(UiTheme.rounded(
+                torchEnabled ? Color.parseColor("#CC07C160") : Color.parseColor("#66000000"),
+                UiTheme.dp(this, 8)
+        ));
     }
 
     private void releaseCamera() {
         Camera c = camera;
         camera = null;
+        previewWidth = 0;
+        previewHeight = 0;
+        torchEnabled = false;
+        updateTorchButtonUi();
         if (c != null) {
             try {
                 c.setPreviewCallback(null);
@@ -532,22 +664,16 @@ public final class QrScanActivity extends Activity {
 
     private void onCameraFrame(byte[] data, Camera cam) {
         if (data == null || cam == null || scanLocked.get() || inConfirmStage) return;
+        final int w = previewWidth;
+        final int h = previewHeight;
+        if (w <= 0 || h <= 0 || data.length < w * h) return;
+
         long now = System.currentTimeMillis();
-        if (now - lastDecodeAttemptMs < 180L) return;
+        if (now - lastDecodeAttemptMs < 120L) return;
         if (!decodingFrame.compareAndSet(false, true)) return;
         lastDecodeAttemptMs = now;
 
-        int w;
-        int h;
-        try {
-            Camera.Size sz = cam.getParameters().getPreviewSize();
-            w = sz.width;
-            h = sz.height;
-        } catch (Exception e) {
-            decodingFrame.set(false);
-            return;
-        }
-        final byte[] yCopy = new byte[Math.min(data.length, w * h)];
+        final byte[] yCopy = new byte[w * h];
         System.arraycopy(data, 0, yCopy, 0, yCopy.length);
 
         decodePool.execute(() -> {
@@ -582,7 +708,7 @@ public final class QrScanActivity extends Activity {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
                 int sample = 1;
                 int longest = Math.max(bounds.outWidth, bounds.outHeight);
-                while (longest / sample > 1200) sample *= 2;
+                while (longest / sample > 1600) sample *= 2;
                 BitmapFactory.Options opts = new BitmapFactory.Options();
                 opts.inSampleSize = sample;
                 Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
