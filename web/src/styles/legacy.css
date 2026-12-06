@@ -632,6 +632,15 @@
   text-overflow: ellipsis;
 }
 
+.chat-title-count {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-left: -2px;
+}
+
 .chat-offline-tip {
   font-size: 11px;
   color: var(--danger);

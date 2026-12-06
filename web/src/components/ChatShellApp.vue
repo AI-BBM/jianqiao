@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router';
 import {
   fetchRoomDetail,
+  fetchRoomMembers,
   fetchRoomMessages,
   fetchRooms,
   fetchSessionState,
@@ -18,6 +19,7 @@ import IosGuideModal from './IosGuideModal.vue';
 import JoinRoomModal from './JoinRoomModal.vue';
 import LoginScreen from './LoginScreen.vue';
 import NicknameModal from './NicknameModal.vue';
+import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
 import {
@@ -40,10 +42,12 @@ import {
 import {
   applyMessageToRoomList,
   formatUnreadBadge,
+  getRoomDisplayName,
   loadPinnedRoomOrder,
   savePinnedRoomOrder,
   togglePinnedRoomOrder
 } from '../utils/rooms.js';
+import { extractRoomMemberCounts } from '../utils/members.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
 
 const route = useRoute();
@@ -86,6 +90,10 @@ const asStaff = ref(true);
 const joinModalOpen = ref(false);
 const iosGuideOpen = ref(false);
 const editNicknameModalOpen = ref(false);
+const membersDrawerOpen = ref(false);
+const membersLoading = ref(false);
+const membersError = ref('');
+const roomMembersData = ref(null);
 const notificationPermission = ref(
   typeof Notification !== 'undefined' ? Notification.permission : 'denied'
 );
@@ -93,6 +101,7 @@ const notificationPermission = ref(
 const workspaceRef = ref(null);
 const toastText = ref('');
 let toastTimer = null;
+let presenceRefreshTimer = null;
 let darkMediaQuery = null;
 
 const routeRoomToken = computed(() => String(route.params?.token || '').trim());
@@ -131,6 +140,96 @@ const activeRoomSummary = computed(() => {
   }
   return fromList || activeRoomDetail.value || null;
 });
+
+const activeRoomDisplayName = computed(() =>
+  activeRoomSummary.value ? getRoomDisplayName(activeRoomSummary.value) : '舰桥'
+);
+
+function clearPresenceRefreshTimer() {
+  if (presenceRefreshTimer) {
+    clearTimeout(presenceRefreshTimer);
+    presenceRefreshTimer = null;
+  }
+}
+
+function applyPresenceCounts(token, counts) {
+  const tok = String(token || '').trim();
+  if (!tok || !counts) return;
+  const memberCount = Number(counts.memberCount || 0);
+  const onlineCount = Number(counts.onlineCount || 0);
+  const offlineCount = Number(counts.offlineCount ?? Math.max(0, memberCount - onlineCount));
+
+  const idx = rooms.value.findIndex((r) => r.token === tok);
+  if (idx >= 0) {
+    const copy = [...rooms.value];
+    copy[idx] = {
+      ...copy[idx],
+      member_count: memberCount,
+      online_count: onlineCount,
+      offline_count: offlineCount
+    };
+    rooms.value = copy;
+  }
+  if (activeRoomDetail.value && activeRoomDetail.value.token === tok) {
+    activeRoomDetail.value = {
+      ...activeRoomDetail.value,
+      member_count: memberCount,
+      online_count: onlineCount,
+      offline_count: offlineCount
+    };
+  }
+}
+
+async function loadRoomMembers(token, { silent = false } = {}) {
+  const tok = String(token || activeRoomToken.value || '').trim();
+  if (!tok) return;
+  if (!silent) {
+    membersLoading.value = true;
+    membersError.value = '';
+  }
+  try {
+    const data = await fetchRoomMembers(tok);
+    if (activeRoomToken.value !== tok) return;
+    roomMembersData.value = data;
+    membersError.value = '';
+    applyPresenceCounts(tok, {
+      memberCount: data.totalCount,
+      onlineCount: data.onlineCount,
+      offlineCount: data.offlineCount
+    });
+  } catch (err) {
+    if (activeRoomToken.value !== tok) return;
+    if (err?.status === 401) {
+      membersDrawerOpen.value = false;
+      handleSessionExpired();
+      return;
+    }
+    if (!silent || !roomMembersData.value) {
+      membersError.value =
+        err?.status === 404
+          ? '当前服务暂未返回成员列表，请稍后重试'
+          : err?.message || '成员信息加载失败，请点击重试';
+    }
+  } finally {
+    if (!silent && activeRoomToken.value === tok) {
+      membersLoading.value = false;
+    }
+  }
+}
+
+function handleOpenRoomInfo() {
+  if (!activeRoomToken.value) {
+    handleOpenSettings(isDesktop.value ? 'desktop' : 'chat');
+    return;
+  }
+  membersDrawerOpen.value = true;
+  loadRoomMembers(activeRoomToken.value, { silent: false });
+}
+
+function handleOpenSettingsFromDrawer() {
+  membersDrawerOpen.value = false;
+  handleOpenSettings(isDesktop.value ? 'desktop' : 'chat');
+}
 
 function syncNavState(next) {
   navState.value = next || viewNav.getState();
@@ -292,6 +391,21 @@ const sseManager = createSseManager({
       };
       rooms.value = copy;
     }
+  },
+  onPresence(payload) {
+    const tok = String(payload?.room_token || '').trim();
+    if (!tok) return;
+    const counts = extractRoomMemberCounts(payload);
+    applyPresenceCounts(tok, counts);
+    if (membersDrawerOpen.value && tok === activeRoomToken.value) {
+      clearPresenceRefreshTimer();
+      presenceRefreshTimer = setTimeout(() => {
+        presenceRefreshTimer = null;
+        if (membersDrawerOpen.value && activeRoomToken.value === tok) {
+          loadRoomMembers(tok, { silent: true });
+        }
+      }, 500);
+    }
   }
 });
 
@@ -313,6 +427,12 @@ async function refreshRoomList(showFeedback = false) {
 async function openRoom(token, { pushRoute = true } = {}) {
   const clean = String(token || '').trim();
   if (!clean) return;
+  if (activeRoomToken.value !== clean) {
+    membersDrawerOpen.value = false;
+    roomMembersData.value = null;
+    membersError.value = '';
+    clearPresenceRefreshTimer();
+  }
   activeRoomToken.value = clean;
   syncNavState(viewNav.openChat(clean));
   messages.value = [];
@@ -328,10 +448,26 @@ async function openRoom(token, { pushRoute = true } = {}) {
       fetchRoomMessages(clean, { limit: 50 })
     ]);
     if (activeRoomToken.value !== clean) return;
-    if (detail && detail.room) {
-      activeRoomDetail.value = detail.room;
-      if (!rooms.value.some((r) => r.token === clean)) {
-        rooms.value = [detail.room, ...rooms.value];
+    if (detail) {
+      const counts = extractRoomMemberCounts(detail);
+      const baseRoom = detail.room && typeof detail.room === 'object' ? detail.room : { token: clean };
+      const mergedRoom = {
+        ...baseRoom,
+        token: baseRoom.token || clean,
+        ...(counts.memberCount > 0 || detail.member_count !== undefined || detail.room?.member_count !== undefined
+          ? {
+              member_count: counts.memberCount,
+              online_count: counts.onlineCount,
+              offline_count: counts.offlineCount
+            }
+          : {})
+      };
+      activeRoomDetail.value = mergedRoom;
+      const existingIdx = rooms.value.findIndex((r) => r.token === clean);
+      if (existingIdx < 0) {
+        rooms.value = [mergedRoom, ...rooms.value];
+      } else if (counts.memberCount > 0) {
+        applyPresenceCounts(clean, counts);
       }
     }
     messages.value = msgRes.messages;
@@ -583,6 +719,10 @@ function handleNicknameSaved({ nickname }) {
 
 function handleSessionExpired() {
   sseManager.stop();
+  membersDrawerOpen.value = false;
+  roomMembersData.value = null;
+  membersError.value = '';
+  clearPresenceRefreshTimer();
   auth.value = {
     authenticated: false,
     isAdmin: false,
@@ -604,6 +744,10 @@ function handleSessionExpired() {
 async function handleLogout() {
   const wasAdmin = auth.value.isAdmin;
   sseManager.stop();
+  membersDrawerOpen.value = false;
+  roomMembersData.value = null;
+  membersError.value = '';
+  clearPresenceRefreshTimer();
   await logoutSession(wasAdmin);
   auth.value = {
     authenticated: false,
@@ -660,6 +804,7 @@ onBeforeUnmount(() => {
     darkMediaQuery?.removeEventListener?.('change', onSystemThemeChange);
   } catch {}
   sseManager.stop();
+  clearPresenceRefreshTimer();
   if (toastTimer) clearTimeout(toastTimer);
 });
 </script>
@@ -716,6 +861,7 @@ onBeforeUnmount(() => {
       @send-text="handleSendText"
       @upload-file="handleUploadFile"
       @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
+      @open-room-info="handleOpenRoomInfo"
     />
 
     <!-- Page 3: Independent WeChat-style Settings Page -->
@@ -815,6 +961,17 @@ onBeforeUnmount(() => {
     />
 
     <IosGuideModal v-if="iosGuideOpen" @close="iosGuideOpen = false" />
+
+    <RoomMembersDrawer
+      :open="membersDrawerOpen"
+      :room-name="activeRoomDisplayName"
+      :loading="membersLoading"
+      :error="membersError"
+      :members-data="roomMembersData"
+      @close="membersDrawerOpen = false"
+      @refresh="loadRoomMembers(activeRoomToken, { silent: false })"
+      @open-settings="handleOpenSettingsFromDrawer"
+    />
   </div>
 
   <div v-if="toastText" id="toast" class="toast">{{ toastText }}</div>

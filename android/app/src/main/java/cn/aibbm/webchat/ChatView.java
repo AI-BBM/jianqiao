@@ -16,7 +16,6 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.LruCache;
 import android.view.Gravity;
-import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -31,7 +30,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ListView;
-import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -46,6 +44,7 @@ import java.util.concurrent.Executors;
 public final class ChatView extends LinearLayout {
     public interface Callback {
         void onBackClick();
+        void onMoreClick();
         void onRefreshClick();
         void onClearCacheClick();
         void onLoadMoreClick(long beforeId);
@@ -53,9 +52,6 @@ public final class ChatView extends LinearLayout {
         void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
     }
-
-    private static final int MENU_REFRESH = 1;
-    private static final int MENU_CLEAR_CACHE = 2;
 
     private static final class RoundedOutlineProvider extends ViewOutlineProvider {
         private final float radiusPx;
@@ -203,6 +199,7 @@ public final class ChatView extends LinearLayout {
     private final Set<String> loadingUrls = new HashSet<>();
 
     private final TextView titleView;
+    private final TextView titleCountView;
     private final Button loadMoreBtn;
     private final ListView listView;
     private final LinearLayout mentionPanel;
@@ -231,6 +228,8 @@ public final class ChatView extends LinearLayout {
     private final List<ChatMentionHelper.MentionCandidate> filteredMentionCandidates = new ArrayList<>();
     private final List<String> knownMentionNames = new ArrayList<>();
     private String roomToken = "";
+    private String roomBaseTitle = "会话";
+    private int roomMemberCount = 0;
     private String roomBotName = ChatMentionHelper.DEFAULT_BOT_NAME;
     private boolean isAdmin = false;
     private boolean hasMore = false;
@@ -281,6 +280,9 @@ public final class ChatView extends LinearLayout {
         dotLp.rightMargin = UiTheme.dp(ctx, 7);
         centerTitleRow.addView(onlineDot, dotLp);
 
+        int screenWidthPx = ctx.getResources().getDisplayMetrics().widthPixels;
+        int maxTitlePx = Math.max(UiTheme.dp(ctx, 120), screenWidthPx - UiTheme.dp(ctx, 180));
+
         titleView = new TextView(ctx);
         titleView.setText("会话");
         titleView.setTextSize(17);
@@ -288,10 +290,23 @@ public final class ChatView extends LinearLayout {
         titleView.setTextColor(theme.textPrimary);
         titleView.setSingleLine(true);
         titleView.setEllipsize(TextUtils.TruncateAt.END);
+        titleView.setMaxWidth(maxTitlePx);
         centerTitleRow.addView(titleView, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        titleCountView = new TextView(ctx);
+        titleCountView.setText("");
+        titleCountView.setTextSize(15);
+        titleCountView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCountView.setTextColor(theme.textSecondary);
+        titleCountView.setSingleLine(true);
+        titleCountView.setVisibility(View.GONE);
+        LayoutParams countLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        countLp.leftMargin = UiTheme.dp(ctx, 3);
+        centerTitleRow.addView(titleCountView, countLp);
+
         FrameLayout moreBox = new FrameLayout(ctx);
-        moreBox.setOnClickListener(this::showMoreMenu);
+        moreBox.setContentDescription("聊天室信息与成员");
+        moreBox.setOnClickListener(v -> callback.onMoreClick());
         UiIcons.IconView moreIcon = UiIcons.create(ctx, UiIcons.ICON_MORE, theme.textPrimary, 1.8f);
         FrameLayout.LayoutParams moreIconLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 22), UiTheme.dp(ctx, 22));
         moreIconLp.gravity = Gravity.CENTER;
@@ -570,25 +585,6 @@ public final class ChatView extends LinearLayout {
         return tile;
     }
 
-    private void showMoreMenu(View anchor) {
-        PopupMenu menu = new PopupMenu(getContext(), anchor);
-        menu.getMenu().add(Menu.NONE, MENU_REFRESH, 1, "刷新当前会话");
-        menu.getMenu().add(Menu.NONE, MENU_CLEAR_CACHE, 2, "清理图片与附件缓存");
-        menu.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == MENU_REFRESH) {
-                callback.onRefreshClick();
-                return true;
-            }
-            if (item.getItemId() == MENU_CLEAR_CACHE) {
-                thumbCache.evictAll();
-                callback.onClearCacheClick();
-                return true;
-            }
-            return false;
-        });
-        menu.show();
-    }
-
     private void setQuoteMessage(Models.ChatMessage msg) {
         if (msg == null) return;
         activeQuotePrefix = msg.buildQuotePrefix();
@@ -773,8 +769,10 @@ public final class ChatView extends LinearLayout {
         this.roomToken = roomToken != null ? roomToken : "";
         this.isAdmin = isAdmin;
         this.roomBotName = ChatMentionHelper.DEFAULT_BOT_NAME;
+        this.roomBaseTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "会话";
+        this.roomMemberCount = 0;
         expandedSystemNoticeIds.clear();
-        titleView.setText(title != null && !title.isEmpty() ? title : "会话");
+        applyTitleDisplay();
         hideMentionPanel();
         clearQuote();
         rebuildMentionPool();
@@ -814,10 +812,39 @@ public final class ChatView extends LinearLayout {
     }
 
     public void updateRoomMeta(String title, String botName) {
+        updateRoomMeta(title, botName, roomMemberCount);
+    }
+
+    public void updateRoomMeta(String title, String botName, int memberCount) {
         if (title != null && !title.trim().isEmpty()) {
-            titleView.setText(title.trim());
+            roomBaseTitle = title.trim();
         }
+        if (memberCount > 0) {
+            roomMemberCount = memberCount;
+        }
+        applyTitleDisplay();
         setBotName(botName);
+    }
+
+    public void updateRoomMemberCount(int memberCount) {
+        roomMemberCount = Math.max(0, memberCount);
+        applyTitleDisplay();
+    }
+
+    public String getRoomBaseTitle() {
+        return roomBaseTitle;
+    }
+
+    private void applyTitleDisplay() {
+        titleView.setText(roomBaseTitle);
+        if (roomMemberCount > 0) {
+            titleCountView.setText("(" + roomMemberCount + ")");
+            titleCountView.setVisibility(View.VISIBLE);
+        } else {
+            titleCountView.setText("");
+            titleCountView.setVisibility(View.GONE);
+        }
+        titleView.setContentDescription(RoomMembersHelper.formatRoomTitleWithCount(roomBaseTitle, roomMemberCount));
     }
 
     public String getRoomToken() {

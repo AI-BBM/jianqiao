@@ -11,6 +11,7 @@ import {
   mentionsCurrentUser
 } from '../utils/mentions.js';
 import { getComposerActionMode } from '../utils/navigation.js';
+import { extractRoomMemberCounts, formatRoomTitleWithCount } from '../utils/members.js';
 import { formatFileSize, formatMessageTime, formatUnreadBadge, getRoomDisplayName } from '../utils/rooms.js';
 import { createScrollController, detectGeometryChange, isNearBottom } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
@@ -29,7 +30,7 @@ const props = defineProps({
   sseStatus: { type: String, default: 'connected' }
 });
 
-const emit = defineEmits(['back', 'load-more', 'send-text', 'upload-file', 'open-settings']);
+const emit = defineEmits(['back', 'load-more', 'send-text', 'upload-file', 'open-settings', 'open-room-info']);
 
 const listRef = ref(null);
 const contentWrapRef = ref(null);
@@ -71,6 +72,8 @@ const activeMention = ref(null);
 const mentionActiveIndex = ref(0);
 
 const roomTitle = computed(() => (props.room ? getRoomDisplayName(props.room) : '舰桥'));
+const roomMemberCount = computed(() => extractRoomMemberCounts(props.room).memberCount);
+const roomTitleWithCount = computed(() => formatRoomTitleWithCount(roomTitle.value, roomMemberCount.value));
 const roomBotName = computed(() => String(props.room?.bot_name || '').trim() || '项目助手');
 const composerMode = computed(() => getComposerActionMode(draft.value));
 
@@ -743,7 +746,7 @@ defineExpose({
       </div>
 
       <div class="chat-title-wrap">
-        <div class="chat-title-row">
+        <div class="chat-title-row" :title="roomTitleWithCount">
           <span
             id="connDot"
             class="status-dot"
@@ -751,6 +754,9 @@ defineExpose({
             :title="sseStatus === 'connected' ? '实时连接正常' : '连接重连中…'"
           />
           <h1 id="roomTitle" class="chat-title">{{ roomTitle }}</h1>
+          <span v-if="roomMemberCount > 0" id="roomMemberCount" class="chat-title-count">
+            ({{ roomMemberCount }})
+          </span>
         </div>
         <div v-if="sseStatus !== 'connected'" id="connOfflineLabel" class="chat-offline-tip">
           连接重连中…
@@ -762,9 +768,9 @@ defineExpose({
           id="openChatSettingsBtn"
           type="button"
           class="chrome-icon-btn"
-          aria-label="配置"
-          title="配置与设置"
-          @click="emit('open-settings')"
+          :aria-label="room ? '聊天室信息与成员' : '配置'"
+          :title="room ? '聊天室信息与成员' : '配置与设置'"
+          @click="room ? emit('open-room-info') : emit('open-settings')"
         >
           <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
             <circle cx="5" cy="12" r="1.75" />

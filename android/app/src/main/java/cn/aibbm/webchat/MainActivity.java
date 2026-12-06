@@ -176,6 +176,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
+        public void onMoreClick() {
+            act.openRoomMembersDialog();
+        }
+
+        @Override
         public void onRefreshClick() {
             if (!act.chatView.getRoomToken().isEmpty()) {
                 act.loadRoomMessages(act.chatView.getRoomToken(), 0L, false);
@@ -241,6 +246,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private boolean autoLandedSingleRoom = false;
     private boolean nicknameDialogShowing = false;
     private boolean inChatScreen = false;
+    private RoomMembersDialog roomMembersDialog;
+    private Runnable pendingPresenceRefreshTask;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -935,6 +942,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         String title = titleHint;
         String subtitle = subtitleHint;
         String botNameHint = ChatMentionHelper.DEFAULT_BOT_NAME;
+        int cachedMemberCount = 0;
         for (Models.RoomInfo r : cachedRooms) {
             if (roomToken.equals(r.token)) {
                 if (title == null || title.isEmpty()) {
@@ -942,10 +950,15 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     subtitle = r.customerPhone;
                 }
                 botNameHint = r.effectiveBotName();
+                cachedMemberCount = Math.max(0, r.memberCount);
                 break;
             }
         }
+        dismissRoomMembersDialog();
         chatView.configure(roomToken, title != null && !title.isEmpty() ? title : "会话", subtitle, authState.isAdmin);
+        if (cachedMemberCount > 0) {
+            chatView.updateRoomMemberCount(cachedMemberCount);
+        }
         chatView.setBotName(botNameHint);
         chatView.setSelfMentionNames(authState.selfMentionNames());
         chatView.setMessages(new ArrayList<>(), false);
@@ -959,8 +972,16 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             try {
                 Models.RoomInfo info = ApiClient.fetchRoomInfo(MainActivity.this, roomToken);
                 uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (info.memberCount > 0) {
+                        applyRoomMemberCountsToCache(roomToken, info.memberCount, info.onlineCount);
+                    }
                     if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
-                        chatView.updateRoomMeta(info.displayName(), info.effectiveBotName());
+                        chatView.updateRoomMeta(info.displayName(), info.effectiveBotName(), info.memberCount);
+                        if (roomMembersDialog != null && roomMembersDialog.isShowing()
+                                && roomToken.equals(roomMembersDialog.getRoomToken())) {
+                            roomMembersDialog.setRoomName(info.displayName());
+                        }
                     }
                 });
             } catch (Exception ignored) {}
@@ -971,11 +992,122 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void closeChatToRoomList() {
         inChatScreen = false;
         AppState.activeRoomToken = "";
+        dismissRoomMembersDialog();
         chatView.hideMentionPanel();
         chatView.hidePlusPanel();
         chatView.setVisibility(View.GONE);
         mainShell.setVisibility(View.VISIBLE);
         refreshRooms(false);
+    }
+
+    private void applyRoomMemberCountsToCache(String roomToken, int memberCount, int onlineCount) {
+        if (roomToken == null || roomToken.isEmpty() || memberCount < 0) return;
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token)) {
+                r.memberCount = memberCount;
+                r.onlineCount = Math.max(0, onlineCount);
+                break;
+            }
+        }
+    }
+
+    private void cancelPendingPresenceRefresh() {
+        if (pendingPresenceRefreshTask != null) {
+            uiHandler.removeCallbacks(pendingPresenceRefreshTask);
+            pendingPresenceRefreshTask = null;
+        }
+    }
+
+    private void dismissRoomMembersDialog() {
+        cancelPendingPresenceRefresh();
+        if (roomMembersDialog != null) {
+            roomMembersDialog.dismiss();
+            roomMembersDialog = null;
+        }
+    }
+
+    private void openRoomMembersDialog() {
+        String token = chatView.getRoomToken();
+        if (token == null || token.isEmpty() || isFinishing() || isDestroyed()) return;
+        dismissRoomMembersDialog();
+        RoomMembersDialog dlg = new RoomMembersDialog(
+                this,
+                theme,
+                token,
+                chatView.getRoomBaseTitle(),
+                new RoomMembersDialog.Listener() {
+                    @Override
+                    public void onRefreshMembersOnly() {
+                        loadRoomMembersAsync(token, false);
+                    }
+
+                    @Override
+                    public void onRefreshSessionAndMembers() {
+                        loadRoomMessages(token, 0L, false);
+                        loadRoomMembersAsync(token, false);
+                        Toast.makeText(MainActivity.this, "正在刷新会话与成员状态...", Toast.LENGTH_SHORT).show();
+                    }
+
+                    @Override
+                    public void onClearCache() {
+                        chatView.clearMemoryThumbCache();
+                        confirmClearCache();
+                    }
+
+                    @Override
+                    public void onDismissed() {
+                        cancelPendingPresenceRefresh();
+                        if (roomMembersDialog != null && token.equals(roomMembersDialog.getRoomToken())) {
+                            roomMembersDialog = null;
+                        }
+                    }
+                }
+        );
+        roomMembersDialog = dlg;
+        dlg.show();
+        loadRoomMembersAsync(token, false);
+    }
+
+    private void loadRoomMembersAsync(String roomToken, boolean silent) {
+        if (roomToken == null || roomToken.isEmpty()) return;
+        if (!silent && roomMembersDialog != null && roomMembersDialog.isShowing()
+                && roomToken.equals(roomMembersDialog.getRoomToken())) {
+            roomMembersDialog.setLoading(true);
+        }
+        ioPool.execute(() -> {
+            try {
+                Models.RoomMembersResult res = ApiClient.fetchRoomMembers(MainActivity.this, roomToken);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (res.ok) {
+                        applyRoomMemberCountsToCache(roomToken, res.totalCount, res.onlineCount);
+                        if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                            chatView.updateRoomMemberCount(res.totalCount);
+                        }
+                        if (roomMembersDialog != null && roomMembersDialog.isShowing()
+                                && roomToken.equals(roomMembersDialog.getRoomToken())) {
+                            roomMembersDialog.updateData(res);
+                        }
+                    } else if (!silent && roomMembersDialog != null && roomMembersDialog.isShowing()
+                            && roomToken.equals(roomMembersDialog.getRoomToken())) {
+                        roomMembersDialog.showError(res.errorMessage);
+                    }
+                });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> {
+                    dismissRoomMembersDialog();
+                    handleAuthExpired(e.getMessage());
+                });
+            } catch (Exception e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (!silent && roomMembersDialog != null && roomMembersDialog.isShowing()
+                            && roomToken.equals(roomMembersDialog.getRoomToken())) {
+                        roomMembersDialog.showError("成员信息加载失败，请点击重试");
+                    }
+                });
+            }
+        });
     }
 
     private void loadRoomMessages(String roomToken, long beforeId, boolean prepend) {
@@ -1191,6 +1323,28 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     }
 
     @Override
+    public void onPresenceEvent(String roomToken, int totalCount, int onlineCount, int offlineCount) {
+        if (isFinishing() || isDestroyed() || roomToken == null || roomToken.isEmpty()) return;
+        applyRoomMemberCountsToCache(roomToken, totalCount, onlineCount);
+        if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+            chatView.updateRoomMemberCount(totalCount);
+            if (roomMembersDialog != null && roomMembersDialog.isShowing()
+                    && roomToken.equals(roomMembersDialog.getRoomToken())) {
+                cancelPendingPresenceRefresh();
+                pendingPresenceRefreshTask = () -> {
+                    pendingPresenceRefreshTask = null;
+                    if (!isFinishing() && !isDestroyed()
+                            && roomMembersDialog != null && roomMembersDialog.isShowing()
+                            && roomToken.equals(roomMembersDialog.getRoomToken())) {
+                        loadRoomMembersAsync(roomToken, true);
+                    }
+                };
+                uiHandler.postDelayed(pendingPresenceRefreshTask, 500L);
+            }
+        }
+    }
+
+    @Override
     public void onAuthExpired() {
         handleAuthExpired("登录状态已过期，请重新登录");
     }
@@ -1335,6 +1489,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     @Override
     protected void onDestroy() {
+        dismissRoomMembersDialog();
         uiHandler.removeCallbacksAndMessages(null);
         sseClient.stop();
         chatView.destroy();

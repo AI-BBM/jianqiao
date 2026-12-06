@@ -79,6 +79,8 @@ public final class Models {
         public long lastReadMsgId = 0L;
         public int messageCount = 0;
         public int unreadCount = 0;
+        public int memberCount = 0;
+        public int onlineCount = 0;
         public boolean hasIsFrequentField = false;
         public boolean isFrequent = false;
         public boolean archived = false;
@@ -157,6 +159,35 @@ public final class Models {
         public String roomToken = "";
         public long lastReadMsgId = 0L;
         public int unreadCount = 0;
+    }
+
+    public static final class RoomMember {
+        public String memberId = "";
+        public String name = "";
+        public String role = "customer";
+        public boolean online = false;
+        public boolean isSelf = false;
+        public String joinedAt = "";
+        public String lastSeenAt = "";
+    }
+
+    public static final class RoomMembersResult {
+        public boolean ok = false;
+        public int httpStatus = 0;
+        public String errorMessage = "";
+        public String roomToken = "";
+        public int totalCount = 0;
+        public int onlineCount = 0;
+        public int offlineCount = 0;
+        public final List<RoomMember> members = new ArrayList<>();
+        public RoomMember assistant = null;
+    }
+
+    public static final class PresenceEvent {
+        public String roomToken = "";
+        public int totalCount = 0;
+        public int onlineCount = 0;
+        public int offlineCount = 0;
     }
 
     public static final class SmsSendResult {
@@ -459,6 +490,8 @@ public final class Models {
         r.messageCount = obj.optInt("message_count", 0);
         int unread = obj.has("unread_count") ? obj.optInt("unread_count", 0) : obj.optInt("unread", 0);
         r.unreadCount = Math.max(0, unread);
+        r.memberCount = Math.max(0, obj.optInt("member_count", 0));
+        r.onlineCount = Math.max(0, obj.optInt("online_count", 0));
         r.hasIsFrequentField = obj.has("is_frequent");
         r.isFrequent = obj.optBoolean("is_frequent", false);
         r.archived = obj.optBoolean("archived", false);

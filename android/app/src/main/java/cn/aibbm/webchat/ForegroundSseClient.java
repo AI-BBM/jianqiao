@@ -16,6 +16,7 @@ public final class ForegroundSseClient {
     public interface Listener {
         void onMessageEvent(String roomToken, String roomName, Models.ChatMessage message);
         void onReadEvent(String roomToken, long lastReadMsgId, int unreadCount);
+        void onPresenceEvent(String roomToken, int totalCount, int onlineCount, int offlineCount);
         void onAuthExpired();
     }
 
@@ -137,6 +138,21 @@ public final class ForegroundSseClient {
         try {
             JSONObject ev = new JSONObject(rawJson);
             String roomToken = ev.optString("room_token", "");
+            if ("presence".equalsIgnoreCase(eventType)
+                    || (!ev.has("message") && !ev.has("last_read_msg_id")
+                    && (ev.has("total_count") || ev.has("member_count")) && ev.has("online_count"))) {
+                Models.PresenceEvent presence = RoomMembersHelper.parsePresenceEventJson(rawJson);
+                if (presence != null && !presence.roomToken.isEmpty() && listener != null) {
+                    mainHandler.post(() -> listener.onPresenceEvent(
+                            presence.roomToken,
+                            presence.totalCount,
+                            presence.onlineCount,
+                            presence.offlineCount
+                    ));
+                }
+                return;
+            }
+
             if ("read".equalsIgnoreCase(eventType) || (!ev.has("message") && ev.has("last_read_msg_id"))) {
                 long lastReadId = ev.optLong("last_read_msg_id", 0L);
                 int unreadCount = ev.optInt("unread_count", 0);

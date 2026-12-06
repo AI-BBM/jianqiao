@@ -653,11 +653,49 @@ public final class ApiClient {
         if (!res.isOk()) {
             throw new IOException(res.optErrorMessage("获取房间信息失败"));
         }
-        JSONObject obj = new JSONObject(res.body);
-        if (obj.has("room") && obj.optJSONObject("room") != null) {
-            obj = obj.optJSONObject("room");
+        JSONObject rootObj = new JSONObject(res.body);
+        JSONObject roomObj = (rootObj.has("room") && rootObj.optJSONObject("room") != null)
+                ? rootObj.optJSONObject("room")
+                : rootObj;
+        Models.RoomInfo info = Models.parseRoomJson(roomObj);
+        if (info.memberCount <= 0 && rootObj.has("member_count")) {
+            info.memberCount = Math.max(0, rootObj.optInt("member_count", 0));
         }
-        return Models.parseRoomJson(obj);
+        if (info.onlineCount <= 0 && rootObj.has("online_count")) {
+            info.onlineCount = Math.max(0, rootObj.optInt("online_count", 0));
+        }
+        return info;
+    }
+
+    public static Models.RoomMembersResult fetchRoomMembers(Context ctx, String roomToken) throws Exception {
+        HttpResult res = requestJson(
+                ctx,
+                "GET",
+                AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/members",
+                null
+        );
+        if (res.code == 401) {
+            throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+        }
+        if (!res.isOk()) {
+            Models.RoomMembersResult failed = new Models.RoomMembersResult();
+            failed.ok = false;
+            failed.httpStatus = res.code;
+            failed.roomToken = roomToken != null ? roomToken : "";
+            failed.errorMessage = res.code == 404
+                    ? "当前服务暂未返回成员列表，请稍后重试"
+                    : res.optErrorMessage("成员信息加载失败");
+            return failed;
+        }
+        Models.RoomMembersResult parsed = RoomMembersHelper.parseMembersJson(res.body);
+        parsed.httpStatus = res.code;
+        if (parsed.roomToken.isEmpty() && roomToken != null) {
+            parsed.roomToken = roomToken;
+        }
+        if (!parsed.ok && parsed.errorMessage.isEmpty()) {
+            parsed.errorMessage = "成员信息解析失败，请点击重试";
+        }
+        return parsed;
     }
 
     public static List<Models.ChatMessage> fetchMessages(Context ctx, String roomToken, int limit, long beforeId, long afterId) throws Exception {

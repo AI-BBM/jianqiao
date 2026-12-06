@@ -1,4 +1,5 @@
 import { extractRoomTokenFromInput, isFullRoomUrl } from '../utils/onboarding.js';
+import { normalizeRoomMembersPayload } from '../utils/members.js';
 
 async function requestJson(url, options = {}) {
   const headers = {
@@ -239,6 +240,17 @@ export async function fetchRoomDetail(roomToken) {
   if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
   if (!res.ok) throw new Error(res.data?.error || '获取房间信息失败');
   return res.data || {};
+}
+
+export async function fetchRoomMembers(roomToken) {
+  const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/members`);
+  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+  if (!res.ok) {
+    throw Object.assign(new Error(res.data?.error || '获取聊天室成员信息失败'), {
+      status: res.status
+    });
+  }
+  return normalizeRoomMembersPayload(res.data);
 }
 
 export async function fetchRoomMessages(roomToken, { limit = 50, beforeId = 0, afterId = 0 } = {}) {
