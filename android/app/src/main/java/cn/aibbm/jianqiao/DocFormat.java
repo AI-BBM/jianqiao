@@ -11,6 +11,7 @@ public final class DocFormat {
     public static final int KIND_IMAGE = 3;
     public static final int KIND_TEXT = 4;
     public static final int KIND_VIDEO = 5;
+    public static final int KIND_SPREADSHEET = 6;
 
     private DocFormat() {}
 
@@ -38,6 +39,11 @@ public final class DocFormat {
                     return KIND_DOCX;
                 case "doc":
                     return KIND_UNSUPPORTED;
+                case "xlsx":
+                case "csv":
+                    return KIND_SPREADSHEET;
+                case "xls":
+                    return KIND_UNSUPPORTED;
                 case "png":
                 case "jpg":
                 case "jpeg":
@@ -51,7 +57,6 @@ public final class DocFormat {
                 case "md":
                 case "markdown":
                 case "log":
-                case "csv":
                 case "json":
                 case "yaml":
                 case "yml":
@@ -78,6 +83,13 @@ public final class DocFormat {
             if ("application/pdf".equals(mime)) return KIND_PDF;
             if ("application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime)) return KIND_DOCX;
             if ("application/msword".equals(mime)) return KIND_UNSUPPORTED;
+            if ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".equals(mime)
+                    || "text/csv".equals(mime)
+                    || "application/csv".equals(mime)
+                    || "text/comma-separated-values".equals(mime)) {
+                return KIND_SPREADSHEET;
+            }
+            if ("application/vnd.ms-excel".equals(mime)) return KIND_UNSUPPORTED;
             if (mime.startsWith("image/")) return KIND_IMAGE;
             if (mime.startsWith("video/")) return KIND_VIDEO;
             if (mime.startsWith("text/") || "application/json".equals(mime) || "application/x-yaml".equals(mime)) {
@@ -85,6 +97,34 @@ public final class DocFormat {
             }
         }
         return KIND_UNSUPPORTED;
+    }
+
+    public static boolean isLegacyXls(String fileName, String mimeType) {
+        if ("xls".equals(extractExtension(fileName))) {
+            return true;
+        }
+        if (mimeType != null) {
+            String mime = mimeType.trim().toLowerCase(Locale.ROOT);
+            int semi = mime.indexOf(';');
+            if (semi >= 0) mime = mime.substring(0, semi).trim();
+            return "application/vnd.ms-excel".equals(mime);
+        }
+        return false;
+    }
+
+    public static boolean isCsvFile(String fileName, String mimeType) {
+        if ("csv".equals(extractExtension(fileName))) {
+            return true;
+        }
+        if (mimeType != null) {
+            String mime = mimeType.trim().toLowerCase(Locale.ROOT);
+            int semi = mime.indexOf(';');
+            if (semi >= 0) mime = mime.substring(0, semi).trim();
+            return "text/csv".equals(mime)
+                    || "application/csv".equals(mime)
+                    || "text/comma-separated-values".equals(mime);
+        }
+        return false;
     }
 
     public static boolean isCodeLikeText(String fileName) {

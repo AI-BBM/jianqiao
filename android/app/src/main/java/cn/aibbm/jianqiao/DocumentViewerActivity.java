@@ -2,6 +2,8 @@ package cn.aibbm.jianqiao;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -59,7 +61,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -198,6 +202,19 @@ public final class DocumentViewerActivity extends Activity {
     // Animated drawable & HD zoomable image view refs for cleanup
     private AnimatedImageDrawable activeAnimatedDrawable;
     private ZoomableImageView activeZoomImageView;
+
+    // Native spreadsheet (.xlsx / .csv) viewer state (zero WebView)
+    private static final float SPREADSHEET_MIN_FONT_SP = 11f;
+    private static final float SPREADSHEET_MAX_FONT_SP = 18f;
+    private XlsxParser.WorkbookData activeWorkbook;
+    private int activeSheetIndex = 0;
+    private float spreadsheetFontSp = 13f;
+    private boolean spreadsheetLandscape = false;
+    private LinearLayout spreadsheetSheetTabsRow;
+    private TextView spreadsheetStatsView;
+    private TextView spreadsheetFontSizeView;
+    private Button spreadsheetOrientBtn;
+    private FrameLayout spreadsheetGridHost;
 
     // Native in-app video player state (TextureView + MediaPlayer, zero WebView)
     private boolean isVideoMode = false;
@@ -468,8 +485,18 @@ public final class DocumentViewerActivity extends Activity {
             case DocFormat.KIND_VIDEO:
                 renderVideo(file);
                 break;
+            case DocFormat.KIND_SPREADSHEET:
+                renderSpreadsheet(file);
+                break;
             default:
-                renderUnsupportedFallback(file, "暂不支持应用内预览此文件格式");
+                if (DocFormat.isLegacyXls(currentDisplayName, currentMime)) {
+                    renderUnsupportedFallback(
+                            file,
+                            "旧版 .xls 二进制格式暂不支持应用内直接渲染，请点击「用其他应用打开」查看，或另存为 .xlsx"
+                    );
+                } else {
+                    renderUnsupportedFallback(file, "暂不支持应用内预览此文件格式");
+                }
                 break;
         }
     }
@@ -633,6 +660,464 @@ public final class DocumentViewerActivity extends Activity {
                 .setTitle("跳转到页面（共 " + pdfPageCount + " 页）")
                 .setItems(items, (d, which) -> showPdfPage(which))
                 .show();
+    }
+
+    // ==================== Native Spreadsheet Viewer (.xlsx / .csv, Zero WebView) ====================
+
+    private void renderSpreadsheet(File file) {
+        loadingText.setText("正在解析表格文件...");
+        final String nameSnapshot = currentDisplayName;
+        final String mimeSnapshot = currentMime;
+        ioPool.execute(() -> {
+            try {
+                XlsxParser.WorkbookData wb = XlsxParser.parseFile(file, nameSnapshot, mimeSnapshot);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (wb == null || wb.getSheets().isEmpty()) {
+                        renderUnsupportedFallback(file, "表格内容为空，无法在应用内预览");
+                    } else {
+                        showSpreadsheetViewer(wb);
+                    }
+                });
+            } catch (Throwable e) {
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    renderUnsupportedFallback(file, "无法在应用内解析该表格文件（" + safeErr(e) + "）");
+                });
+            }
+        });
+    }
+
+    private void showSpreadsheetViewer(XlsxParser.WorkbookData wb) {
+        activeWorkbook = wb;
+        activeSheetIndex = 0;
+        contentContainer.removeAllViews();
+
+        if (currentFile != null) {
+            String sizeStr = Models.formatFileSize(currentFile.length());
+            int sheetCount = wb.getSheets().size();
+            String sheetLabel = sheetCount > 1 ? (sheetCount + " 个工作表") : ("csv".equals(wb.getSourceType()) ? "CSV 表格" : "1 个工作表");
+            subtitleView.setText((sizeStr.isEmpty() ? "" : (sizeStr + " · ")) + sheetLabel);
+        }
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(theme.bgPrimary);
+
+        // Control bar: stats + font size A-/A+ + Landscape/Portrait toggle
+        LinearLayout ctrlBar = new LinearLayout(this);
+        ctrlBar.setOrientation(LinearLayout.HORIZONTAL);
+        ctrlBar.setGravity(Gravity.CENTER_VERTICAL);
+        ctrlBar.setBackgroundColor(theme.bgSection);
+        ctrlBar.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 6), UiTheme.dp(this, 10), UiTheme.dp(this, 6));
+        root.addView(ctrlBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        spreadsheetStatsView = new TextView(this);
+        spreadsheetStatsView.setTextSize(12f);
+        spreadsheetStatsView.setTextColor(theme.textSecondary);
+        spreadsheetStatsView.setSingleLine(true);
+        spreadsheetStatsView.setEllipsize(TextUtils.TruncateAt.END);
+        ctrlBar.addView(spreadsheetStatsView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button fontDownBtn = makeToolbarButton("A-", v -> adjustSpreadsheetFontSize(-1f));
+        LinearLayout.LayoutParams fdLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 30));
+        fdLp.rightMargin = UiTheme.dp(this, 4);
+        ctrlBar.addView(fontDownBtn, fdLp);
+
+        spreadsheetFontSizeView = new TextView(this);
+        spreadsheetFontSizeView.setText(((int) spreadsheetFontSp) + "sp");
+        spreadsheetFontSizeView.setTextSize(11.5f);
+        spreadsheetFontSizeView.setTextColor(theme.textSecondary);
+        spreadsheetFontSizeView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(UiTheme.dp(this, 34), ViewGroup.LayoutParams.WRAP_CONTENT);
+        fsLp.rightMargin = UiTheme.dp(this, 4);
+        ctrlBar.addView(spreadsheetFontSizeView, fsLp);
+
+        Button fontUpBtn = makeToolbarButton("A+", v -> adjustSpreadsheetFontSize(1f));
+        LinearLayout.LayoutParams fuLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 30));
+        fuLp.rightMargin = UiTheme.dp(this, 8);
+        ctrlBar.addView(fontUpBtn, fuLp);
+
+        spreadsheetOrientBtn = makeToolbarButton(spreadsheetLandscape ? "竖屏" : "横屏", v -> toggleSpreadsheetOrientation());
+        ctrlBar.addView(spreadsheetOrientBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(this, 30)));
+
+        View ctrlDiv = new View(this);
+        ctrlDiv.setBackgroundColor(theme.divider);
+        root.addView(ctrlDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 1)));
+
+        // Multi-sheet tab strip when workbook has > 1 sheets
+        if (wb.getSheets().size() > 1) {
+            HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+            tabScroll.setHorizontalScrollBarEnabled(false);
+            tabScroll.setBackgroundColor(theme.bgHeader);
+
+            spreadsheetSheetTabsRow = new LinearLayout(this);
+            spreadsheetSheetTabsRow.setOrientation(LinearLayout.HORIZONTAL);
+            spreadsheetSheetTabsRow.setGravity(Gravity.CENTER_VERTICAL);
+            spreadsheetSheetTabsRow.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 6), UiTheme.dp(this, 10), UiTheme.dp(this, 6));
+            tabScroll.addView(spreadsheetSheetTabsRow, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.addView(tabScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            View tabDiv = new View(this);
+            tabDiv.setBackgroundColor(theme.divider);
+            root.addView(tabDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 1)));
+            rebuildSpreadsheetSheetTabs();
+        } else {
+            spreadsheetSheetTabsRow = null;
+        }
+
+        spreadsheetGridHost = new FrameLayout(this);
+        spreadsheetGridHost.setBackgroundColor(theme.bgCard);
+        root.addView(spreadsheetGridHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        contentContainer.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        renderActiveSheetGrid();
+    }
+
+    private void rebuildSpreadsheetSheetTabs() {
+        if (spreadsheetSheetTabsRow == null || activeWorkbook == null) return;
+        spreadsheetSheetTabsRow.removeAllViews();
+        List<XlsxParser.SheetData> sheets = activeWorkbook.getSheets();
+        for (int i = 0; i < sheets.size(); i++) {
+            final int sheetIdx = i;
+            boolean selected = (i == activeSheetIndex);
+            TextView tab = new TextView(this);
+            tab.setText(sheets.get(i).getName());
+            tab.setTextSize(12.5f);
+            tab.setSingleLine(true);
+            tab.setTypeface(selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            tab.setTextColor(selected ? Color.WHITE : theme.textPrimary);
+            tab.setBackground(selected
+                    ? UiTheme.rounded(theme.accentGreen, UiTheme.dp(this, 14))
+                    : UiTheme.roundedBordered(theme.bgInput, theme.divider, UiTheme.dp(this, 1), UiTheme.dp(this, 14)));
+            tab.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 5), UiTheme.dp(this, 12), UiTheme.dp(this, 5));
+            tab.setOnClickListener(v -> {
+                if (activeSheetIndex != sheetIdx) {
+                    activeSheetIndex = sheetIdx;
+                    rebuildSpreadsheetSheetTabs();
+                    renderActiveSheetGrid();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = UiTheme.dp(this, 8);
+            spreadsheetSheetTabsRow.addView(tab, lp);
+        }
+    }
+
+    private void adjustSpreadsheetFontSize(float deltaSp) {
+        float next = Math.max(SPREADSHEET_MIN_FONT_SP, Math.min(SPREADSHEET_MAX_FONT_SP, spreadsheetFontSp + deltaSp));
+        if (Math.abs(next - spreadsheetFontSp) < 0.01f) return;
+        spreadsheetFontSp = next;
+        if (spreadsheetFontSizeView != null) {
+            spreadsheetFontSizeView.setText(((int) spreadsheetFontSp) + "sp");
+        }
+        renderActiveSheetGrid();
+    }
+
+    private void toggleSpreadsheetOrientation() {
+        spreadsheetLandscape = !spreadsheetLandscape;
+        setRequestedOrientation(spreadsheetLandscape
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        if (spreadsheetOrientBtn != null) {
+            spreadsheetOrientBtn.setText(spreadsheetLandscape ? "竖屏" : "横屏");
+        }
+    }
+
+    private void renderActiveSheetGrid() {
+        if (spreadsheetGridHost == null || activeWorkbook == null) return;
+        List<XlsxParser.SheetData> sheets = activeWorkbook.getSheets();
+        if (activeSheetIndex < 0 || activeSheetIndex >= sheets.size()) return;
+        XlsxParser.SheetData sheet = sheets.get(activeSheetIndex);
+
+        if (spreadsheetStatsView != null) {
+            String stats = sheet.getTotalRows() + " 行 × " + sheet.getTotalCols() + " 列";
+            if (sheet.getTruncated()) {
+                stats += "（已预览前 " + sheet.getRowCount() + "×" + sheet.getColCount() + "）";
+            }
+            spreadsheetStatsView.setText(stats);
+        }
+
+        spreadsheetGridHost.removeAllViews();
+        int rowCount = sheet.getRowCount();
+        int colCount = sheet.getColCount();
+        if (rowCount == 0 || colCount == 0) {
+            TextView emptyTv = new TextView(this);
+            emptyTv.setText("当前工作表「" + sheet.getName() + "」暂无数据");
+            emptyTv.setTextSize(14f);
+            emptyTv.setTextColor(theme.textSecondary);
+            emptyTv.setGravity(Gravity.CENTER);
+            spreadsheetGridHost.addView(emptyTv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+
+        // Index merge regions for O(1) lookup
+        Map<Long, XlsxParser.MergeRegion> mergeStartMap = new HashMap<>();
+        boolean[][] hiddenByHorizontalMerge = new boolean[rowCount][colCount];
+        boolean[][] coveredByVerticalMerge = new boolean[rowCount][colCount];
+        for (XlsxParser.MergeRegion m : sheet.getMerges()) {
+            long key = (((long) m.getStartRow()) << 32) | (m.getStartCol() & 0xffffffffL);
+            mergeStartMap.put(key, m);
+            for (int r = m.getStartRow(); r <= m.getEndRow() && r < rowCount; r++) {
+                for (int c = m.getStartCol(); c <= m.getEndCol() && c < colCount; c++) {
+                    if (r == m.getStartRow() && c > m.getStartCol()) {
+                        hiddenByHorizontalMerge[r][c] = true;
+                    } else if (r > m.getStartRow()) {
+                        if (c > m.getStartCol()) {
+                            hiddenByHorizontalMerge[r][c] = true;
+                        } else {
+                            coveredByVerticalMerge[r][c] = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Estimate adaptive column widths (skip multi-column merged banners so titles don't blow up col A)
+        int minColPx = UiTheme.dp(this, 60);
+        int maxColPx = UiTheme.dp(this, 220);
+        int rowNumWidthPx = UiTheme.dp(this, 40);
+        float charWidthPx = UiTheme.dpf(this, spreadsheetFontSp * 0.78f);
+        int cellHorizPadPx = UiTheme.dp(this, 16);
+        int[] colWidthsPx = new int[colCount];
+        for (int c = 0; c < colCount; c++) {
+            float maxUnits = 3.0f;
+            int scanRows = Math.min(rowCount, 120);
+            for (int r = 0; r < scanRows; r++) {
+                long key = (((long) r) << 32) | (c & 0xffffffffL);
+                XlsxParser.MergeRegion m = mergeStartMap.get(key);
+                if (m != null && m.getEndCol() > m.getStartCol()) continue;
+                String cell = sheet.getRows().get(r).get(c);
+                if (cell.isEmpty()) continue;
+                float units = estimateTextUnits(cell);
+                if (units > maxUnits) maxUnits = units;
+            }
+            int estimated = Math.round(maxUnits * charWidthPx) + cellHorizPadPx;
+            colWidthsPx[c] = Math.max(minColPx, Math.min(maxColPx, estimated));
+        }
+
+        int borderColor = theme.divider;
+        int colHeaderBg = theme.night ? Color.parseColor("#23272F") : Color.parseColor("#EEF2F7");
+        int rowNumBg = theme.night ? Color.parseColor("#1E2229") : Color.parseColor("#F4F6F9");
+        int tableHeaderBg = theme.night ? Color.parseColor("#1D3326") : Color.parseColor("#E9F7EF");
+        int zebraBg = theme.night ? Color.parseColor("#181A1F") : Color.parseColor("#FAFBFC");
+        int normalBg = theme.bgCard;
+        int strokePx = Math.max(1, UiTheme.dp(this, 1));
+        int cellPadH = UiTheme.dp(this, 8);
+        int cellPadV = UiTheme.dp(this, 6);
+
+        // Identify likely header row (row 0, or row 1 if row 0 is a wide merged banner)
+        XlsxParser.MergeRegion row0Merge = mergeStartMap.get(0L);
+        int headerRowIdx = (row0Merge != null && row0Merge.getEndCol() - row0Merge.getStartCol() >= 2 && rowCount > 1) ? 1 : 0;
+
+        ScrollView vScroll = new ScrollView(this);
+        vScroll.setFillViewport(true);
+        vScroll.setBackgroundColor(theme.bgCard);
+
+        HorizontalScrollView hScroll = new HorizontalScrollView(this);
+        hScroll.setFillViewport(false);
+
+        LinearLayout gridCol = new LinearLayout(this);
+        gridCol.setOrientation(LinearLayout.VERTICAL);
+
+        // Column letter header row (A, B, C...)
+        LinearLayout colHeaderRow = new LinearLayout(this);
+        colHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView cornerCell = buildGridCellView("", Math.max(10f, spreadsheetFontSp - 1.5f), true, Gravity.CENTER, colHeaderBg, theme.textSecondary, borderColor, strokePx, cellPadH, cellPadV);
+        colHeaderRow.addView(cornerCell, new LinearLayout.LayoutParams(rowNumWidthPx, ViewGroup.LayoutParams.MATCH_PARENT));
+        for (int c = 0; c < colCount; c++) {
+            TextView colTv = buildGridCellView(
+                    XlsxParser.columnIndexToLetters(c),
+                    Math.max(10.5f, spreadsheetFontSp - 1.5f),
+                    true,
+                    Gravity.CENTER,
+                    colHeaderBg,
+                    theme.textSecondary,
+                    borderColor,
+                    strokePx,
+                    cellPadH,
+                    cellPadV
+            );
+            colHeaderRow.addView(colTv, new LinearLayout.LayoutParams(colWidthsPx[c], ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        gridCol.addView(colHeaderRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Data rows
+        List<List<String>> rows = sheet.getRows();
+        for (int r = 0; r < rowCount; r++) {
+            final int rowIdx = r;
+            List<String> rowValues = rows.get(r);
+            LinearLayout rowLayout = new LinearLayout(this);
+            rowLayout.setOrientation(LinearLayout.HORIZONTAL);
+
+            TextView rowNumTv = buildGridCellView(
+                    String.valueOf(r + 1),
+                    Math.max(10f, spreadsheetFontSp - 2f),
+                    false,
+                    Gravity.CENTER,
+                    rowNumBg,
+                    theme.textMuted,
+                    borderColor,
+                    strokePx,
+                    UiTheme.dp(this, 4),
+                    cellPadV
+            );
+            rowLayout.addView(rowNumTv, new LinearLayout.LayoutParams(rowNumWidthPx, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            boolean isHeaderRow = (r == headerRowIdx);
+            int defaultRowBg = isHeaderRow ? tableHeaderBg : ((r % 2 == 1) ? zebraBg : normalBg);
+
+            for (int c = 0; c < colCount; c++) {
+                if (hiddenByHorizontalMerge[r][c]) {
+                    continue;
+                }
+                final int colIdx = c;
+                long key = (((long) r) << 32) | (c & 0xffffffffL);
+                XlsxParser.MergeRegion merge = mergeStartMap.get(key);
+                int spanCols = 1;
+                if (merge != null && merge.getEndCol() > merge.getStartCol()) {
+                    spanCols = Math.min(colCount - c, merge.getEndCol() - merge.getStartCol() + 1);
+                } else if (coveredByVerticalMerge[r][c]) {
+                    // Match merged width on covered rows below a multi-column vertical merge
+                    for (XlsxParser.MergeRegion m : sheet.getMerges()) {
+                        if (r > m.getStartRow() && r <= m.getEndRow() && c == m.getStartCol() && m.getEndCol() > m.getStartCol()) {
+                            spanCols = Math.min(colCount - c, m.getEndCol() - m.getStartCol() + 1);
+                            break;
+                        }
+                    }
+                }
+
+                int cellWidthPx = 0;
+                for (int k = 0; k < spanCols; k++) {
+                    cellWidthPx += colWidthsPx[c + k];
+                }
+
+                final String cellText = coveredByVerticalMerge[r][c] ? "" : rowValues.get(c);
+                boolean isMergedBanner = (spanCols > 1 && r <= 1 && !cellText.isEmpty());
+                boolean bold = isHeaderRow || isMergedBanner;
+                int bg = isMergedBanner ? tableHeaderBg : defaultRowBg;
+                int gravity = isMergedBanner
+                        ? (Gravity.CENTER)
+                        : (isHeaderRow ? (Gravity.CENTER_VERTICAL | Gravity.START) : (Gravity.CENTER_VERTICAL | Gravity.START));
+                float textSp = isMergedBanner ? Math.min(SPREADSHEET_MAX_FONT_SP, spreadsheetFontSp + 1.5f) : spreadsheetFontSp;
+
+                TextView cellTv = buildGridCellView(
+                        cellText,
+                        textSp,
+                        bold,
+                        gravity,
+                        bg,
+                        theme.textPrimary,
+                        borderColor,
+                        strokePx,
+                        cellPadH,
+                        cellPadV
+                );
+                cellTv.setOnClickListener(v -> showSpreadsheetCellDialog(
+                        sheet.getName(),
+                        XlsxParser.formatCellCoord(rowIdx, colIdx),
+                        cellText
+                ));
+                rowLayout.addView(cellTv, new LinearLayout.LayoutParams(cellWidthPx, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            gridCol.addView(rowLayout, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        // Truncation banner if sheet exceeded preview bounds
+        if (sheet.getTruncated()) {
+            TextView truncTv = new TextView(this);
+            truncTv.setText(
+                    "已展示前 " + sheet.getRowCount() + " 行 × " + sheet.getColCount()
+                            + " 列（共 " + sheet.getTotalRows() + " 行 × " + sheet.getTotalCols()
+                            + " 列），完整查看或编辑请点右上角「⋯」→「用其他应用打开」"
+            );
+            truncTv.setTextSize(12.5f);
+            truncTv.setTextColor(theme.textSecondary);
+            truncTv.setBackgroundColor(theme.bgSection);
+            truncTv.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 12), UiTheme.dp(this, 12), UiTheme.dp(this, 16));
+            gridCol.addView(truncTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        hScroll.addView(gridCol, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        vScroll.addView(hScroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        spreadsheetGridHost.addView(vScroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private TextView buildGridCellView(
+            String text,
+            float textSp,
+            boolean bold,
+            int gravity,
+            int bgColor,
+            int textColor,
+            int borderColor,
+            int strokePx,
+            int padH,
+            int padV
+    ) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(textSp);
+        if (bold) {
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+        tv.setTextColor(textColor);
+        tv.setGravity(gravity);
+        tv.setLineSpacing(UiTheme.dp(this, 2), 1.12f);
+        tv.setPadding(padH, padV, padH, padV);
+        tv.setBackground(UiTheme.roundedBordered(bgColor, borderColor, strokePx, 0));
+        return tv;
+    }
+
+    private static float estimateTextUnits(String text) {
+        float maxLineUnits = 0f;
+        float cur = 0f;
+        int limit = Math.min(text.length(), 80);
+        for (int i = 0; i < limit; i++) {
+            char ch = text.charAt(i);
+            if (ch == '\n' || ch == '\r') {
+                if (cur > maxLineUnits) maxLineUnits = cur;
+                cur = 0f;
+            } else if (ch > 0x7F) {
+                cur += 1.65f;
+            } else {
+                cur += 0.92f;
+            }
+        }
+        if (cur > maxLineUnits) maxLineUnits = cur;
+        return maxLineUnits;
+    }
+
+    private void showSpreadsheetCellDialog(String sheetName, String coord, String content) {
+        if (isFinishing() || isDestroyed()) return;
+        final String display = (content != null && !content.isEmpty()) ? content : "（空单元格）";
+        ScrollView sv = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(display);
+        tv.setTextSize(15f);
+        tv.setTextColor(theme.textPrimary);
+        tv.setTextIsSelectable(true);
+        tv.setLineSpacing(UiTheme.dp(this, 3), 1.2f);
+        int pad = UiTheme.dp(this, 20);
+        tv.setPadding(pad, UiTheme.dp(this, 14), pad, UiTheme.dp(this, 14));
+        sv.addView(tv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("单元格 " + coord + "（" + sheetName + "）")
+                .setView(sv)
+                .setNegativeButton("关闭", null);
+        if (content != null && !content.isEmpty()) {
+            builder.setPositiveButton("复制内容", (d, which) -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("cell_" + coord, content));
+                        Toast.makeText(DocumentViewerActivity.this, "已复制单元格 " + coord + " 内容", Toast.LENGTH_SHORT).show();
+                    }
+                } catch (Throwable ignored) {}
+            });
+        }
+        builder.show();
     }
 
     // ==================== Word DOCX Viewer (ZipInputStream + XmlPullParser) ====================
@@ -2282,6 +2767,9 @@ public final class DocumentViewerActivity extends Activity {
     @Override
     protected void onDestroy() {
         uiHandler.removeCallbacksAndMessages(null);
+        activeWorkbook = null;
+        spreadsheetGridHost = null;
+        spreadsheetSheetTabsRow = null;
         releaseVideoPlayer();
         releaseActiveZoomImageView();
         if (Build.VERSION.SDK_INT >= 28 && activeAnimatedDrawable != null) {
