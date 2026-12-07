@@ -5,6 +5,6 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'node',
-    include: ['test/**/*.test.js']
+    include: ['test/**/*.test.js', 'src/**/__tests__/**/*.test.js']
   }
 });

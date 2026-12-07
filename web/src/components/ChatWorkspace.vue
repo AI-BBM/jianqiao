@@ -2,6 +2,16 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { buildAttachmentUrl } from '../api/client.js';
 import { resolveSenderAvatar } from '../utils/avatar.js';
+import {
+  buildChoiceStorageKey,
+  formatChoiceDraftBanner,
+  formatChoiceReplyText,
+  hasActiveChoiceSelection,
+  inferChoiceAnswerFromMessages,
+  loadStoredChoiceAnswer,
+  parseMessageChoiceSegments,
+  saveStoredChoiceAnswer
+} from '../utils/choice.js';
 import { renderSafeMarkdown, stripMarkdownToPreview } from '../utils/markdown.js';
 import {
   applyMentionSelection,
@@ -28,6 +38,7 @@ import {
   TOP_LOAD_THRESHOLD_PX
 } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
+import ChoiceCard from './ChoiceCard.vue';
 import ImageLightbox from './ImageLightbox.vue';
 import SystemNoticeItem from './SystemNoticeItem.vue';
 
@@ -55,6 +66,9 @@ const videoInputRef = ref(null);
 
 const draft = ref('');
 const quoteMsg = ref(null);
+const activeChoiceDraft = ref(null);
+const reEditingChoiceKeys = ref(new Set());
+const submittedChoiceAnswers = ref({});
 const attachPanelOpen = ref(false);
 const dragActive = ref(false);
 const scrollCtrl = createScrollController();
@@ -95,7 +109,13 @@ const roomTitle = computed(() => (props.room ? getRoomDisplayName(props.room) : 
 const roomMemberCount = computed(() => extractRoomMemberCounts(props.room).memberCount);
 const roomTitleWithCount = computed(() => formatRoomTitleWithCount(roomTitle.value, roomMemberCount.value));
 const roomBotName = computed(() => String(props.room?.bot_name || '').trim() || '项目助手');
-const composerMode = computed(() => getComposerActionMode(draft.value));
+const hasPendingChoiceDraft = computed(
+  () => Boolean(activeChoiceDraft.value && hasActiveChoiceSelection(activeChoiceDraft.value.selection))
+);
+const choiceDraftBannerText = computed(() =>
+  hasPendingChoiceDraft.value ? formatChoiceDraftBanner(activeChoiceDraft.value) : ''
+);
+const composerMode = computed(() => getComposerActionMode(draft.value, hasPendingChoiceDraft.value));
 
 const mentionPool = computed(() => buildMentionPool(roomBotName.value, props.messages));
 const knownMentionNames = computed(() => mentionPool.value.map((c) => c.name));
@@ -173,11 +193,135 @@ function getFileExtClass(name) {
   return '';
 }
 
-function renderMessageHtml(msg) {
-  return renderSafeMarkdown(msg?.content || '', {
+function renderMarkdownSegment(text) {
+  return renderSafeMarkdown(text || '', {
     knownMentionNames: knownMentionNames.value,
     selfMentionNames: props.selfMentionNames
   });
+}
+
+function getMessageSegments(msg) {
+  return parseMessageChoiceSegments(msg?.content || '');
+}
+
+function getChoiceBlockCount(msg) {
+  const segs = getMessageSegments(msg);
+  let count = 0;
+  for (const s of segs) {
+    if (s.type === 'choice') count++;
+  }
+  return count;
+}
+
+function getSafeStorage() {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function makeCardKey(msgId, blockIndex) {
+  return `${props.room?.token || ''}:${msgId || 0}:${blockIndex || 0}`;
+}
+
+function getDraftSelectionForCard(msgId, blockIndex) {
+  const cur = activeChoiceDraft.value;
+  if (!cur) return null;
+  if (Number(cur.msgId || 0) === Number(msgId || 0) && Number(cur.blockIndex || 0) === Number(blockIndex || 0)) {
+    return cur.selection;
+  }
+  return null;
+}
+
+function getAnsweredSelectionForCard(msg, seg) {
+  const roomToken = props.room?.token || '';
+  const msgId = msg?.id || 0;
+  const blockIndex = seg?.blockIndex || 0;
+  const storageKey = buildChoiceStorageKey(roomToken, msgId, blockIndex);
+  const blockCount = getChoiceBlockCount(msg);
+
+  const inferred = inferChoiceAnswerFromMessages(props.messages, msgId, seg.choice, { blockCount });
+  const localSubmitted = storageKey ? submittedChoiceAnswers.value[storageKey] || null : null;
+
+  if (inferred && (!localSubmitted || inferred.replyMsgId >= (localSubmitted.replyMsgId || 0))) {
+    return inferred;
+  }
+  if (localSubmitted) {
+    return localSubmitted;
+  }
+  if (storageKey) {
+    return loadStoredChoiceAnswer(getSafeStorage(), storageKey, seg.choice);
+  }
+  return null;
+}
+
+function isCardReEditing(msgId, blockIndex) {
+  return reEditingChoiceKeys.value.has(makeCardKey(msgId, blockIndex));
+}
+
+function handleChoiceDraftUpdate(payload) {
+  if (!payload || props.sending) return;
+  if (!payload.selection || !hasActiveChoiceSelection(payload.selection)) {
+    const cur = activeChoiceDraft.value;
+    if (
+      cur &&
+      Number(cur.msgId || 0) === Number(payload.msgId || 0) &&
+      Number(cur.blockIndex || 0) === Number(payload.blockIndex || 0)
+    ) {
+      activeChoiceDraft.value = null;
+    }
+    return;
+  }
+
+  activeChoiceDraft.value = {
+    roomToken: props.room?.token || '',
+    msgId: payload.msgId || 0,
+    blockIndex: payload.blockIndex || 0,
+    choice: payload.choice,
+    selection: payload.selection
+  };
+  quoteMsg.value = null;
+  attachPanelOpen.value = false;
+}
+
+function startCardReselect(msgId, blockIndex) {
+  if (props.sending) return;
+  const key = makeCardKey(msgId, blockIndex);
+  const next = new Set(reEditingChoiceKeys.value);
+  next.add(key);
+  reEditingChoiceKeys.value = next;
+  // Clear any active draft on a different card
+  const cur = activeChoiceDraft.value;
+  if (cur && (Number(cur.msgId || 0) !== Number(msgId || 0) || Number(cur.blockIndex || 0) !== Number(blockIndex || 0))) {
+    activeChoiceDraft.value = null;
+  }
+}
+
+function cancelCardReselect(msgId, blockIndex) {
+  const key = makeCardKey(msgId, blockIndex);
+  if (reEditingChoiceKeys.value.has(key)) {
+    const next = new Set(reEditingChoiceKeys.value);
+    next.delete(key);
+    reEditingChoiceKeys.value = next;
+  }
+  const cur = activeChoiceDraft.value;
+  if (cur && Number(cur.msgId || 0) === Number(msgId || 0) && Number(cur.blockIndex || 0) === Number(blockIndex || 0)) {
+    activeChoiceDraft.value = null;
+  }
+}
+
+function clearActiveChoiceDraft() {
+  const cur = activeChoiceDraft.value;
+  if (cur) {
+    const key = makeCardKey(cur.msgId, cur.blockIndex);
+    if (reEditingChoiceKeys.value.has(key)) {
+      const next = new Set(reEditingChoiceKeys.value);
+      next.delete(key);
+      reEditingChoiceKeys.value = next;
+    }
+  }
+  activeChoiceDraft.value = null;
 }
 
 function isMessageMentioningMe(msg) {
@@ -310,7 +454,55 @@ function handleTextareaKeydown(ev) {
 
 function submitDraft() {
   const text = String(draft.value || '').trim();
-  if (!text || props.sending || !props.room) return;
+  const choiceDraft = hasPendingChoiceDraft.value ? activeChoiceDraft.value : null;
+  if ((!text && !choiceDraft) || props.sending || !props.room) return;
+
+  if (choiceDraft) {
+    const content = formatChoiceReplyText(choiceDraft.choice, choiceDraft.selection, text);
+    if (!content) return;
+    const replyId = Number(choiceDraft.msgId || 0) || quoteMsg.value?.id || 0;
+    const roomToken = props.room?.token || choiceDraft.roomToken || '';
+    const storageKey = buildChoiceStorageKey(roomToken, choiceDraft.msgId, choiceDraft.blockIndex);
+    const cardKey = makeCardKey(choiceDraft.msgId, choiceDraft.blockIndex);
+    const committedSelection = {
+      selectedIds: [...(choiceDraft.selection.selectedIds || [])],
+      selectedNone: Boolean(choiceDraft.selection.selectedNone)
+    };
+
+    attachPanelOpen.value = false;
+    activeMention.value = null;
+    forceScrollForSend();
+    emit('send-text', {
+      content,
+      replyToId: replyId,
+      onSuccess: (sent) => {
+        if (storageKey) {
+          saveStoredChoiceAnswer(getSafeStorage(), storageKey, committedSelection);
+          submittedChoiceAnswers.value = {
+            ...submittedChoiceAnswers.value,
+            [storageKey]: {
+              ...committedSelection,
+              replyMsgId: Number(sent?.id || 0)
+            }
+          };
+        }
+        if (reEditingChoiceKeys.value.has(cardKey)) {
+          const next = new Set(reEditingChoiceKeys.value);
+          next.delete(cardKey);
+          reEditingChoiceKeys.value = next;
+        }
+        activeChoiceDraft.value = null;
+        draft.value = '';
+        quoteMsg.value = null;
+        nextTick(autoGrowTextarea);
+      },
+      onError: () => {
+        // Keep activeChoiceDraft and draft intact so user can retry immediately
+      }
+    });
+    return;
+  }
+
   const replyId = quoteMsg.value?.id || 0;
   const content = quoteMsg.value ? `${buildQuoteSummary(quoteMsg.value)}\n\n${text}` : text;
   draft.value = '';
@@ -705,6 +897,8 @@ watch(
   () => {
     expandedNoticeKeys.value = new Set();
     quoteMsg.value = null;
+    activeChoiceDraft.value = null;
+    reEditingChoiceKeys.value = new Set();
     activeMention.value = null;
     attachPanelOpen.value = false;
     isPrependingHistory = false;
@@ -1001,7 +1195,29 @@ defineExpose({
                     'bubble-mention-me': isMessageMentioningMe(msg)
                   }"
                 >
-                  <div class="md-body" v-html="renderMessageHtml(msg)" />
+                  <template
+                    v-for="(seg, segIdx) in getMessageSegments(msg)"
+                    :key="`${msg.id || idx}-${segIdx}`"
+                  >
+                    <div
+                      v-if="seg.type === 'markdown'"
+                      class="md-body"
+                      v-html="renderMarkdownSegment(seg.content)"
+                    />
+                    <ChoiceCard
+                      v-else
+                      :choice="seg.choice"
+                      :msg-id="msg.id || 0"
+                      :block-index="seg.blockIndex"
+                      :draft-selection="getDraftSelectionForCard(msg.id, seg.blockIndex)"
+                      :answered-selection="getAnsweredSelectionForCard(msg, seg)"
+                      :re-editing="isCardReEditing(msg.id, seg.blockIndex)"
+                      :sending="sending"
+                      @update-draft="handleChoiceDraftUpdate"
+                      @start-reselect="startCardReselect(msg.id, seg.blockIndex)"
+                      @cancel-reselect="cancelCardReselect(msg.id, seg.blockIndex)"
+                    />
+                  </template>
                 </div>
 
                 <template v-if="msg.attachment_id">
@@ -1113,6 +1329,23 @@ defineExpose({
           </button>
         </div>
 
+        <div v-if="hasPendingChoiceDraft" id="choiceDraftBanner" class="choice-draft-banner">
+          <span id="choiceDraftText" class="choice-draft-banner-text" :title="choiceDraftBannerText">
+            {{ choiceDraftBannerText }}
+          </span>
+          <button
+            id="clearChoiceDraftBtn"
+            type="button"
+            class="choice-draft-clear-btn"
+            aria-label="清除已选选项"
+            title="清除已选选项"
+            :disabled="sending"
+            @click="clearActiveChoiceDraft"
+          >
+            ×
+          </button>
+        </div>
+
         <div v-if="quoteMsg" id="replyBanner" class="reply-banner">
           <span id="replyText" class="reply-banner-text">{{ buildQuoteSummary(quoteMsg) }}</span>
           <button id="clearReplyBtn" type="button" class="mini-link" @click="quoteMsg = null">
@@ -1152,7 +1385,7 @@ defineExpose({
             v-model="draft"
             class="composer-input"
             rows="1"
-            placeholder="发消息…"
+            :placeholder="hasPendingChoiceDraft ? '补充说明（选填），或直接点发送…' : '发消息…'"
             @input="handleDraftInput"
             @focus="attachPanelOpen = false"
             @click="updateMentionState"

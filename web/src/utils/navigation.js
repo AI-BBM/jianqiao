@@ -19,8 +19,8 @@ export function resolveTheme(preference, systemPrefersDark = false) {
   };
 }
 
-export function getComposerActionMode(inputText) {
-  return String(inputText || '').trim().length > 0 ? 'send' : 'plus';
+export function getComposerActionMode(inputText, hasPendingChoice = false) {
+  return Boolean(hasPendingChoice) || String(inputText || '').trim().length > 0 ? 'send' : 'plus';
 }
 
 export function computeTotalUnread(rooms, activeToken, currentView, isDesktop) {
