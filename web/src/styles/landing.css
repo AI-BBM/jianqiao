@@ -29,9 +29,9 @@
   --lp-shadow-md: 0 12px 32px rgba(0, 0, 0, 0.06);
   --lp-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --lp-font-sans: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Manrope', system-ui,
-    sans-serif;
+    var(--font-emoji), sans-serif;
   --lp-font-mono: 'Geist Mono', ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, Consolas,
-    monospace;
+    var(--font-emoji), monospace;
 }
 
 :root[data-theme='dark'] {

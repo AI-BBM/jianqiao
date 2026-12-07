@@ -42,11 +42,14 @@ import {
 } from '../utils/onboarding.js';
 import {
   applyMessageToRoomList,
+  buildRoomShareUrl,
+  canCopyRoomUrl,
   formatUnreadBadge,
   getRoomDisplayName,
   loadPinnedRoomOrder,
   savePinnedRoomOrder,
-  togglePinnedRoomOrder
+  togglePinnedRoomOrder,
+  truncateUnicodeSafe
 } from '../utils/rooms.js';
 import { extractRoomMemberCounts } from '../utils/members.js';
 import { mergeOlderMessagesPage } from '../utils/scroll.js';
@@ -235,6 +238,52 @@ function handleOpenSettingsFromDrawer() {
   handleOpenSettings(isDesktop.value ? 'desktop' : 'chat');
 }
 
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+  }
+  if (typeof document === 'undefined') return false;
+  let ta = null;
+  try {
+    ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    return Boolean(document.execCommand && document.execCommand('copy'));
+  } catch {
+    return false;
+  } finally {
+    if (ta && ta.parentNode) {
+      ta.parentNode.removeChild(ta);
+    }
+  }
+}
+
+async function handleCopyRoomUrl() {
+  if (!canCopyRoomUrl({ isAdmin: auth.value.isAdmin, roomToken: activeRoomToken.value })) {
+    return;
+  }
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const url = buildRoomShareUrl(activeRoomToken.value, origin);
+  if (!url) return;
+  const ok = await copyTextToClipboard(url);
+  if (ok) {
+    showToast('已复制聊天室链接');
+  } else {
+    showToast('复制失败，请手动选中链接复制');
+  }
+}
+
 function syncNavState(next) {
   navState.value = next || viewNav.getState();
 }
@@ -333,7 +382,7 @@ function maybeNotifyIncoming(msg, targetToken) {
     String(msg.content || '').trim() ||
     (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
   try {
-    const n = new Notification(title, { body: body.slice(0, 120), icon: '/icon.svg' });
+    const n = new Notification(title, { body: truncateUnicodeSafe(body, 120), icon: '/icon.svg' });
     n.onclick = () => {
       try {
         window.focus();
@@ -1013,12 +1062,15 @@ onBeforeUnmount(() => {
     <RoomMembersDrawer
       :open="membersDrawerOpen"
       :room-name="activeRoomDisplayName"
+      :room-token="activeRoomToken"
+      :is-admin="auth.isAdmin"
       :loading="membersLoading"
       :error="membersError"
       :members-data="roomMembersData"
       @close="membersDrawerOpen = false"
       @refresh="loadRoomMembers(activeRoomToken, { silent: false })"
       @open-settings="handleOpenSettingsFromDrawer"
+      @copy-room-url="handleCopyRoomUrl"
     />
   </div>
 

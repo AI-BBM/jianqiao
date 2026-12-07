@@ -12,7 +12,13 @@ import {
 } from '../utils/mentions.js';
 import { getComposerActionMode } from '../utils/navigation.js';
 import { extractRoomMemberCounts, formatRoomTitleWithCount } from '../utils/members.js';
-import { formatFileSize, formatMessageTime, formatUnreadBadge, getRoomDisplayName } from '../utils/rooms.js';
+import {
+  formatFileSize,
+  formatMessageTime,
+  formatUnreadBadge,
+  getRoomDisplayName,
+  truncateUnicodeSafe
+} from '../utils/rooms.js';
 import {
   computePrependedScrollTop,
   createScrollController,
@@ -208,7 +214,7 @@ function buildQuoteSummary(msg) {
   if (!snippet && msg.attachment_id) {
     snippet = isImageAttachment(msg) ? '[图片]' : `[文件] ${msg.attachment_name || '附件'}`;
   }
-  if (snippet.length > 56) snippet = `${snippet.slice(0, 56)}…`;
+  snippet = truncateUnicodeSafe(snippet, 56);
   return `> ${who}: ${snippet}`;
 }
 
