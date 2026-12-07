@@ -4,14 +4,31 @@ function shouldHideInsteadOfQuit({ isQuitting }) {
   return !Boolean(isQuitting);
 }
 
-function buildTrayMenuTemplate({ version, autoStart, handlers }) {
+function buildTrayMenuTemplate({
+  version,
+  autoStart,
+  screenshotShortcut = 'Alt+A',
+  shortcutRegistered = true,
+  handlers
+}) {
   const h = handlers || {};
   const verLabel = version ? ` (v${version})` : '';
+  const shortcutLabel = String(screenshotShortcut || 'Alt+A').trim() || 'Alt+A';
+  const screenshotLabel = shortcutRegistered === false
+    ? `截图 (${shortcutLabel} 已被占用)`
+    : `截图 (${shortcutLabel})`;
+
   return [
     {
       label: '打开舰桥',
       click: () => {
         if (typeof h.onShow === 'function') h.onShow();
+      }
+    },
+    {
+      label: screenshotLabel,
+      click: () => {
+        if (typeof h.onScreenshot === 'function') h.onScreenshot();
       }
     },
     {
@@ -42,21 +59,48 @@ function buildTrayMenuTemplate({ version, autoStart, handlers }) {
   ];
 }
 
-function createAppTray({ Tray, Menu, nativeImage, iconPath, version, autoStart, handlers }) {
+function createAppTray({
+  Tray,
+  Menu,
+  nativeImage,
+  iconPath,
+  version,
+  autoStart,
+  screenshotShortcut = 'Alt+A',
+  shortcutRegistered = true,
+  handlers
+}) {
   const image = nativeImage.createFromPath(iconPath);
   const tray = new Tray(image);
   tray.setToolTip(`舰桥 (Jianqiao Desktop) v${version}`);
 
-  const updateMenu = (nextAutoStart) => {
+  let currentAutoStart = Boolean(autoStart);
+  let currentShortcut = screenshotShortcut;
+  let currentShortcutRegistered = shortcutRegistered !== false;
+
+  const updateMenu = (nextAutoStart, extraOpts) => {
+    if (nextAutoStart !== undefined) {
+      currentAutoStart = Boolean(nextAutoStart);
+    }
+    if (extraOpts && typeof extraOpts === 'object') {
+      if (extraOpts.screenshotShortcut !== undefined) {
+        currentShortcut = extraOpts.screenshotShortcut;
+      }
+      if (extraOpts.shortcutRegistered !== undefined) {
+        currentShortcutRegistered = Boolean(extraOpts.shortcutRegistered);
+      }
+    }
     const template = buildTrayMenuTemplate({
       version,
-      autoStart: nextAutoStart,
+      autoStart: currentAutoStart,
+      screenshotShortcut: currentShortcut,
+      shortcutRegistered: currentShortcutRegistered,
       handlers
     });
     tray.setContextMenu(Menu.buildFromTemplate(template));
   };
 
-  updateMenu(autoStart);
+  updateMenu(currentAutoStart);
 
   const showHandler = () => {
     if (handlers && typeof handlers.onShow === 'function') {

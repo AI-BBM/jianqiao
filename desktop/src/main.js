@@ -1,6 +1,20 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, screen, session, shell } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  clipboard,
+  desktopCapturer,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  nativeImage,
+  screen,
+  session,
+  shell
+} = require('electron');
 const path = require('node:path');
 
 const pkg = require('../package.json');
@@ -11,8 +25,10 @@ const windowModeMod = require('./window-mode');
 const desktopStyles = require('./desktop-styles');
 const updater = require('./updater');
 const trayMod = require('./tray');
+const screenshotUtils = require('./screenshot-utils');
+const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.4.1';
+const APP_VERSION = pkg.version || '2.5.5';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -28,6 +44,8 @@ if (!gotSingleInstanceLock) {
   let mainWindow = null;
   let trayController = null;
   let modeController = null;
+  let screenshotController = null;
+  let screenshotShortcutRegistered = false;
   let isQuitting = false;
   let isCheckingUpdate = false;
   let isApplyingModeBounds = false;
@@ -109,7 +127,37 @@ if (!gotSingleInstanceLock) {
     shell.openExternal(rawUrl).catch(() => {});
   }
 
+  function startScreenshot({ delayMs = 0 } = {}) {
+    if (!screenshotController) return;
+    screenshotController.startCapture({ delayMs }).catch(() => {});
+  }
+
+  function registerScreenshotShortcut() {
+    const shortcut = screenshotUtils.normalizeShortcut(appConfig.screenshotShortcut);
+    appConfig.screenshotShortcut = shortcut;
+    try {
+      globalShortcut.unregisterAll();
+    } catch {}
+    let ok = false;
+    try {
+      ok = Boolean(globalShortcut.register(shortcut, () => {
+        startScreenshot();
+      }));
+    } catch {
+      ok = false;
+    }
+    screenshotShortcutRegistered = ok;
+    if (trayController) {
+      trayController.updateMenu(appConfig.autoStart, {
+        screenshotShortcut: shortcut,
+        shortcutRegistered: ok
+      });
+    }
+    return ok;
+  }
+
   function setupMinimalApplicationMenu() {
+    const shortcut = screenshotUtils.normalizeShortcut(appConfig.screenshotShortcut);
     const template = [
       {
         label: '编辑',
@@ -121,6 +169,16 @@ if (!gotSingleInstanceLock) {
           { label: '复制', role: 'copy' },
           { label: '粘贴', role: 'paste' },
           { label: '全选', role: 'selectAll' }
+        ]
+      },
+      {
+        label: '工具',
+        submenu: [
+          {
+            label: `截图 (${shortcut})`,
+            accelerator: shortcut,
+            click: () => startScreenshot({ delayMs: 120 })
+          }
         ]
       },
       {
@@ -633,6 +691,16 @@ if (!gotSingleInstanceLock) {
     }
   });
 
+  app.on('will-quit', () => {
+    try {
+      globalShortcut.unregisterAll();
+    } catch {}
+    if (screenshotController) {
+      screenshotController.dispose();
+      screenshotController = null;
+    }
+  });
+
   ipcMain.on('jianqiao:notify-incoming', (event) => {
     if (!isTrustedMainSender(event)) return;
     if (!mainWindow.isFocused() || mainWindow.isMinimized() || !mainWindow.isVisible()) {
@@ -650,13 +718,31 @@ if (!gotSingleInstanceLock) {
     mainWindow.loadURL(getTargetAppUrl()).catch(() => {});
   });
 
+  ipcMain.on('jianqiao:start-screenshot', (event) => {
+    if (!isTrustedMainSender(event)) return;
+    startScreenshot();
+  });
+
   app.whenReady().then(() => {
     appConfig = configMod.loadConfig(getConfigFilePath());
     setTimeout(() => updater.cleanupOldInstallers(getUpdatesDir()), 3000);
 
+    screenshotController = createScreenshotController({
+      app,
+      BrowserWindow,
+      clipboard,
+      desktopCapturer,
+      dialog,
+      ipcMain,
+      nativeImage,
+      screen,
+      getMainWindow: () => mainWindow
+    });
+
     setupPermissions();
     setupMinimalApplicationMenu();
     createMainWindow();
+    registerScreenshotShortcut();
 
     trayController = trayMod.createAppTray({
       Tray,
@@ -665,8 +751,11 @@ if (!gotSingleInstanceLock) {
       iconPath,
       version: APP_VERSION,
       autoStart: readEffectiveAutoStart(),
+      screenshotShortcut: appConfig.screenshotShortcut,
+      shortcutRegistered: screenshotShortcutRegistered,
       handlers: {
         onShow: () => showAndFocusMainWindow(),
+        onScreenshot: () => startScreenshot({ delayMs: 120 }),
         onCheckUpdate: () => runUpdateCheck({ manual: true }),
         onToggleAutoStart: (checked) => applyAutoStartSetting(checked),
         onQuit: () => {

@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'"
+  />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>舰桥截图</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html,
+    body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #000000;
+      font-family: "Microsoft YaHei UI", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    #bgCanvas,
+    #overlayCanvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+
+    #bgCanvas {
+      z-index: 1;
+    }
+
+    #overlayCanvas {
+      z-index: 2;
+      cursor: crosshair;
+    }
+
+    #hintBanner {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(18, 18, 18, 0.78);
+      color: #f4f4f5;
+      font-size: 12.5px;
+      letter-spacing: 0.2px;
+      pointer-events: none;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    #sizeBadge {
+      position: fixed;
+      z-index: 12;
+      display: none;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: rgba(18, 18, 18, 0.84);
+      color: #ffffff;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      line-height: 20px;
+      pointer-events: none;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    }
+
+    #magnifier {
+      position: fixed;
+      z-index: 15;
+      display: none;
+      width: 124px;
+      border-radius: 6px;
+      overflow: hidden;
+      background: rgba(20, 20, 22, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+      pointer-events: none;
+    }
+
+    #magCanvas {
+      display: block;
+      width: 122px;
+      height: 88px;
+      image-rendering: pixelated;
+    }
+
+    .mag-meta {
+      padding: 5px 7px 6px;
+      color: #e4e4e7;
+      font-size: 11px;
+      line-height: 1.45;
+      font-variant-numeric: tabular-nums;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .mag-color-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-top: 1px;
+    }
+
+    #magSwatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      flex-shrink: 0;
+    }
+
+    #toolbarWrap {
+      position: fixed;
+      z-index: 20;
+      display: none;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 6px;
+    }
+
+    .toolbar-main {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      height: 40px;
+      padding: 4px 6px;
+      border-radius: 7px;
+      background: rgba(250, 250, 250, 0.96);
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.34);
+      backdrop-filter: blur(10px);
+    }
+
+    .tb-btn {
+      width: 32px;
+      height: 32px;
+      border: none;
+      border-radius: 5px;
+      background: transparent;
+      color: #2c2c2c;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .tb-btn:hover:not(:disabled) {
+      background: rgba(0, 0, 0, 0.08);
+    }
+
+    .tb-btn.active {
+      background: rgba(7, 193, 96, 0.16);
+      color: #07c160;
+    }
+
+    .tb-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+    }
+
+    .tb-btn.cancel-btn {
+      color: #fa5151;
+    }
+
+    .tb-btn.confirm-btn {
+      width: auto;
+      padding: 0 11px;
+      gap: 4px;
+      background: #07c160;
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+
+    .tb-btn.confirm-btn:hover {
+      background: #06ad56;
+    }
+
+    .tb-sep {
+      width: 1px;
+      height: 20px;
+      margin: 0 4px;
+      background: rgba(0, 0, 0, 0.12);
+    }
+
+    .style-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 7px;
+      background: rgba(250, 250, 250, 0.96);
+      border: 1px solid rgba(0, 0, 0, 0.12);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+    }
+
+    .style-bar.visible {
+      display: flex;
+    }
+
+    .size-group,
+    .color-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .size-dot-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 50%;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .size-dot-btn:hover {
+      background: rgba(0, 0, 0, 0.07);
+    }
+
+    .size-dot-btn.active {
+      background: rgba(7, 193, 96, 0.16);
+    }
+
+    .size-dot {
+      display: block;
+      border-radius: 50%;
+      background: #555555;
+    }
+
+    .size-dot-btn.active .size-dot {
+      background: #07c160;
+    }
+
+    .color-btn {
+      width: 18px;
+      height: 18px;
+      border-radius: 3px;
+      border: 1.5px solid rgba(0, 0, 0, 0.2);
+      cursor: pointer;
+      transition: transform 0.1s ease, box-shadow 0.1s ease;
+    }
+
+    .color-btn:hover {
+      transform: scale(1.1);
+    }
+
+    .color-btn.active {
+      box-shadow: 0 0 0 2px #ffffff, 0 0 0 3.5px #07c160;
+    }
+
+    #textEditor {
+      position: fixed;
+      z-index: 25;
+      display: none;
+      min-width: 90px;
+      min-height: 30px;
+      padding: 3px 6px;
+      border: 1.5px dashed #07c160;
+      border-radius: 3px;
+      background: rgba(0, 0, 0, 0.22);
+      outline: none;
+      resize: none;
+      overflow: hidden;
+      font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      font-weight: 600;
+      line-height: 1.3;
+      white-space: pre;
+      user-select: text;
+      -webkit-user-select: text;
+      text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="bgCanvas"></canvas>
+  <canvas id="overlayCanvas"></canvas>
+
+  <div id="hintBanner">按住左键拖拽框选 · 右键或 Esc 退出</div>
+  <div id="sizeBadge">0 × 0</div>
+
+  <div id="magnifier">
+    <canvas id="magCanvas" width="122" height="88"></canvas>
+    <div class="mag-meta">
+      <div id="magCoord">0, 0</div>
+      <div class="mag-color-row">
+        <span id="magSwatch"></span>
+        <span id="magHex">#000000</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toolbarWrap">
+    <div id="toolbarMain" class="toolbar-main">
+      <button type="button" class="tb-btn" data-tool="rect" title="矩形">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="4" y="5" width="16" height="14" rx="1.5" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="arrow" title="箭头">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="5" y1="19" x2="18" y2="6" />
+          <polyline points="10 6 18 6 18 14" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="brush" title="画笔">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="mosaic" title="马赛克">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+          <rect x="4" y="4" width="5" height="5" />
+          <rect x="14" y="4" width="5" height="5" />
+          <rect x="9" y="9" width="5" height="5" />
+          <rect x="4" y="14" width="5" height="5" />
+          <rect x="14" y="14" width="5" height="5" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="text" title="文字">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="5 7 5 5 19 5 19 7" />
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="9" y1="19" x2="15" y2="19" />
+        </svg>
+      </button>
+
+      <span class="tb-sep"></span>
+
+      <button type="button" id="undoBtn" class="tb-btn" title="撤销 (Ctrl+Z)" disabled>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 14 4 9 9 4" />
+          <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+        </svg>
+      </button>
+      <button type="button" id="saveBtn" class="tb-btn" title="保存 PNG">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+          <polyline points="7 10 12 15 17 10" />
+          <line x1="12" y1="15" x2="12" y2="3" />
+        </svg>
+      </button>
+      <button type="button" id="cancelBtn" class="tb-btn cancel-btn" title="取消 (Esc)">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+          <line x1="6" y1="6" x2="18" y2="18" />
+          <line x1="18" y1="6" x2="6" y2="18" />
+        </svg>
+      </button>
+      <button type="button" id="confirmBtn" class="tb-btn confirm-btn" title="完成并复制到剪贴板 (Enter)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 12 10 18 20 6" />
+        </svg>
+        <span>完成</span>
+      </button>
+    </div>
+
+    <div id="styleBar" class="style-bar">
+      <div class="size-group">
+        <button type="button" class="size-dot-btn" data-size="0" title="细">
+          <span class="size-dot" style="width: 5px; height: 5px"></span>
+        </button>
+        <button type="button" class="size-dot-btn active" data-size="1" title="中">
+          <span class="size-dot" style="width: 8px; height: 8px"></span>
+        </button>
+        <button type="button" class="size-dot-btn" data-size="2" title="粗">
+          <span class="size-dot" style="width: 12px; height: 12px"></span>
+        </button>
+      </div>
+      <span id="styleSep" class="tb-sep"></span>
+      <div id="colorGroup" class="color-group">
+        <button type="button" class="color-btn active" data-color="#FA5151" style="background: #FA5151" title="红色"></button>
+        <button type="button" class="color-btn" data-color="#FF9500" style="background: #FF9500" title="橙色"></button>
+        <button type="button" class="color-btn" data-color="#07C160" style="background: #07C160" title="绿色"></button>
+        <button type="button" class="color-btn" data-color="#10AEFF" style="background: #10AEFF" title="蓝色"></button>
+        <button type="button" class="color-btn" data-color="#FFFFFF" style="background: #FFFFFF" title="白色"></button>
+        <button type="button" class="color-btn" data-color="#111111" style="background: #111111" title="黑色"></button>
+      </div>
+    </div>
+  </div>
+
+  <textarea id="textEditor" rows="1" spellcheck="false" placeholder="输入文字"></textarea>
+
+  <script src="./screenshot-utils.js"></script>
+  <script src="./screenshot-renderer.js"></script>
+</body>
+</html>

@@ -2,12 +2,14 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const screenshotUtils = require('./screenshot-utils');
 
 const APP_ID = 'cn.aibbm.jianqiao.desktop';
 const APP_NAME = '舰桥';
 const PRODUCT_NAME = '舰桥 (Jianqiao Desktop)';
 const DEFAULT_SERVER_URL = 'https://chat.aibbm.cn';
 const DEFAULT_APP_PATH = '/app';
+const DEFAULT_SCREENSHOT_SHORTCUT = screenshotUtils.DEFAULT_SCREENSHOT_SHORTCUT;
 const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const STARTUP_UPDATE_DELAY_MS = 10 * 1000;
 
@@ -43,7 +45,8 @@ function resolveLaunchExecutable(env = process.env, execPath = process.execPath)
 function defaultConfig() {
   return {
     serverUrl: DEFAULT_SERVER_URL,
-    autoStart: false
+    autoStart: false,
+    screenshotShortcut: DEFAULT_SCREENSHOT_SHORTCUT
   };
 }
 
@@ -58,7 +61,8 @@ function loadConfig(filePath) {
     }
     return {
       serverUrl: normalizeServerUrl(parsed.serverUrl),
-      autoStart: Boolean(parsed.autoStart)
+      autoStart: Boolean(parsed.autoStart),
+      screenshotShortcut: screenshotUtils.normalizeShortcut(parsed.screenshotShortcut)
     };
   } catch {
     return fallback;
@@ -69,7 +73,8 @@ function saveConfig(filePath, cfg) {
   if (!filePath) return;
   const normalized = {
     serverUrl: normalizeServerUrl(cfg && cfg.serverUrl),
-    autoStart: Boolean(cfg && cfg.autoStart)
+    autoStart: Boolean(cfg && cfg.autoStart),
+    screenshotShortcut: screenshotUtils.normalizeShortcut(cfg && cfg.screenshotShortcut)
   };
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.tmp`;
@@ -83,6 +88,7 @@ module.exports = {
   PRODUCT_NAME,
   DEFAULT_SERVER_URL,
   DEFAULT_APP_PATH,
+  DEFAULT_SCREENSHOT_SHORTCUT,
   UPDATE_CHECK_INTERVAL_MS,
   STARTUP_UPDATE_DELAY_MS,
   normalizeServerUrl,
