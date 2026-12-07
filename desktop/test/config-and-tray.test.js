@@ -35,46 +35,74 @@ test('config loadConfig and saveConfig persist user preferences safely', () => {
     const def = config.loadConfig(filePath);
     assert.equal(def.serverUrl, 'https://chat.aibbm.cn');
     assert.equal(def.autoStart, false);
+    assert.equal(def.screenshotShortcut, 'Alt+A');
 
-    config.saveConfig(filePath, { serverUrl: 'https://chat.aibbm.cn/', autoStart: true });
+    config.saveConfig(filePath, {
+      serverUrl: 'https://chat.aibbm.cn/',
+      autoStart: true,
+      screenshotShortcut: 'ctrl+shift+a'
+    });
     const reloaded = config.loadConfig(filePath);
     assert.equal(reloaded.serverUrl, 'https://chat.aibbm.cn');
     assert.equal(reloaded.autoStart, true);
+    assert.equal(reloaded.screenshotShortcut, 'Ctrl+Shift+A');
 
     fs.writeFileSync(filePath, 'not-json', 'utf8');
-    assert.equal(config.loadConfig(filePath).serverUrl, 'https://chat.aibbm.cn');
+    const recovered = config.loadConfig(filePath);
+    assert.equal(recovered.serverUrl, 'https://chat.aibbm.cn');
+    assert.equal(recovered.screenshotShortcut, 'Alt+A');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('tray menu template includes all required Chinese items and lifecycle close policy', () => {
+test('tray menu template includes screenshot entry, conflict hint, required Chinese items, and close policy', () => {
   const calls = [];
   const template = tray.buildTrayMenuTemplate({
-    version: '2.4.0',
+    version: '2.5.5',
     autoStart: true,
+    screenshotShortcut: 'Alt+A',
+    shortcutRegistered: true,
     handlers: {
       onShow: () => calls.push('show'),
+      onScreenshot: () => calls.push('screenshot'),
       onCheckUpdate: () => calls.push('update'),
       onToggleAutoStart: (checked) => calls.push(`autostart:${checked}`),
       onQuit: () => calls.push('quit')
     }
   });
 
-  assert.equal(template.length, 5);
+  assert.equal(template.length, 6);
   assert.equal(template[0].label, '打开舰桥');
-  assert.equal(template[1].label, '检查更新 (v2.4.0)');
-  assert.equal(template[2].label, '开机自启动');
-  assert.equal(template[2].type, 'checkbox');
-  assert.equal(template[2].checked, true);
-  assert.equal(template[3].type, 'separator');
-  assert.equal(template[4].label, '退出舰桥');
+  assert.equal(template[1].label, '截图 (Alt+A)');
+  assert.equal(template[2].label, '检查更新 (v2.5.5)');
+  assert.equal(template[3].label, '开机自启动');
+  assert.equal(template[3].type, 'checkbox');
+  assert.equal(template[3].checked, true);
+  assert.equal(template[4].type, 'separator');
+  assert.equal(template[5].label, '退出舰桥');
 
   template[0].click();
   template[1].click();
-  template[2].click({ checked: false });
-  template[4].click();
-  assert.deepEqual(calls, ['show', 'update', 'autostart:false', 'quit']);
+  template[2].click();
+  template[3].click({ checked: false });
+  template[5].click();
+  assert.deepEqual(calls, ['show', 'screenshot', 'update', 'autostart:false', 'quit']);
+
+  // Conflict state shows occupied hint while still remaining clickable
+  const conflictCalls = [];
+  const conflictTpl = tray.buildTrayMenuTemplate({
+    version: '2.5.5',
+    autoStart: false,
+    screenshotShortcut: 'Alt+A',
+    shortcutRegistered: false,
+    handlers: {
+      onScreenshot: () => conflictCalls.push('screenshot-fallback')
+    }
+  });
+  assert.equal(conflictTpl[1].label, '截图 (Alt+A 已被占用)');
+  conflictTpl[1].click();
+  assert.deepEqual(conflictCalls, ['screenshot-fallback']);
 
   // Window close-to-tray policy
   assert.equal(tray.shouldHideInsteadOfQuit({ isQuitting: false }), true);
