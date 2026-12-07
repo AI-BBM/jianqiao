@@ -750,8 +750,68 @@
 }
 
 .load-more-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
   text-align: center;
   margin-bottom: 4px;
+}
+
+.load-more-subtle-btn {
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border);
+}
+
+.load-more-subtle-btn:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.history-status-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.history-status-tip.is-end {
+  opacity: 0.85;
+}
+
+.history-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: historySpin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.history-spinner.large {
+  width: 20px;
+  height: 20px;
+}
+
+.initial-loading-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+@keyframes historySpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .pill-btn {

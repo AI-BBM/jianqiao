@@ -1,5 +1,7 @@
 export const NEAR_BOTTOM_TOLERANCE_PX = 80;
 export const JUMP_SHOW_THRESHOLD_PX = 200;
+export const TOP_LOAD_THRESHOLD_PX = 120;
+const OVERFLOW_MIN_MARGIN_PX = 20;
 
 export function computeDistanceFromBottom({
   scrollTop = 0,
@@ -192,5 +194,93 @@ export function createScrollController({
     onForegroundResume,
     onPrependHistory,
     onJumpToBottomClick
+  };
+}
+
+/**
+ * Pure guard deciding whether an upward user scroll near the top should trigger
+ * loading the next older batch of messages. Strictly blocks initial snap-to-bottom
+ * cascading loads, programmatic scrolls, in-flight prepends, and non-overflowing lists.
+ */
+export function shouldTriggerLoadMoreOnScroll({
+  scrollTop = 0,
+  prevScrollTop = 0,
+  clientHeight = 0,
+  scrollHeight = 0,
+  hasMore = false,
+  loadingMore = false,
+  initialLoading = false,
+  isPrependingHistory = false,
+  isProgrammaticScroll = false,
+  roomScrollReady = false,
+  hasUserScrolled = false,
+  messageCount = 0,
+  thresholdPx = TOP_LOAD_THRESHOLD_PX
+} = {}) {
+  if (!roomScrollReady) return false;
+  if (!hasMore || loadingMore || initialLoading) return false;
+  if (isPrependingHistory || isProgrammaticScroll) return false;
+
+  const count = Number(messageCount) || 0;
+  if (count <= 0) return false;
+
+  const safeClientHeight = Math.max(0, Number(clientHeight) || 0);
+  const safeScrollHeight = Math.max(0, Number(scrollHeight) || 0);
+  if (safeScrollHeight <= safeClientHeight + OVERFLOW_MIN_MARGIN_PX) return false;
+
+  const safeTop = Math.max(0, Number(scrollTop) || 0);
+  const safePrevTop = Math.max(0, Number(prevScrollTop) || 0);
+  const safeThreshold = Math.max(0, Number(thresholdPx) || TOP_LOAD_THRESHOLD_PX);
+  if (safeTop > safeThreshold) return false;
+
+  const scrollingUp = safeTop < safePrevTop;
+  const atTopAfterUserIntent = Boolean(hasUserScrolled) && safeTop === 0;
+  return scrollingUp || atTopAfterUserIntent;
+}
+
+/**
+ * Computes the restored scrollTop after prepending older messages so the user's
+ * visual reading anchor stays seamlessly locked without jumping.
+ */
+export function computePrependedScrollTop({
+  prevScrollTop = 0,
+  prevScrollHeight = 0,
+  nextScrollHeight = 0
+} = {}) {
+  const safePrevTop = Math.max(0, Number(prevScrollTop) || 0);
+  const safePrevHeight = Math.max(0, Number(prevScrollHeight) || 0);
+  const safeNextHeight = Math.max(0, Number(nextScrollHeight) || 0);
+  return safePrevTop + Math.max(0, safeNextHeight - safePrevHeight);
+}
+
+/**
+ * Deduplicates and prepends an older message page by id, converging hasMore to false
+ * whenever no fresh messages were added (including exact page-size multiple empty pages).
+ */
+export function mergeOlderMessagesPage(
+  existingMessages = [],
+  incomingMessages = [],
+  serverHasMore = false
+) {
+  const current = Array.isArray(existingMessages) ? existingMessages : [];
+  const incoming = Array.isArray(incomingMessages) ? incomingMessages : [];
+  const existingIds = new Set(current.map((m) => m?.id).filter(Boolean));
+  const seenIncomingIds = new Set();
+  const fresh = [];
+  for (const msg of incoming) {
+    if (!msg) continue;
+    if (msg.id) {
+      if (existingIds.has(msg.id) || seenIncomingIds.has(msg.id)) continue;
+      seenIncomingIds.add(msg.id);
+    }
+    fresh.push(msg);
+  }
+  const messages = fresh.length > 0 ? [...fresh, ...current] : current;
+  const hasMore = Boolean(serverHasMore) && fresh.length > 0;
+  return {
+    messages,
+    fresh,
+    prependedCount: fresh.length,
+    hasMore
   };
 }

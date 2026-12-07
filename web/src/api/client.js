@@ -253,16 +253,25 @@ export async function fetchRoomMembers(roomToken) {
   return normalizeRoomMembersPayload(res.data);
 }
 
-export async function fetchRoomMessages(roomToken, { limit = 50, beforeId = 0, afterId = 0 } = {}) {
-  const params = new URLSearchParams({ limit: String(limit) });
+export const ROOM_MESSAGE_PAGE_SIZE = 30;
+
+export async function fetchRoomMessages(
+  roomToken,
+  { limit = ROOM_MESSAGE_PAGE_SIZE, beforeId = 0, afterId = 0 } = {}
+) {
+  const safeLimit = Math.max(1, Number(limit) || ROOM_MESSAGE_PAGE_SIZE);
+  const params = new URLSearchParams({ limit: String(safeLimit) });
   if (beforeId > 0) params.set('before_id', String(beforeId));
   if (afterId > 0) params.set('after_id', String(afterId));
   const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/messages?${params.toString()}`);
   if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
   if (!res.ok) throw new Error(res.data?.error || '加载消息失败');
+  const messages = Array.isArray(res.data?.messages) ? res.data.messages : [];
+  const hasMore =
+    typeof res.data?.has_more === 'boolean' ? res.data.has_more : messages.length >= safeLimit;
   return {
-    messages: Array.isArray(res.data?.messages) ? res.data.messages : [],
-    hasMore: Boolean(res.data?.has_more)
+    messages,
+    hasMore
   };
 }
 
