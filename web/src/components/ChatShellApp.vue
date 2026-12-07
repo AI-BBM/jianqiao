@@ -10,6 +10,7 @@ import {
   logoutSession,
   markRoomRead,
   removeUserRoom,
+  ROOM_MESSAGE_PAGE_SIZE,
   sendTextMessage,
   uploadAttachmentMessage
 } from '../api/client.js';
@@ -48,6 +49,7 @@ import {
   togglePinnedRoomOrder
 } from '../utils/rooms.js';
 import { extractRoomMemberCounts } from '../utils/members.js';
+import { mergeOlderMessagesPage } from '../utils/scroll.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
 
 const route = useRoute();
@@ -71,8 +73,10 @@ const activeRoomToken = ref('');
 const activeRoomDetail = ref(null);
 const messages = ref([]);
 const hasMore = ref(false);
+const initialLoading = ref(false);
 const loadingMore = ref(false);
 const sending = ref(false);
+let roomLoadSeq = 0;
 const sseStatus = ref('disconnected');
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200);
 
@@ -427,6 +431,7 @@ async function refreshRoomList(showFeedback = false) {
 async function openRoom(token, { pushRoute = true } = {}) {
   const clean = String(token || '').trim();
   if (!clean) return;
+  const seq = ++roomLoadSeq;
   if (activeRoomToken.value !== clean) {
     membersDrawerOpen.value = false;
     roomMembersData.value = null;
@@ -437,6 +442,8 @@ async function openRoom(token, { pushRoute = true } = {}) {
   syncNavState(viewNav.openChat(clean));
   messages.value = [];
   hasMore.value = false;
+  loadingMore.value = false;
+  initialLoading.value = true;
 
   if (pushRoute && route.path !== `/r/${clean}`) {
     router.push(`/r/${clean}`).catch(() => {});
@@ -445,9 +452,9 @@ async function openRoom(token, { pushRoute = true } = {}) {
   try {
     const [detail, msgRes] = await Promise.all([
       fetchRoomDetail(clean).catch(() => null),
-      fetchRoomMessages(clean, { limit: 50 })
+      fetchRoomMessages(clean, { limit: ROOM_MESSAGE_PAGE_SIZE })
     ]);
-    if (activeRoomToken.value !== clean) return;
+    if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
     if (detail) {
       const counts = extractRoomMemberCounts(detail);
       const baseRoom = detail.room && typeof detail.room === 'object' ? detail.room : { token: clean };
@@ -472,6 +479,7 @@ async function openRoom(token, { pushRoute = true } = {}) {
     }
     messages.value = msgRes.messages;
     hasMore.value = msgRes.hasMore;
+    initialLoading.value = false;
 
     const latestId = msgRes.messages.length > 0 ? msgRes.messages[msgRes.messages.length - 1].id : 0;
     const idx = rooms.value.findIndex((r) => r.token === clean);
@@ -484,12 +492,19 @@ async function openRoom(token, { pushRoute = true } = {}) {
       markRoomRead(auth.value.isAdmin, clean, latestId).catch(() => {});
     }
     await nextTick();
-    workspaceRef.value?.resetScrollForRoom?.();
+    if (seq === roomLoadSeq && activeRoomToken.value === clean) {
+      workspaceRef.value?.resetScrollForRoom?.();
+    }
   } catch (err) {
+    if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
     if (err?.status === 401) {
       handleSessionExpired();
     } else {
       showToast(err?.message || '加载会话失败');
+    }
+  } finally {
+    if (seq === roomLoadSeq) {
+      initialLoading.value = false;
     }
   }
 }
@@ -501,28 +516,48 @@ async function handleJoinRoom(token) {
 }
 
 async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
-  if (!activeRoomToken.value || loadingMore.value || messages.value.length === 0) return;
+  const targetToken = activeRoomToken.value;
+  const seq = roomLoadSeq;
+  if (
+    !targetToken ||
+    loadingMore.value ||
+    initialLoading.value ||
+    !hasMore.value ||
+    messages.value.length === 0
+  ) {
+    return;
+  }
   const oldestId = messages.value[0]?.id || 0;
   if (!oldestId) return;
   loadingMore.value = true;
   let prepended = false;
   try {
-    const res = await fetchRoomMessages(activeRoomToken.value, { limit: 50, beforeId: oldestId });
-    const existing = new Set(messages.value.map((m) => m.id).filter(Boolean));
-    const fresh = res.messages.filter((m) => !m.id || !existing.has(m.id));
-    if (fresh.length > 0) {
+    const res = await fetchRoomMessages(targetToken, {
+      limit: ROOM_MESSAGE_PAGE_SIZE,
+      beforeId: oldestId
+    });
+    if (seq !== roomLoadSeq || activeRoomToken.value !== targetToken) return;
+    const merged = mergeOlderMessagesPage(messages.value, res.messages, res.hasMore);
+    if (merged.prependedCount > 0) {
       beforePrepend?.();
       prepended = true;
-      messages.value = [...fresh, ...messages.value];
+      messages.value = merged.messages;
     }
-    hasMore.value = res.hasMore && fresh.length > 0;
+    hasMore.value = merged.hasMore;
   } catch (err) {
-    showToast(err?.message || '加载历史消息失败');
+    if (seq !== roomLoadSeq || activeRoomToken.value !== targetToken) return;
+    if (err?.status === 401) {
+      handleSessionExpired();
+    } else {
+      showToast(err?.message || '加载历史消息失败');
+    }
   } finally {
     if (prepended) {
-      afterPrepend?.();
+      afterPrepend?.({ cancelled: seq !== roomLoadSeq || activeRoomToken.value !== targetToken });
     }
-    loadingMore.value = false;
+    if (seq === roomLoadSeq) {
+      loadingMore.value = false;
+    }
   }
 }
 
@@ -602,9 +637,13 @@ async function handleRemoveRoom(room) {
       savePinnedRoomOrder(nextPins);
     }
     if (activeRoomToken.value === room.token) {
+      roomLoadSeq += 1;
       activeRoomToken.value = '';
       activeRoomDetail.value = null;
       messages.value = [];
+      hasMore.value = false;
+      initialLoading.value = false;
+      loadingMore.value = false;
       syncNavState(viewNav.openList());
       router.replace('/app?view=workspace').catch(() => {});
     }
@@ -733,10 +772,14 @@ function handleSessionExpired() {
     nickname: '',
     rooms: []
   };
+  roomLoadSeq += 1;
   rooms.value = [];
   activeRoomToken.value = '';
   activeRoomDetail.value = null;
   messages.value = [];
+  hasMore.value = false;
+  initialLoading.value = false;
+  loadingMore.value = false;
   router.replace('/app').catch(() => {});
   showToast('登录状态已过期，请重新登录');
 }
@@ -759,10 +802,14 @@ async function handleLogout() {
     nickname: '',
     rooms: []
   };
+  roomLoadSeq += 1;
   rooms.value = [];
   activeRoomToken.value = '';
   activeRoomDetail.value = null;
   messages.value = [];
+  hasMore.value = false;
+  initialLoading.value = false;
+  loadingMore.value = false;
   router.replace('/app').catch(() => {});
 }
 
@@ -851,6 +898,7 @@ onBeforeUnmount(() => {
       :room="activeRoomSummary"
       :messages="messages"
       :has-more="hasMore"
+      :initial-loading="initialLoading"
       :loading-more="loadingMore"
       :sending="sending"
       :self-mention-names="selfMentionNames"

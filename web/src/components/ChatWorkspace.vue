@@ -13,7 +13,14 @@ import {
 import { getComposerActionMode } from '../utils/navigation.js';
 import { extractRoomMemberCounts, formatRoomTitleWithCount } from '../utils/members.js';
 import { formatFileSize, formatMessageTime, formatUnreadBadge, getRoomDisplayName } from '../utils/rooms.js';
-import { createScrollController, detectGeometryChange, isNearBottom } from '../utils/scroll.js';
+import {
+  computePrependedScrollTop,
+  createScrollController,
+  detectGeometryChange,
+  isNearBottom,
+  shouldTriggerLoadMoreOnScroll,
+  TOP_LOAD_THRESHOLD_PX
+} from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
 import ImageLightbox from './ImageLightbox.vue';
 import SystemNoticeItem from './SystemNoticeItem.vue';
@@ -23,6 +30,7 @@ const props = defineProps({
   room: { type: Object, default: null },
   messages: { type: Array, default: () => [] },
   hasMore: { type: Boolean, default: false },
+  initialLoading: { type: Boolean, default: false },
   loadingMore: { type: Boolean, default: false },
   sending: { type: Boolean, default: false },
   selfMentionNames: { type: Array, default: () => [] },
@@ -55,9 +63,15 @@ let lastScrollHeight = 0;
 let lastScrollTop = 0;
 let isPrependingHistory = false;
 let isProgrammaticScroll = false;
+let roomScrollReady = false;
+let pendingRoomReady = false;
+let hasUserScrolled = false;
+let prependAnchorHeight = 0;
+let prependAnchorTop = 0;
 let programmaticTimer = null;
 let snapRaf1 = null;
 let snapRaf2 = null;
+let prependReleaseRaf = null;
 let listResizeObserver = null;
 let boundListEl = null;
 let msgSnapshot = {
@@ -371,8 +385,12 @@ function cancelScheduledSnap() {
   if (snapRaf2 !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(snapRaf2);
   }
+  if (prependReleaseRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(prependReleaseRaf);
+  }
   snapRaf1 = null;
   snapRaf2 = null;
+  prependReleaseRaf = null;
 }
 
 function clearProgrammaticGuard() {
@@ -383,7 +401,7 @@ function clearProgrammaticGuard() {
   }
 }
 
-function performScrollToBottom({ smooth = false } = {}) {
+function performScrollToBottom({ smooth = false, markReady = false } = {}) {
   const el = listRef.value;
   if (!el) return;
   cancelScheduledSnap();
@@ -404,6 +422,10 @@ function performScrollToBottom({ smooth = false } = {}) {
         syncGeometry(listRef.value);
       }
       isProgrammaticScroll = false;
+      if ((markReady || pendingRoomReady) && !props.initialLoading) {
+        pendingRoomReady = false;
+        roomScrollReady = true;
+      }
     }, 650);
     return;
   }
@@ -416,6 +438,10 @@ function performScrollToBottom({ smooth = false } = {}) {
       snapRaf1 = null;
       if (!listRef.value) {
         clearProgrammaticGuard();
+        if ((markReady || pendingRoomReady) && !props.initialLoading) {
+          pendingRoomReady = false;
+          roomScrollReady = true;
+        }
         return;
       }
       listRef.value.scrollTop = listRef.value.scrollHeight;
@@ -427,28 +453,45 @@ function performScrollToBottom({ smooth = false } = {}) {
           syncGeometry(listRef.value);
         }
         clearProgrammaticGuard();
+        if ((markReady || pendingRoomReady) && !props.initialLoading) {
+          pendingRoomReady = false;
+          roomScrollReady = true;
+        }
       });
     });
   } else {
     clearProgrammaticGuard();
+    if ((markReady || pendingRoomReady) && !props.initialLoading) {
+      pendingRoomReady = false;
+      roomScrollReady = true;
+    }
   }
 }
 
-function scheduleScrollToBottom({ smooth = false } = {}) {
+function scheduleScrollToBottom({ smooth = false, markReady = false } = {}) {
   nextTick(() => {
-    performScrollToBottom({ smooth });
+    performScrollToBottom({ smooth, markReady });
   });
 }
 
 function handleUserScrollIntent() {
   if (isProgrammaticScroll) {
+    cancelScheduledSnap();
     clearProgrammaticGuard();
+    if (pendingRoomReady && !props.initialLoading) {
+      pendingRoomReady = false;
+      roomScrollReady = true;
+    }
+  }
+  if (roomScrollReady && !isPrependingHistory && !props.initialLoading) {
+    hasUserScrolled = true;
   }
 }
 
 function handleListScroll() {
   const el = listRef.value;
   if (!el) return;
+  const prevScrollTop = lastScrollTop;
   if (isPrependingHistory) {
     syncGeometry(el);
     return;
@@ -475,8 +518,29 @@ function handleListScroll() {
     return;
   }
 
+  const metrics = captureMetrics(el);
   syncGeometry(el);
-  scrollState.value = scrollCtrl.onUserScroll(captureMetrics(el));
+  scrollState.value = scrollCtrl.onUserScroll(metrics);
+
+  if (
+    shouldTriggerLoadMoreOnScroll({
+      scrollTop: metrics.scrollTop,
+      prevScrollTop,
+      clientHeight: metrics.clientHeight,
+      scrollHeight: metrics.scrollHeight,
+      hasMore: props.hasMore,
+      loadingMore: props.loadingMore,
+      initialLoading: props.initialLoading,
+      isPrependingHistory,
+      isProgrammaticScroll,
+      roomScrollReady,
+      hasUserScrolled,
+      messageCount: props.messages.length,
+      thresholdPx: TOP_LOAD_THRESHOLD_PX
+    })
+  ) {
+    triggerLoadMore();
+  }
 }
 
 function scrollToBottom({ smooth = false } = {}) {
@@ -490,8 +554,11 @@ function forceScrollForSend() {
 }
 
 function resetScrollForRoom() {
+  roomScrollReady = false;
+  pendingRoomReady = true;
+  hasUserScrolled = false;
   scrollState.value = scrollCtrl.resetForRoom();
-  scheduleScrollToBottom({ smooth: false });
+  scheduleScrollToBottom({ smooth: false, markReady: true });
 }
 
 function handleJumpToBottomClick() {
@@ -499,26 +566,58 @@ function handleJumpToBottomClick() {
   performScrollToBottom({ smooth: true });
 }
 
-async function handleLoadMoreClick() {
+function triggerLoadMore() {
+  if (props.loadingMore || props.initialLoading || !props.hasMore || isPrependingHistory) {
+    return;
+  }
   const el = listRef.value;
-  const prevHeight = el ? el.scrollHeight : 0;
-  const prevTop = el ? el.scrollTop : 0;
+  const fallbackHeight = el ? el.scrollHeight : 0;
+  const fallbackTop = el ? el.scrollTop : 0;
+  hasUserScrolled = false;
   emit('load-more', {
     beforePrepend: () => {
+      const curEl = listRef.value;
+      prependAnchorHeight = curEl ? curEl.scrollHeight : fallbackHeight;
+      prependAnchorTop = curEl ? curEl.scrollTop : fallbackTop;
       isPrependingHistory = true;
       scrollState.value = scrollCtrl.onPrependHistory().state;
     },
-    afterPrepend: () => {
+    afterPrepend: ({ cancelled = false } = {}) => {
+      if (cancelled) {
+        isPrependingHistory = false;
+        hasUserScrolled = false;
+        return;
+      }
       nextTick(() => {
         if (listRef.value) {
-          const delta = listRef.value.scrollHeight - prevHeight;
-          listRef.value.scrollTop = prevTop + Math.max(0, delta);
+          listRef.value.scrollTop = computePrependedScrollTop({
+            prevScrollTop: prependAnchorTop,
+            prevScrollHeight: prependAnchorHeight,
+            nextScrollHeight: listRef.value.scrollHeight
+          });
           syncGeometry(listRef.value);
+          scrollState.value = scrollCtrl.onUserScroll(captureMetrics(listRef.value));
         }
-        isPrependingHistory = false;
+        hasUserScrolled = false;
+        if (typeof requestAnimationFrame === 'function') {
+          prependReleaseRaf = requestAnimationFrame(() => {
+            prependReleaseRaf = null;
+            if (listRef.value) {
+              syncGeometry(listRef.value);
+            }
+            hasUserScrolled = false;
+            isPrependingHistory = false;
+          });
+        } else {
+          isPrependingHistory = false;
+        }
       });
     }
   });
+}
+
+async function handleLoadMoreClick() {
+  triggerLoadMore();
 }
 
 function onImageLoaded() {
@@ -603,6 +702,9 @@ watch(
     activeMention.value = null;
     attachPanelOpen.value = false;
     isPrependingHistory = false;
+    roomScrollReady = false;
+    pendingRoomReady = true;
+    hasUserScrolled = false;
     lastClientHeight = 0;
     lastScrollHeight = 0;
     lastScrollTop = 0;
@@ -796,25 +898,59 @@ defineExpose({
           @scroll="handleListScroll"
           @wheel.passive="handleUserScrollIntent"
           @touchstart.passive="handleUserScrollIntent"
+          @pointerdown.passive="handleUserScrollIntent"
           @click="attachPanelOpen = false"
         >
           <div ref="contentWrapRef" class="chat-messages-inner">
-            <div v-if="hasMore" id="loadMoreWrap" class="load-more-wrap">
-            <button
-              id="loadMoreBtn"
-              type="button"
-              class="pill-btn"
-              :disabled="loadingMore"
-              @click="handleLoadMoreClick"
+            <div
+              v-if="!initialLoading && messages.length > 0 && (hasMore || loadingMore)"
+              id="loadMoreWrap"
+              class="load-more-wrap"
             >
-              {{ loadingMore ? '正在加载…' : '加载更早消息' }}
-            </button>
-          </div>
+              <div
+                v-if="loadingMore"
+                id="historyLoadingTip"
+                class="history-status-tip is-loading"
+                role="status"
+                aria-live="polite"
+              >
+                <span class="history-spinner" aria-hidden="true" />
+                <span>正在加载更早消息…</span>
+              </div>
+              <button
+                v-else
+                id="loadMoreBtn"
+                type="button"
+                class="pill-btn load-more-subtle-btn"
+                @click="handleLoadMoreClick"
+              >
+                加载更早消息
+              </button>
+            </div>
 
-          <div v-if="messages.length === 0" id="emptyState" class="empty-state">
-            <strong>欢迎来到舰桥</strong>
-            在这里可以直接发文字、粘贴截图或上传需求文档，项目团队会第一时间响应。
-          </div>
+            <div
+              v-else-if="!initialLoading && !hasMore && messages.length > 0"
+              id="historyEndTip"
+              class="load-more-wrap history-status-tip is-end"
+            >
+              <span>已显示全部历史消息</span>
+            </div>
+
+            <div
+              v-if="initialLoading && messages.length === 0"
+              id="initialLoadingState"
+              class="empty-state initial-loading-state"
+              role="status"
+              aria-live="polite"
+            >
+              <span class="history-spinner large" aria-hidden="true" />
+              <span>正在加载最近消息…</span>
+            </div>
+
+            <div v-else-if="!initialLoading && messages.length === 0" id="emptyState" class="empty-state">
+              <strong>欢迎来到舰桥</strong>
+              在这里可以直接发文字、粘贴截图或上传需求文档，项目团队会第一时间响应。
+            </div>
 
           <template v-for="(msg, idx) in messages" :key="msg.id || `tmp-${idx}`">
             <SystemNoticeItem
