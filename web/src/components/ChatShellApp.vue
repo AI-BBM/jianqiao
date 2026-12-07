@@ -23,6 +23,7 @@ import NicknameModal from './NicknameModal.vue';
 import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
+import { stripMarkdownToPreview } from '../utils/markdown.js';
 import {
   computeTotalUnread,
   createViewRouter,
@@ -379,7 +380,7 @@ function maybeNotifyIncoming(msg, targetToken) {
 
   const title = msg.sender_name || '舰桥新消息';
   const body =
-    String(msg.content || '').trim() ||
+    stripMarkdownToPreview(msg.content || '') ||
     (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
   try {
     const n = new Notification(title, { body: truncateUnicodeSafe(body, 120), icon: '/icon.svg' });
@@ -610,8 +611,11 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
   }
 }
 
-async function handleSendText({ content, replyToId }) {
-  if (!activeRoomToken.value || sending.value) return;
+async function handleSendText({ content, replyToId, onSuccess, onError }) {
+  if (!activeRoomToken.value || sending.value) {
+    onError?.(new Error('当前正在发送，请稍候重试'));
+    return;
+  }
   sending.value = true;
   try {
     const sent = await sendTextMessage(activeRoomToken.value, {
@@ -631,9 +635,11 @@ async function handleSendText({ content, replyToId }) {
       await nextTick();
       workspaceRef.value?.forceScrollForSend?.();
     }
+    onSuccess?.(sent);
   } catch (err) {
     if (err?.status === 401) handleSessionExpired();
     else showToast(err?.message || '发送失败');
+    onError?.(err);
   } finally {
     sending.value = false;
   }

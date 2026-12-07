@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { replaceChoiceBlocksForPreview } from './choice.js';
 import { findMentionRanges } from './mentions.js';
 
 const SAFE_LINK_PROTOCOLS = /^(https?:|mailto:|tel:|\/)/i;
@@ -142,6 +143,7 @@ export function renderSafeMarkdown(raw, { knownMentionNames = [], selfMentionNam
 export function stripMarkdownToPreview(raw) {
   let s = String(raw || '').replace(/\r\n?/g, '\n').trim();
   if (!s) return '';
+  s = replaceChoiceBlocksForPreview(s);
   s = s.replace(/```[\s\S]*?```/g, (m) => m.replace(/```[^\n]*\n?|```/g, ' '));
   s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt) => (alt ? `[图片:${alt}]` : '[图片]'));
   s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');

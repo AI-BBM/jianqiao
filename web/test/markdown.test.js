@@ -63,4 +63,17 @@ describe('Safe Markdown & Mention Rendering', () => {
       '进展 已完成 PR #59 dist/'
     );
   });
+
+  it('replaces choice fenced blocks with clean preview label instead of leaking raw JSON', () => {
+    const raw = [
+      '老板请选择：',
+      '```choice',
+      '{"title":"选择发布方式","mode":"single","options":["灰度","全量"]}',
+      '```'
+    ].join('\n');
+    const preview = stripMarkdownToPreview(raw);
+    expect(preview).toBe('老板请选择： [选择题] 选择发布方式');
+    expect(preview).not.toContain('灰度');
+    expect(preview).not.toContain('{');
+  });
 });
