@@ -212,8 +212,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
-        public void onSendText(String text) {
-            act.sendText(text);
+        public void onSendText(String text, long replyToId) {
+            act.sendText(text, replyToId);
         }
 
         @Override
@@ -1195,6 +1195,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         dismissRoomMembersDialog();
         chatView.hideMentionPanel();
         chatView.hidePlusPanel();
+        chatView.clearActiveChoiceDraft();
         chatView.setVisibility(View.GONE);
         mainShell.setVisibility(View.VISIBLE);
         refreshRooms(false);
@@ -1494,7 +1495,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
-    private void sendText(String text) {
+    private void sendText(String text, long replyToId) {
         String roomToken = chatView.getRoomToken();
         if (roomToken.isEmpty() || text == null || text.trim().isEmpty()) return;
 
@@ -1505,6 +1506,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 authState,
                 Models.nowIsoUtc()
         );
+        optimistic.replyToId = replyToId;
         chatView.clearInput();
         chatView.appendOptimisticMessage(optimistic);
 
@@ -1520,7 +1522,13 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         final String roomToken = localMsg.roomToken;
         final String localId = localMsg.localId;
         try {
-            Models.ChatMessage sent = ApiClient.sendTextMessage(MainActivity.this, roomToken, localMsg.content, asStaff);
+            Models.ChatMessage sent = ApiClient.sendTextMessage(
+                    MainActivity.this,
+                    roomToken,
+                    localMsg.content,
+                    asStaff,
+                    localMsg.replyToId
+            );
             if (sent != null) {
                 cacheDb.replaceLocalWithServerMessage(accKey, roomToken, localId, sent);
             } else {

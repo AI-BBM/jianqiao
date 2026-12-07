@@ -102,7 +102,24 @@ class MarkdownPreviewFormatterTest {
         assertTrue(MarkdownPreviewFormatter.needsFullBubbleWidth("| A | B |\n| --- | --- |\n| 1 | 2 |"))
         assertTrue(MarkdownPreviewFormatter.needsFullBubbleWidth("示例：\n```kotlin\nval x = 1\n```"))
         assertTrue(MarkdownPreviewFormatter.needsFullBubbleWidth("上文\n---\n下文"))
+        assertTrue(
+            MarkdownPreviewFormatter.needsFullBubbleWidth(
+                "请选择：\n```choice\n{\"title\":\"部署方式\",\"options\":[\"A\",\"B\"]}\n```"
+            )
+        )
         assertFalse(MarkdownPreviewFormatter.needsFullBubbleWidth(null))
+    }
+
+    @Test
+    fun formatPreviewSanitizesChoiceBlocksWithoutLeakingJson() {
+        val raw = "老板请确认：\n\n```choice\n{\"title\":\"选择发布策略\",\"mode\":\"single\",\"options\":[\"灰度\",\"全量\"]}\n```"
+        val preview = MarkdownPreviewFormatter.formatPreview(raw)
+        assertEquals("老板请确认： [选择题] 选择发布策略", preview)
+        assertFalse(preview.contains("{"))
+        assertFalse(preview.contains("options"))
+
+        val untitled = "```jianqiao-choice\n{\"options\":[\"选项1\",\"选项2\"]}\n```"
+        assertEquals("[选择题]", MarkdownPreviewFormatter.formatPreview(untitled))
     }
 
     @Test

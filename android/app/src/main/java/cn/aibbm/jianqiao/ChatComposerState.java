@@ -14,10 +14,14 @@ public final class ChatComposerState {
     private ChatComposerState() {}
 
     public static int resolveActionButton(String rawInput) {
-        if (rawInput == null || rawInput.trim().isEmpty()) {
-            return ACTION_PLUS;
+        return resolveActionButton(rawInput, false);
+    }
+
+    public static int resolveActionButton(String rawInput, boolean hasChoiceDraft) {
+        if (hasChoiceDraft || (rawInput != null && !rawInput.trim().isEmpty())) {
+            return ACTION_SEND;
         }
-        return ACTION_SEND;
+        return ACTION_PLUS;
     }
 
     public static String mimeTypeForPickKind(int pickKind) {

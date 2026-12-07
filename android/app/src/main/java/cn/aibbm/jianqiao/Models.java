@@ -398,6 +398,7 @@ public final class Models {
         public String localAttachmentPath = "";
         public String failReason = "";
         public String createdAt = "";
+        public long replyToId = 0L;
 
         public boolean isSending() {
             return sendState == STATE_SENDING;
@@ -452,7 +453,7 @@ public final class Models {
 
         public String buildQuotePrefix() {
             String who = (senderName != null && !senderName.trim().isEmpty()) ? senderName.trim() : "消息";
-            String snippet = content != null ? content.trim() : "";
+            String snippet = MarkdownPreviewFormatter.formatPreview(content);
             if (snippet.isEmpty() && hasAttachment()) {
                 snippet = isImageAttachment() ? "[图片]" : ("[文件] " + (attachmentName != null ? attachmentName : "附件"));
             }
@@ -559,6 +560,7 @@ public final class Models {
         m.attachmentSize = obj.optLong("attachment_size", 0L);
         m.attachmentUrl = obj.optString("attachment_url", "");
         m.createdAt = obj.optString("created_at", "");
+        m.replyToId = obj.optLong("reply_to_id", obj.optLong("refer_msg_id", 0L));
         return m;
     }
 
