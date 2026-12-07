@@ -19,6 +19,7 @@ public final class UiIcons {
     public static final int ICON_FOLDER = 9;
     public static final int ICON_CHEVRON_RIGHT = 10;
     public static final int ICON_CLOSE = 11;
+    public static final int ICON_CAMERA = 12;
 
     private UiIcons() {}
 
@@ -99,6 +100,9 @@ public final class UiIcons {
                     break;
                 case ICON_CLOSE:
                     drawClose(canvas, cx, cy, size);
+                    break;
+                case ICON_CAMERA:
+                    drawCamera(canvas, left, top, size);
                     break;
                 default:
                     break;
@@ -237,6 +241,32 @@ public final class UiIcons {
             path.quadTo(x1, yTop, x1, yTop + s * 0.06f);
             path.close();
             c.drawPath(path, strokePaint);
+        }
+
+        private void drawCamera(Canvas c, float l, float t, float s) {
+            float bodyLeft = l + s * 0.10f;
+            float bodyRight = l + s * 0.90f;
+            float bodyTop = t + s * 0.28f;
+            float bodyBot = t + s * 0.82f;
+            float rad = s * 0.12f;
+
+            // Camera body outline
+            rect.set(bodyLeft, bodyTop, bodyRight, bodyBot);
+            c.drawRoundRect(rect, rad, rad, strokePaint);
+
+            // Top viewfinder trapezoid
+            path.reset();
+            path.moveTo(l + s * 0.30f, bodyTop);
+            path.lineTo(l + s * 0.37f, t + s * 0.17f);
+            path.lineTo(l + s * 0.63f, t + s * 0.17f);
+            path.lineTo(l + s * 0.70f, bodyTop);
+            c.drawPath(path, strokePaint);
+
+            // Center circular lens
+            c.drawCircle(l + s * 0.50f, t + s * 0.55f, s * 0.16f, strokePaint);
+
+            // Subtle flash indicator dot
+            c.drawCircle(l + s * 0.76f, t + s * 0.40f, s * 0.035f, fillPaint);
         }
     }
 }

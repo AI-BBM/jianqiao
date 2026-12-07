@@ -7,6 +7,9 @@ public final class ChatComposerState {
     public static final int PICK_IMAGE = 1;
     public static final int PICK_VIDEO = 2;
     public static final int PICK_FILE = 3;
+    public static final int PICK_CAMERA = 4;
+
+    public static final int MAX_MULTI_PICK_COUNT = 9;
 
     private ChatComposerState() {}
 
@@ -21,6 +24,8 @@ public final class ChatComposerState {
         switch (pickKind) {
             case PICK_IMAGE:
                 return "image/*";
+            case PICK_CAMERA:
+                return "image/jpeg";
             case PICK_VIDEO:
                 return "video/*";
             case PICK_FILE:
@@ -29,10 +34,16 @@ public final class ChatComposerState {
         }
     }
 
+    public static boolean allowsMultipleSelection(int pickKind) {
+        return pickKind == PICK_IMAGE;
+    }
+
     public static String chooserTitleForPickKind(int pickKind) {
         switch (pickKind) {
             case PICK_IMAGE:
-                return "选择图片";
+                return "从相册选择";
+            case PICK_CAMERA:
+                return "拍摄照片";
             case PICK_VIDEO:
                 return "选择视频";
             case PICK_FILE:
