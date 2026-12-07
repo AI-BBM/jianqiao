@@ -32,6 +32,7 @@ object MarkdownPreviewFormatter {
     fun formatPreview(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
         var s = raw.replace("\r\n", "\n").replace('\r', '\n')
+        s = ChatChoiceHelper.replaceChoiceBlocksForPreview(s)
         s = FENCE_LINE_REGEX.replace(s, " ")
         s = TILDE_FENCE_LINE_REGEX.replace(s, " ")
         s = TABLE_SEP_LINE_REGEX.replace(s, " ")
@@ -70,7 +71,8 @@ object MarkdownPreviewFormatter {
         return TABLE_SEP_LINE_REGEX.containsMatchIn(normalized) ||
             FENCE_LINE_REGEX.containsMatchIn(normalized) ||
             TILDE_FENCE_LINE_REGEX.containsMatchIn(normalized) ||
-            HR_LINE_REGEX.containsMatchIn(normalized)
+            HR_LINE_REGEX.containsMatchIn(normalized) ||
+            ChatChoiceHelper.hasChoiceBlocks(normalized)
     }
 
     /**

@@ -841,10 +841,23 @@ public final class ApiClient {
     }
 
     public static Models.ChatMessage sendTextMessage(Context ctx, String roomToken, String content, boolean asStaff) throws Exception {
+        return sendTextMessage(ctx, roomToken, content, asStaff, 0L);
+    }
+
+    public static Models.ChatMessage sendTextMessage(
+            Context ctx,
+            String roomToken,
+            String content,
+            boolean asStaff,
+            long replyToId
+    ) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("content", content);
         if (asStaff) {
             payload.put("as_staff", true);
+        }
+        if (replyToId > 0L) {
+            payload.put("reply_to_id", replyToId);
         }
         HttpResult res = requestJson(
                 ctx,

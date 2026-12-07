@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -36,9 +37,11 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,7 +53,7 @@ public final class ChatView extends LinearLayout {
         void onRefreshClick();
         void onClearCacheClick();
         void onLoadMoreClick(long beforeId);
-        void onSendText(String text);
+        void onSendText(String text, long replyToId);
         void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
         void onFailedMessageClick(Models.ChatMessage msg);
@@ -210,6 +213,8 @@ public final class ChatView extends LinearLayout {
     private final MentionCandidateAdapter mentionAdapter;
     private final LinearLayout quoteBar;
     private final TextView quotePreviewText;
+    private final LinearLayout choiceDraftBar;
+    private final TextView choiceDraftText;
     private final MentionAwareEditText inputEdit;
     private final FrameLayout plusBtn;
     private final Button sendBtn;
@@ -224,6 +229,10 @@ public final class ChatView extends LinearLayout {
     private boolean suppressMentionRefresh = false;
     private ChatMentionHelper.ActiveMentionQuery activeMentionQuery = null;
     private String activeQuotePrefix = "";
+    private long activeQuoteMsgId = 0L;
+    private ChatChoiceHelper.ActiveChoiceDraft activeChoiceDraft = null;
+    private final Set<String> reEditingChoiceKeys = new HashSet<>();
+    private final Map<String, ChatChoiceHelper.ChoiceSelection> submittedChoiceAnswers = new HashMap<>();
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
     private final Set<String> expandedSystemNoticeIds = new HashSet<>();
@@ -466,6 +475,43 @@ public final class ChatView extends LinearLayout {
         clearQuoteBtn.addView(closeQuoteIcon, cqiLp);
         quoteBar.addView(clearQuoteBtn, new LayoutParams(UiTheme.dp(ctx, 30), UiTheme.dp(ctx, 26)));
 
+        // Compact choice-selection draft banner (shown above composer when an option is selected)
+        choiceDraftBar = new LinearLayout(ctx);
+        choiceDraftBar.setOrientation(LinearLayout.HORIZONTAL);
+        choiceDraftBar.setGravity(Gravity.CENTER_VERTICAL);
+        choiceDraftBar.setBackgroundColor(theme.night ? Color.parseColor("#123721") : Color.parseColor("#ECFDF5"));
+        choiceDraftBar.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 7), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 7));
+        choiceDraftBar.setVisibility(View.GONE);
+        addView(choiceDraftBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View choiceAccent = new View(ctx);
+        choiceAccent.setBackgroundColor(theme.accentGreen);
+        LayoutParams caLp = new LayoutParams(UiTheme.dp(ctx, 3), UiTheme.dp(ctx, 18));
+        caLp.rightMargin = UiTheme.dp(ctx, 8);
+        choiceDraftBar.addView(choiceAccent, caLp);
+
+        choiceDraftText = new TextView(ctx);
+        choiceDraftText.setTextSize(12.5f);
+        choiceDraftText.setTypeface(Typeface.DEFAULT_BOLD);
+        choiceDraftText.setTextColor(theme.night ? Color.parseColor("#86EFAC") : Color.parseColor("#065F46"));
+        choiceDraftText.setSingleLine(true);
+        choiceDraftText.setEllipsize(TextUtils.TruncateAt.END);
+        choiceDraftBar.addView(choiceDraftText, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        FrameLayout clearChoiceBtn = new FrameLayout(ctx);
+        clearChoiceBtn.setContentDescription("清除已选选项");
+        clearChoiceBtn.setOnClickListener(v -> clearActiveChoiceDraft());
+        UiIcons.IconView closeChoiceIcon = UiIcons.create(
+                ctx,
+                UiIcons.ICON_CLOSE,
+                theme.night ? Color.parseColor("#86EFAC") : Color.parseColor("#047857"),
+                1.8f
+        );
+        FrameLayout.LayoutParams cciLp = new FrameLayout.LayoutParams(UiTheme.dp(ctx, 16), UiTheme.dp(ctx, 16));
+        cciLp.gravity = Gravity.CENTER;
+        clearChoiceBtn.addView(closeChoiceIcon, cciLp);
+        choiceDraftBar.addView(clearChoiceBtn, new LayoutParams(UiTheme.dp(ctx, 30), UiTheme.dp(ctx, 26)));
+
         // Minimalist WeChat-style bottom composer: adaptive multi-line input + single dynamic + / Send button
         LinearLayout composer = new LinearLayout(ctx);
         composer.setOrientation(LinearLayout.HORIZONTAL);
@@ -594,7 +640,9 @@ public final class ChatView extends LinearLayout {
 
     private void setQuoteMessage(Models.ChatMessage msg) {
         if (msg == null) return;
+        clearActiveChoiceDraft();
         activeQuotePrefix = msg.buildQuotePrefix();
+        activeQuoteMsgId = msg.id;
         quotePreviewText.setText(activeQuotePrefix);
         quoteBar.setVisibility(View.VISIBLE);
         inputEdit.requestFocus();
@@ -602,19 +650,182 @@ public final class ChatView extends LinearLayout {
 
     public void clearQuote() {
         activeQuotePrefix = "";
+        activeQuoteMsgId = 0L;
         quoteBar.setVisibility(View.GONE);
+    }
+
+    private boolean hasActiveChoiceDraft() {
+        return activeChoiceDraft != null && activeChoiceDraft.getSelection().isActive();
+    }
+
+    private String makeChoiceCardKey(long msgId, int blockIndex) {
+        return roomToken + ":" + msgId + ":" + blockIndex;
+    }
+
+    private void syncChoiceDraftUi() {
+        if (hasActiveChoiceDraft()) {
+            choiceDraftText.setText(ChatChoiceHelper.formatDraftBanner(activeChoiceDraft));
+            choiceDraftBar.setVisibility(View.VISIBLE);
+            inputEdit.setHint("补充说明（选填），或直接点发送...");
+        } else {
+            choiceDraftText.setText("");
+            choiceDraftBar.setVisibility(View.GONE);
+            inputEdit.setHint("发消息...");
+        }
+        syncActionButtonState(inputEdit.getText().toString());
+    }
+
+    public void clearActiveChoiceDraft() {
+        ChatChoiceHelper.ActiveChoiceDraft prev = activeChoiceDraft;
+        activeChoiceDraft = null;
+        if (prev != null) {
+            reEditingChoiceKeys.remove(makeChoiceCardKey(prev.getMsgId(), prev.getBlockIndex()));
+        }
+        syncChoiceDraftUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void onChoiceOptionClicked(Models.ChatMessage msg, ChatChoiceHelper.MessageSegment.ChoiceSegment seg, String optionId) {
+        if (msg == null || seg == null) return;
+        ChatChoiceHelper.ChoiceSelection current = getDraftSelectionForCard(msg.id, seg.getBlockIndex());
+        ChatChoiceHelper.ChoiceSelection next = ChatChoiceHelper.toggleOption(
+                current,
+                optionId,
+                seg.getChoice().getMode()
+        );
+        applyChoiceSelectionUpdate(msg.id, seg, next);
+    }
+
+    private void onChoiceNoneClicked(Models.ChatMessage msg, ChatChoiceHelper.MessageSegment.ChoiceSegment seg) {
+        if (msg == null || seg == null) return;
+        ChatChoiceHelper.ChoiceSelection current = getDraftSelectionForCard(msg.id, seg.getBlockIndex());
+        ChatChoiceHelper.ChoiceSelection next = ChatChoiceHelper.toggleNone(
+                current,
+                seg.getChoice().getMode()
+        );
+        applyChoiceSelectionUpdate(msg.id, seg, next);
+    }
+
+    private void applyChoiceSelectionUpdate(
+            long msgId,
+            ChatChoiceHelper.MessageSegment.ChoiceSegment seg,
+            ChatChoiceHelper.ChoiceSelection next
+    ) {
+        if (next == null || !next.isActive()) {
+            if (activeChoiceDraft != null
+                    && activeChoiceDraft.getMsgId() == msgId
+                    && activeChoiceDraft.getBlockIndex() == seg.getBlockIndex()) {
+                activeChoiceDraft = null;
+            }
+        } else {
+            clearQuote();
+            hidePlusPanel();
+            activeChoiceDraft = new ChatChoiceHelper.ActiveChoiceDraft(
+                    roomToken,
+                    msgId,
+                    seg.getBlockIndex(),
+                    seg.getChoice(),
+                    next
+            );
+        }
+        syncChoiceDraftUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private ChatChoiceHelper.ChoiceSelection getDraftSelectionForCard(long msgId, int blockIndex) {
+        if (activeChoiceDraft != null
+                && activeChoiceDraft.getMsgId() == msgId
+                && activeChoiceDraft.getBlockIndex() == blockIndex) {
+            return activeChoiceDraft.getSelection();
+        }
+        return null;
+    }
+
+    private ChatChoiceHelper.ChoiceSelection getAnsweredSelectionForCard(
+            Models.ChatMessage msg,
+            ChatChoiceHelper.MessageSegment.ChoiceSegment seg,
+            int totalChoiceBlocks
+    ) {
+        if (msg == null || seg == null) return null;
+        String storageKey = ChatChoiceHelper.buildStorageKey(roomToken, msg.id, seg.getBlockIndex());
+        ChatChoiceHelper.ChoiceSelection inferred = ChatChoiceHelper.inferAnswerFromMessages(
+                messages,
+                msg.id,
+                seg.getChoice(),
+                totalChoiceBlocks
+        );
+        ChatChoiceHelper.ChoiceSelection localSubmitted = !storageKey.isEmpty()
+                ? submittedChoiceAnswers.get(storageKey)
+                : null;
+        if (inferred != null && (localSubmitted == null || inferred.getReplyMsgId() >= localSubmitted.getReplyMsgId())) {
+            return inferred;
+        }
+        if (localSubmitted != null) {
+            return localSubmitted;
+        }
+        if (!storageKey.isEmpty()) {
+            return ChatChoiceHelper.loadStoredAnswer(getContext(), storageKey, seg.getChoice());
+        }
+        return null;
+    }
+
+    private void startCardReselect(long msgId, int blockIndex) {
+        String key = makeChoiceCardKey(msgId, blockIndex);
+        reEditingChoiceKeys.add(key);
+        if (activeChoiceDraft != null
+                && (activeChoiceDraft.getMsgId() != msgId || activeChoiceDraft.getBlockIndex() != blockIndex)) {
+            activeChoiceDraft = null;
+        }
+        syncChoiceDraftUi();
+        adapter.notifyDataSetChanged();
+    }
+
+    private void cancelCardReselect(long msgId, int blockIndex) {
+        String key = makeChoiceCardKey(msgId, blockIndex);
+        reEditingChoiceKeys.remove(key);
+        if (activeChoiceDraft != null
+                && activeChoiceDraft.getMsgId() == msgId
+                && activeChoiceDraft.getBlockIndex() == blockIndex) {
+            activeChoiceDraft = null;
+        }
+        syncChoiceDraftUi();
+        adapter.notifyDataSetChanged();
     }
 
     private void submitInputText() {
         hideMentionPanel();
         String txt = inputEdit.getText().toString().trim();
+        ChatChoiceHelper.ActiveChoiceDraft choiceDraft = hasActiveChoiceDraft() ? activeChoiceDraft : null;
+        if (choiceDraft != null) {
+            String payload = ChatChoiceHelper.formatReplyText(choiceDraft.getChoice(), choiceDraft.getSelection(), txt);
+            if (payload.isEmpty()) return;
+
+            String storageKey = ChatChoiceHelper.buildStorageKey(
+                    roomToken,
+                    choiceDraft.getMsgId(),
+                    choiceDraft.getBlockIndex()
+            );
+            ChatChoiceHelper.ChoiceSelection committed = choiceDraft.getSelection();
+            if (!storageKey.isEmpty()) {
+                submittedChoiceAnswers.put(storageKey, committed);
+                ChatChoiceHelper.saveStoredAnswer(getContext(), storageKey, committed);
+            }
+            reEditingChoiceKeys.remove(makeChoiceCardKey(choiceDraft.getMsgId(), choiceDraft.getBlockIndex()));
+            long replyId = choiceDraft.getMsgId();
+            activeChoiceDraft = null;
+            syncChoiceDraftUi();
+            adapter.notifyDataSetChanged();
+            callback.onSendText(payload, replyId);
+            return;
+        }
+
         if (txt.isEmpty()) return;
         String payload = !activeQuotePrefix.isEmpty() ? (activeQuotePrefix + "\n\n" + txt) : txt;
-        callback.onSendText(payload);
+        callback.onSendText(payload, activeQuoteMsgId);
     }
 
     private void syncActionButtonState(String rawText) {
-        int action = ChatComposerState.resolveActionButton(rawText);
+        int action = ChatComposerState.resolveActionButton(rawText, hasActiveChoiceDraft());
         boolean showSend = action == ChatComposerState.ACTION_SEND;
         if (showSend) {
             hidePlusPanel();
@@ -636,8 +847,11 @@ public final class ChatView extends LinearLayout {
 
     private void togglePlusPanel() {
         hideMentionPanel();
-        boolean hasText = ChatComposerState.resolveActionButton(inputEdit.getText().toString()) == ChatComposerState.ACTION_SEND;
-        boolean nextOpen = ChatComposerState.panelVisibleAfterToggle(plusPanelVisible, hasText);
+        boolean hasTextOrChoice = ChatComposerState.resolveActionButton(
+                inputEdit.getText().toString(),
+                hasActiveChoiceDraft()
+        ) == ChatComposerState.ACTION_SEND;
+        boolean nextOpen = ChatComposerState.panelVisibleAfterToggle(plusPanelVisible, hasTextOrChoice);
         if (nextOpen) {
             hideSoftKeyboard();
             inputEdit.clearFocus();
@@ -779,9 +993,12 @@ public final class ChatView extends LinearLayout {
         this.roomBaseTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "会话";
         this.roomMemberCount = 0;
         expandedSystemNoticeIds.clear();
+        activeChoiceDraft = null;
+        reEditingChoiceKeys.clear();
         applyTitleDisplay();
         hideMentionPanel();
         clearQuote();
+        syncChoiceDraftUi();
         rebuildMentionPool();
     }
 
@@ -1173,7 +1390,8 @@ public final class ChatView extends LinearLayout {
         hideMentionPanel();
         inputEdit.setText("");
         clearQuote();
-        syncActionButtonState("");
+        activeChoiceDraft = null;
+        syncChoiceDraftUi();
     }
 
     public long getOldestMessageId() {
@@ -1600,8 +1818,9 @@ public final class ChatView extends LinearLayout {
 
             boolean showLeftStatus = mine && msg.isLocalPendingOrFailed();
             boolean hasTextBubble = hasText || (!hasAtt);
+            boolean hasChoice = hasText && ChatChoiceHelper.hasChoiceBlocks(textBody);
             boolean hasTable = hasText && MarkdownTableParser.hasMarkdownTable(textBody);
-            boolean fullWidthText = hasTextBubble && (hasTable || MarkdownPreviewFormatter.needsFullBubbleWidth(textBody));
+            boolean fullWidthText = hasTextBubble && (hasChoice || hasTable || MarkdownPreviewFormatter.needsFullBubbleWidth(textBody));
 
             LinearLayout bodyHost = contentCol;
             if (showLeftStatus) {
@@ -1653,7 +1872,33 @@ public final class ChatView extends LinearLayout {
                 bodyHost.addView(bubble, bLp);
 
                 CopyTextLongClickListener copyListener = new CopyTextLongClickListener(ctx, textBody);
-                if (!hasTable) {
+                if (hasChoice) {
+                    bubble.setOnLongClickListener(copyListener);
+                    List<ChatChoiceHelper.MessageSegment> segments = ChatChoiceHelper.parseMessageSegments(textBody);
+                    int choiceBlockCount = 0;
+                    for (ChatChoiceHelper.MessageSegment s : segments) {
+                        if (s instanceof ChatChoiceHelper.MessageSegment.ChoiceSegment) {
+                            choiceBlockCount++;
+                        }
+                    }
+                    for (int sIdx = 0; sIdx < segments.size(); sIdx++) {
+                        ChatChoiceHelper.MessageSegment seg = segments.get(sIdx);
+                        if (seg instanceof ChatChoiceHelper.MessageSegment.MarkdownSegment) {
+                            String mdPart = ((ChatChoiceHelper.MessageSegment.MarkdownSegment) seg).getContent();
+                            addMarkdownOrTableBlock(ctx, bubble, mdPart, theme, mine, copyListener, sIdx > 0);
+                        } else if (seg instanceof ChatChoiceHelper.MessageSegment.ChoiceSegment) {
+                            ChatChoiceHelper.MessageSegment.ChoiceSegment cSeg =
+                                    (ChatChoiceHelper.MessageSegment.ChoiceSegment) seg;
+                            View cardView = buildNativeChoiceCard(ctx, msg, cSeg, choiceBlockCount, theme);
+                            LayoutParams cardLp = new LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                            );
+                            if (sIdx > 0) cardLp.topMargin = UiTheme.dp(ctx, 8);
+                            bubble.addView(cardView, cardLp);
+                        }
+                    }
+                } else if (!hasTable) {
                     TextView bodyTv = new TextView(ctx);
                     bodyTv.setTextSize(15);
                     bodyTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
@@ -1671,43 +1916,7 @@ public final class ChatView extends LinearLayout {
                     bubble.addView(bodyTv, new LayoutParams(widthMode, ViewGroup.LayoutParams.WRAP_CONTENT));
                 } else {
                     bubble.setOnLongClickListener(copyListener);
-                    List<MarkdownTableParser.Block> blocks = MarkdownTableParser.parse(textBody);
-                    for (int bIdx = 0; bIdx < blocks.size(); bIdx++) {
-                        MarkdownTableParser.Block blk = blocks.get(bIdx);
-                        if (blk instanceof MarkdownTableParser.TextBlock) {
-                            TextView partTv = new TextView(ctx);
-                            partTv.setTextSize(15);
-                            partTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
-                            partTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
-                            partTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
-                            MarkdownRenderer.renderChatBubble(
-                                    partTv,
-                                    ((MarkdownTableParser.TextBlock) blk).getMarkdown(),
-                                    theme,
-                                    mine,
-                                    owner.knownMentionNames,
-                                    owner.selfMentionNames
-                            );
-                            partTv.setOnLongClickListener(copyListener);
-                            LayoutParams partLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                            if (bIdx > 0) partLp.topMargin = UiTheme.dp(ctx, 8);
-                            bubble.addView(partTv, partLp);
-                        } else if (blk instanceof MarkdownTableParser.TableBlock) {
-                            final MarkdownTableParser.TableBlock tb = (MarkdownTableParser.TableBlock) blk;
-                            View tableCard = MarkdownTableViewBuilder.buildInlineTableCard(
-                                    ctx,
-                                    tb,
-                                    theme,
-                                    mine,
-                                    false,
-                                    v -> DocumentViewerActivity.openMarkdownTable(ctx, "表格查看", tb.getRawMarkdown()),
-                                    copyListener
-                            );
-                            LayoutParams tblLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                            if (bIdx > 0) tblLp.topMargin = UiTheme.dp(ctx, 8);
-                            bubble.addView(tableCard, tblLp);
-                        }
-                    }
+                    addMarkdownOrTableBlock(ctx, bubble, textBody, theme, mine, copyListener, false);
                 }
             }
 
@@ -1881,6 +2090,357 @@ public final class ChatView extends LinearLayout {
             bLp.gravity = Gravity.CENTER;
             hitArea.addView(badge, bLp);
             return hitArea;
+        }
+
+        private void addMarkdownOrTableBlock(
+                Context ctx,
+                LinearLayout bubble,
+                String markdown,
+                UiTheme theme,
+                boolean mine,
+                OnLongClickListener copyListener,
+                boolean addTopMargin
+        ) {
+            if (markdown == null || markdown.trim().isEmpty()) return;
+            if (!MarkdownTableParser.hasMarkdownTable(markdown)) {
+                TextView partTv = new TextView(ctx);
+                partTv.setTextSize(15);
+                partTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
+                partTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
+                partTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
+                MarkdownRenderer.renderChatBubble(
+                        partTv,
+                        markdown,
+                        theme,
+                        mine,
+                        owner.knownMentionNames,
+                        owner.selfMentionNames
+                );
+                partTv.setOnLongClickListener(copyListener);
+                LayoutParams partLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (addTopMargin) partLp.topMargin = UiTheme.dp(ctx, 8);
+                bubble.addView(partTv, partLp);
+                return;
+            }
+            List<MarkdownTableParser.Block> blocks = MarkdownTableParser.parse(markdown);
+            for (int bIdx = 0; bIdx < blocks.size(); bIdx++) {
+                MarkdownTableParser.Block blk = blocks.get(bIdx);
+                if (blk instanceof MarkdownTableParser.TextBlock) {
+                    TextView partTv = new TextView(ctx);
+                    partTv.setTextSize(15);
+                    partTv.setLineSpacing(UiTheme.dpf(ctx, 3f), 1.08f);
+                    partTv.setTextColor(mine && !theme.night ? Color.parseColor("#0F172A") : theme.textPrimary);
+                    partTv.setLinkTextColor(mine && !theme.night ? Color.parseColor("#0B57D0") : Color.parseColor("#60A5FA"));
+                    MarkdownRenderer.renderChatBubble(
+                            partTv,
+                            ((MarkdownTableParser.TextBlock) blk).getMarkdown(),
+                            theme,
+                            mine,
+                            owner.knownMentionNames,
+                            owner.selfMentionNames
+                    );
+                    partTv.setOnLongClickListener(copyListener);
+                    LayoutParams partLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (addTopMargin || bIdx > 0) partLp.topMargin = UiTheme.dp(ctx, 8);
+                    bubble.addView(partTv, partLp);
+                } else if (blk instanceof MarkdownTableParser.TableBlock) {
+                    final MarkdownTableParser.TableBlock tb = (MarkdownTableParser.TableBlock) blk;
+                    View tableCard = MarkdownTableViewBuilder.buildInlineTableCard(
+                            ctx,
+                            tb,
+                            theme,
+                            mine,
+                            false,
+                            v -> DocumentViewerActivity.openMarkdownTable(ctx, "表格查看", tb.getRawMarkdown()),
+                            copyListener
+                    );
+                    LayoutParams tblLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    if (addTopMargin || bIdx > 0) tblLp.topMargin = UiTheme.dp(ctx, 8);
+                    bubble.addView(tableCard, tblLp);
+                }
+            }
+        }
+
+        private View buildNativeChoiceCard(
+                Context ctx,
+                Models.ChatMessage msg,
+                ChatChoiceHelper.MessageSegment.ChoiceSegment seg,
+                int totalChoiceBlocks,
+                UiTheme theme
+        ) {
+            ChatChoiceHelper.ChoiceSpec choice = seg.getChoice();
+            boolean isMultiple = choice.isMultiple();
+            String cardKey = owner.makeChoiceCardKey(msg.id, seg.getBlockIndex());
+            boolean reEditing = owner.reEditingChoiceKeys.contains(cardKey);
+            ChatChoiceHelper.ChoiceSelection answered = owner.getAnsweredSelectionForCard(msg, seg, totalChoiceBlocks);
+            boolean isAnswered = answered != null && answered.isActive();
+            boolean isLocked = isAnswered && !reEditing;
+            ChatChoiceHelper.ChoiceSelection draftSel = owner.getDraftSelectionForCard(msg.id, seg.getBlockIndex());
+            boolean isActivelyEditing = !isLocked && draftSel != null && draftSel.isActive();
+            ChatChoiceHelper.ChoiceSelection displayed = isLocked
+                    ? answered
+                    : (draftSel != null ? draftSel : ChatChoiceHelper.createEmptySelection());
+
+            Set<String> selectedIds = new HashSet<>(displayed.getSelectedIds());
+            boolean noneSelected = displayed.getSelectedNone();
+
+            int cardFill = theme.night ? Color.parseColor("#1D1F24") : Color.parseColor("#F8FAFC");
+            int cardBorder = isActivelyEditing ? theme.accentGreen : theme.divider;
+            int softGreenBg = theme.night ? Color.parseColor("#123721") : Color.parseColor("#ECFDF5");
+            int softGreenText = theme.night ? Color.parseColor("#4ADE80") : Color.parseColor("#059669");
+            int borderMuted = theme.night ? Color.parseColor("#3F4450") : Color.parseColor("#CBD5E1");
+
+            LinearLayout card = new LinearLayout(ctx);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(UiTheme.roundedBordered(
+                    cardFill,
+                    cardBorder,
+                    Math.max(1, UiTheme.dp(ctx, 1)),
+                    UiTheme.dp(ctx, 10)
+            ));
+            card.setPadding(UiTheme.dp(ctx, 11), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 11), UiTheme.dp(ctx, 10));
+
+            // Header row: title + mode badge (left) | answered/reselect or cancel (right)
+            LinearLayout headRow = new LinearLayout(ctx);
+            headRow.setOrientation(LinearLayout.HORIZONTAL);
+            headRow.setGravity(Gravity.CENTER_VERTICAL);
+            card.addView(headRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout titleGroup = new LinearLayout(ctx);
+            titleGroup.setOrientation(LinearLayout.HORIZONTAL);
+            titleGroup.setGravity(Gravity.CENTER_VERTICAL);
+            headRow.addView(titleGroup, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView titleTv = new TextView(ctx);
+            titleTv.setText(choice.getTitle());
+            titleTv.setTextSize(14.5f);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            titleTv.setTextColor(theme.textPrimary);
+            titleGroup.addView(titleTv, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView modeTag = new TextView(ctx);
+            modeTag.setText(isMultiple ? "多选" : "单选");
+            modeTag.setTextSize(11);
+            modeTag.setTypeface(Typeface.DEFAULT_BOLD);
+            modeTag.setTextColor(softGreenText);
+            modeTag.setBackground(UiTheme.rounded(softGreenBg, UiTheme.dp(ctx, 8)));
+            modeTag.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 2));
+            LayoutParams mtLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            mtLp.leftMargin = UiTheme.dp(ctx, 6);
+            titleGroup.addView(modeTag, mtLp);
+
+            if (isLocked) {
+                TextView answeredTag = new TextView(ctx);
+                answeredTag.setText("✓ 已回复");
+                answeredTag.setTextSize(11);
+                answeredTag.setTypeface(Typeface.DEFAULT_BOLD);
+                answeredTag.setTextColor(softGreenText);
+                answeredTag.setBackground(UiTheme.rounded(softGreenBg, UiTheme.dp(ctx, 8)));
+                answeredTag.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 2));
+                LayoutParams atLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                atLp.leftMargin = UiTheme.dp(ctx, 6);
+                headRow.addView(answeredTag, atLp);
+
+                TextView reselectBtn = new TextView(ctx);
+                reselectBtn.setText("重选");
+                reselectBtn.setTextSize(11.5f);
+                reselectBtn.setTextColor(theme.textSecondary);
+                reselectBtn.setBackground(UiTheme.roundedBordered(
+                        theme.bgCard,
+                        borderMuted,
+                        Math.max(1, UiTheme.dp(ctx, 1)),
+                        UiTheme.dp(ctx, 6)
+                ));
+                reselectBtn.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 2));
+                reselectBtn.setOnClickListener(v -> owner.startCardReselect(msg.id, seg.getBlockIndex()));
+                LayoutParams rbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rbLp.leftMargin = UiTheme.dp(ctx, 6);
+                headRow.addView(reselectBtn, rbLp);
+            } else if (isAnswered && reEditing) {
+                TextView cancelBtn = new TextView(ctx);
+                cancelBtn.setText("取消");
+                cancelBtn.setTextSize(11.5f);
+                cancelBtn.setTextColor(theme.textSecondary);
+                cancelBtn.setBackground(UiTheme.roundedBordered(
+                        theme.bgCard,
+                        borderMuted,
+                        Math.max(1, UiTheme.dp(ctx, 1)),
+                        UiTheme.dp(ctx, 6)
+                ));
+                cancelBtn.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 2));
+                cancelBtn.setOnClickListener(v -> owner.cancelCardReselect(msg.id, seg.getBlockIndex()));
+                LayoutParams cbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cbLp.leftMargin = UiTheme.dp(ctx, 6);
+                headRow.addView(cancelBtn, cbLp);
+            }
+
+            // Options list (strictly NO submit button and NO custom input inside card)
+            List<ChatChoiceHelper.ChoiceOption> options = choice.getOptions();
+            for (int i = 0; i < options.size(); i++) {
+                final ChatChoiceHelper.ChoiceOption opt = options.get(i);
+                boolean isSelected = selectedIds.contains(opt.getId());
+                View optRow = buildChoiceOptionRow(
+                        ctx,
+                        isMultiple,
+                        opt.getId(),
+                        opt.getLabel(),
+                        opt.getDesc(),
+                        false,
+                        isSelected,
+                        isLocked,
+                        theme,
+                        softGreenBg,
+                        borderMuted
+                );
+                if (!isLocked) {
+                    optRow.setOnClickListener(v -> owner.onChoiceOptionClicked(msg, seg, opt.getId()));
+                }
+                LayoutParams oLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                oLp.topMargin = UiTheme.dp(ctx, i == 0 ? 9 : 7);
+                card.addView(optRow, oLp);
+            }
+
+            if (choice.getAllowNone()) {
+                View noneRow = buildChoiceOptionRow(
+                        ctx,
+                        isMultiple,
+                        null,
+                        choice.getNoneLabel(),
+                        "",
+                        true,
+                        noneSelected,
+                        isLocked,
+                        theme,
+                        softGreenBg,
+                        borderMuted
+                );
+                if (!isLocked) {
+                    noneRow.setOnClickListener(v -> owner.onChoiceNoneClicked(msg, seg));
+                }
+                LayoutParams nLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                nLp.topMargin = UiTheme.dp(ctx, 7);
+                card.addView(noneRow, nLp);
+            }
+
+            return card;
+        }
+
+        private View buildChoiceOptionRow(
+                Context ctx,
+                boolean isMultiple,
+                String optId,
+                String label,
+                String desc,
+                boolean isNoneRow,
+                boolean selected,
+                boolean locked,
+                UiTheme theme,
+                int softGreenBg,
+                int borderMuted
+        ) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 9), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 9));
+            row.setMinimumHeight(UiTheme.dp(ctx, 42));
+
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(UiTheme.dp(ctx, 8));
+            bg.setColor(selected ? softGreenBg : theme.bgCard);
+            int strokePx = Math.max(1, UiTheme.dp(ctx, selected ? 1 : 1));
+            if (isNoneRow && !selected) {
+                bg.setStroke(strokePx, borderMuted, UiTheme.dpf(ctx, 5f), UiTheme.dpf(ctx, 3f));
+            } else {
+                bg.setStroke(strokePx, selected ? theme.accentGreen : theme.divider);
+            }
+            row.setBackground(bg);
+            if (locked && !selected) {
+                row.setAlpha(0.58f);
+            }
+
+            // Radio or Checkbox indicator
+            int indSz = UiTheme.dp(ctx, 18);
+            FrameLayout indicator = new FrameLayout(ctx);
+            GradientDrawable indBg = new GradientDrawable();
+            if (isMultiple) {
+                indBg.setCornerRadius(UiTheme.dp(ctx, 4));
+                indBg.setColor(selected ? theme.accentGreen : theme.bgCard);
+                indBg.setStroke(Math.max(1, UiTheme.dp(ctx, 1)), selected ? theme.accentGreen : borderMuted);
+            } else {
+                indBg.setShape(GradientDrawable.OVAL);
+                indBg.setColor(theme.bgCard);
+                indBg.setStroke(Math.max(2, UiTheme.dp(ctx, 1)), selected ? theme.accentGreen : borderMuted);
+            }
+            indicator.setBackground(indBg);
+
+            if (selected) {
+                if (isMultiple) {
+                    TextView check = new TextView(ctx);
+                    check.setText("✓");
+                    check.setTextSize(11);
+                    check.setTypeface(Typeface.DEFAULT_BOLD);
+                    check.setTextColor(Color.WHITE);
+                    check.setGravity(Gravity.CENTER);
+                    FrameLayout.LayoutParams ckLp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                    indicator.addView(check, ckLp);
+                } else {
+                    View dot = new View(ctx);
+                    dot.setBackground(UiTheme.circle(theme.accentGreen));
+                    int dotSz = UiTheme.dp(ctx, 9);
+                    FrameLayout.LayoutParams dLp = new FrameLayout.LayoutParams(dotSz, dotSz);
+                    dLp.gravity = Gravity.CENTER;
+                    indicator.addView(dot, dLp);
+                }
+            }
+            LayoutParams indLp = new LayoutParams(indSz, indSz);
+            indLp.rightMargin = UiTheme.dp(ctx, 9);
+            row.addView(indicator, indLp);
+
+            // Option letter/id tag for regular options
+            if (optId != null && !optId.isEmpty()) {
+                TextView idTag = new TextView(ctx);
+                idTag.setText(optId);
+                idTag.setTextSize(11.5f);
+                idTag.setTypeface(Typeface.DEFAULT_BOLD);
+                idTag.setGravity(Gravity.CENTER);
+                idTag.setTextColor(selected ? Color.WHITE : theme.textSecondary);
+                idTag.setBackground(UiTheme.rounded(
+                        selected ? theme.accentGreen : theme.bgSecondary,
+                        UiTheme.dp(ctx, 5)
+                ));
+                idTag.setMinWidth(UiTheme.dp(ctx, 20));
+                idTag.setPadding(UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1));
+                LayoutParams idLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                idLp.rightMargin = UiTheme.dp(ctx, 8);
+                row.addView(idTag, idLp);
+            }
+
+            // Label + optional description
+            LinearLayout textCol = new LinearLayout(ctx);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            row.addView(textCol, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView labelTv = new TextView(ctx);
+            labelTv.setText(label);
+            labelTv.setTextSize(14);
+            labelTv.setTextColor(isNoneRow && !selected ? theme.textSecondary : theme.textPrimary);
+            if (selected) {
+                labelTv.setTypeface(Typeface.DEFAULT_BOLD);
+            }
+            textCol.addView(labelTv, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            if (desc != null && !desc.isEmpty()) {
+                TextView descTv = new TextView(ctx);
+                descTv.setText(desc);
+                descTv.setTextSize(12);
+                descTv.setTextColor(theme.textMuted);
+                LayoutParams dLp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                dLp.topMargin = UiTheme.dp(ctx, 2);
+                textCol.addView(descTv, dLp);
+            }
+
+            return row;
         }
     }
 }

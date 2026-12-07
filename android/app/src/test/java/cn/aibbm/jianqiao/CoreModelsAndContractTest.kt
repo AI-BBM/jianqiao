@@ -86,6 +86,9 @@ class CoreModelsAndContractTest {
         assertEquals(ChatComposerState.ACTION_PLUS, ChatComposerState.resolveActionButton(""))
         assertEquals(ChatComposerState.ACTION_PLUS, ChatComposerState.resolveActionButton("   "))
         assertEquals(ChatComposerState.ACTION_SEND, ChatComposerState.resolveActionButton("hello"))
+        assertEquals(ChatComposerState.ACTION_SEND, ChatComposerState.resolveActionButton("", true))
+        assertEquals(ChatComposerState.ACTION_SEND, ChatComposerState.resolveActionButton("   ", true))
+        assertEquals(ChatComposerState.ACTION_PLUS, ChatComposerState.resolveActionButton("", false))
 
         assertEquals(1, ChatComposerState.PICK_IMAGE)
         assertEquals(2, ChatComposerState.PICK_VIDEO)

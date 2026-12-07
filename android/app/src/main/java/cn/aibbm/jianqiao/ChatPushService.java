@@ -417,7 +417,8 @@ public final class ChatPushService extends Service {
                 return;
             }
 
-            String content = msg.optString("content", "").trim();
+            String rawContent = msg.optString("content", "").trim();
+            String content = MarkdownPreviewFormatter.formatPreview(rawContent);
             String attName = msg.optString("attachment_name", "").trim();
             String body = !content.isEmpty() ? content : (!attName.isEmpty() ? ("[附件] " + attName) : "收到一条新消息");
             if (body.length() > 100) {
