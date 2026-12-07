@@ -1,21 +1,58 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { resolveSenderAvatar } from '../utils/avatar.js';
 import {
   formatLastSeen,
   groupAndSortMembers,
   isOfficialMember
 } from '../utils/members.js';
+import { buildRoomShareUrl, canCopyRoomUrl } from '../utils/rooms.js';
 
 const props = defineProps({
   open: { type: Boolean, default: false },
   roomName: { type: String, default: '舰桥' },
+  roomToken: { type: String, default: '' },
+  isAdmin: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
   error: { type: String, default: '' },
   membersData: { type: Object, default: null }
 });
 
-const emit = defineEmits(['close', 'refresh', 'open-settings']);
+const emit = defineEmits(['close', 'refresh', 'open-settings', 'copy-room-url']);
+
+const copiedRecently = ref(false);
+let copiedTimer = null;
+
+const showCopyRoomUrlCard = computed(() =>
+  canCopyRoomUrl({ isAdmin: props.isAdmin, roomToken: props.roomToken })
+);
+const roomShareUrlPreview = computed(() => {
+  if (!showCopyRoomUrlCard.value) return '';
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  return buildRoomShareUrl(props.roomToken, origin);
+});
+
+function handleCopyRoomUrlClick() {
+  if (!showCopyRoomUrlCard.value) return;
+  emit('copy-room-url');
+  copiedRecently.value = true;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => {
+    copiedRecently.value = false;
+    copiedTimer = null;
+  }, 2000);
+}
+
+watch(
+  () => [props.open, props.roomToken],
+  () => {
+    copiedRecently.value = false;
+    if (copiedTimer) {
+      clearTimeout(copiedTimer);
+      copiedTimer = null;
+    }
+  }
+);
 
 const grouped = computed(() => groupAndSortMembers(props.membersData?.members || []));
 const onlineMembers = computed(() => grouped.value.onlineMembers);
@@ -53,6 +90,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleKeydown);
+  if (copiedTimer) {
+    clearTimeout(copiedTimer);
+    copiedTimer = null;
+  }
 });
 </script>
 
@@ -147,6 +188,26 @@ onBeforeUnmount(() => {
                 {{ hasLoadedData ? offlineCount : '—' }}
               </div>
               <div class="rmd-stat-label">离线</div>
+            </div>
+          </section>
+
+          <!-- Admin-only room URL copy card (never rendered for regular users) -->
+          <section v-if="showCopyRoomUrlCard" id="adminRoomUrlCard" class="rmd-admin-url-card" aria-label="聊天室直达链接">
+            <div class="rmd-admin-url-head">
+              <span class="rmd-admin-url-title">聊天室直达链接</span>
+              <span class="rmd-badge is-official">仅管理员</span>
+            </div>
+            <div class="rmd-admin-url-row">
+              <span class="rmd-admin-url-text" :title="roomShareUrlPreview">{{ roomShareUrlPreview }}</span>
+              <button
+                id="copyRoomUrlBtn"
+                type="button"
+                class="rmd-copy-url-btn"
+                :class="{ 'is-copied': copiedRecently }"
+                @click="handleCopyRoomUrlClick"
+              >
+                {{ copiedRecently ? '已复制' : '复制链接' }}
+              </button>
             </div>
           </section>
 
@@ -426,6 +487,74 @@ onBeforeUnmount(() => {
   height: 28px;
   background: var(--divider);
   flex-shrink: 0;
+}
+
+.rmd-admin-url-card {
+  background: var(--surface);
+  border: 1px solid var(--divider);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rmd-admin-url-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rmd-admin-url-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.rmd-admin-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.rmd-admin-url-text {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  padding: 6px 8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: all;
+}
+
+.rmd-copy-url-btn {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.rmd-copy-url-btn:hover {
+  background: var(--accent-hover);
+}
+
+.rmd-copy-url-btn.is-copied {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .rmd-state-box {

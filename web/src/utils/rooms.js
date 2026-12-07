@@ -262,3 +262,64 @@ export function formatFileSize(bytes) {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+export const DEFAULT_PUBLIC_ORIGIN = 'https://chat.aibbm.cn';
+
+/**
+ * Only authenticated administrators with a valid room token may see or trigger
+ * the "Copy Room URL" feature in the room drawer.
+ */
+export function canCopyRoomUrl({ isAdmin = false, roomToken = '' } = {}) {
+  return isAdmin === true && String(roomToken || '').trim().length > 0;
+}
+
+/**
+ * Builds the canonical shareable room URL `<origin>/r/<encodedToken>`.
+ * Falls back to https://chat.aibbm.cn when origin is absent or non-http(s).
+ */
+export function buildRoomShareUrl(roomToken, origin = '') {
+  const cleanToken = String(roomToken || '').trim();
+  if (!cleanToken) return '';
+  let baseOrigin = DEFAULT_PUBLIC_ORIGIN;
+  const rawOrigin = String(origin || '').trim();
+  if (rawOrigin) {
+    try {
+      const parsed = new URL(rawOrigin);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        baseOrigin = parsed.origin;
+      }
+    } catch {}
+  }
+  return `${baseOrigin}/r/${encodeURIComponent(cleanToken)}`;
+}
+
+/**
+ * Unicode-safe truncation that never splits UTF-16 surrogate pairs, variation selectors,
+ * or ZWJ emoji sequences (e.g. 👨‍👩‍👧‍👦). Uses Intl.Segmenter when available and falls back
+ * to code-point slicing with trailing ZWJ cleanup.
+ */
+export function truncateUnicodeSafe(raw, maxUnits, suffix = '…') {
+  const str = raw == null ? '' : String(raw);
+  const limit = Number(maxUnits);
+  if (!str || !Number.isFinite(limit) || limit <= 0) return '';
+
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const graphemes = [];
+    for (const seg of segmenter.segment(str)) {
+      graphemes.push(seg.segment);
+      if (graphemes.length > limit) {
+        return `${graphemes.slice(0, limit).join('')}${suffix}`;
+      }
+    }
+    return str;
+  }
+
+  const codePoints = Array.from(str);
+  if (codePoints.length <= limit) return str;
+  let cut = codePoints.slice(0, limit);
+  while (cut.length > 0 && (cut[cut.length - 1] === '\u200D' || cut[cut.length - 1] === '\uFE0F')) {
+    cut.pop();
+  }
+  return `${cut.join('')}${suffix}`;
+}

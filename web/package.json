@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "markdown-it": "^14.1.0",
+    "twemoji-colr-font": "^15.0.3",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },
