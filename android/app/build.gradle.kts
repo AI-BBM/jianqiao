@@ -11,8 +11,8 @@ android {
         applicationId = "cn.aibbm.jianqiao"
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "2.5.6"
+        versionCode = 28
+        versionName = "2.5.7"
     }
 
     buildFeatures {

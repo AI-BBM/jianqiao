@@ -3,10 +3,13 @@ package cn.aibbm.jianqiao;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -14,6 +17,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -42,6 +46,11 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity implements ForegroundSseClient.Listener {
     private static final int REQ_PICK_FILE = 1001;
     private static final int REQ_NOTIF_PERMISSION = 1002;
+    private static final int REQ_PICK_IMAGE_MULTI = 1003;
+    private static final int REQ_CAMERA_CAPTURE = 1004;
+    private static final int REQ_CAMERA_PERMISSION = 1005;
+    private static final String STATE_PENDING_CAMERA_PATH = "state_pending_camera_path";
+    private static final String STATE_PENDING_CAMERA_ROOM = "state_pending_camera_room";
     private static final long AUTO_UPDATE_INTERVAL_MS = 30L * 60L * 1000L;
     private static final int PAGE_LIMIT = 50;
     private static final int BOTTOM_TAB_MESSAGES = 0;
@@ -268,6 +277,12 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private IncomingShareHelper.StagedSharePayload pendingSharePayload;
     private ShareTargetDialog activeShareTargetDialog;
     private boolean stagingIncomingShare = false;
+    private String pendingCameraCapturePath = "";
+    private String pendingCameraRoomToken = "";
+    private String pendingCameraPermissionRoomToken = "";
+    private File deferredCameraCaptureFile;
+    private Bitmap deferredCameraFallbackBitmap;
+    private String deferredCameraRoomToken = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -332,7 +347,20 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
         sseClient = new ForegroundSseClient(this, this);
         pendingRoomToken = extractTokenFromIntent(getIntent());
-        ioPool.execute(() -> IncomingShareHelper.cleanupStaleCache(getApplicationContext()));
+        if (savedInstanceState != null) {
+            pendingCameraCapturePath = savedInstanceState.getString(STATE_PENDING_CAMERA_PATH, "");
+            pendingCameraRoomToken = savedInstanceState.getString(STATE_PENDING_CAMERA_ROOM, "");
+            if ((pendingRoomToken == null || pendingRoomToken.isEmpty())
+                    && pendingCameraRoomToken != null && !pendingCameraRoomToken.isEmpty()) {
+                pendingRoomToken = pendingCameraRoomToken;
+            }
+        }
+        ioPool.execute(() -> {
+            IncomingShareHelper.cleanupStaleCache(getApplicationContext());
+            MediaPickerHelper.cleanupStaleCameraCaptures(
+                    AttachmentContentProvider.cameraCapturesRoot(getApplicationContext())
+            );
+        });
         handlePossibleIncomingShare(getIntent());
 
         ChatPushService.startOrReconnect(this, false);
@@ -596,6 +624,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             if (!st.isAdmin && st.needNickname) {
                 showNicknameOnboardingDialog();
             }
+            flushDeferredCameraCaptureIfReady();
             refreshRooms(false);
             return;
         }
@@ -612,6 +641,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             openRoom(target.token, target.displayName(), target.customerPhone);
         }
 
+        flushDeferredCameraCaptureIfReady();
         refreshRooms(false);
     }
 
@@ -1525,6 +1555,14 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
 
     private void launchFilePicker(int pickKind) {
         chatView.hidePlusPanel();
+        if (pickKind == ChatComposerState.PICK_CAMERA) {
+            requestCameraPermissionAndCapture();
+            return;
+        }
+        if (pickKind == ChatComposerState.PICK_IMAGE) {
+            launchGalleryMultiPicker();
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType(ChatComposerState.mimeTypeForPickKind(pickKind));
@@ -1533,6 +1571,285 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         } catch (Exception e) {
             Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void launchGalleryMultiPicker() {
+        if (MediaPickerHelper.shouldUseAndroidPhotoPicker(Build.VERSION.SDK_INT)) {
+            try {
+                int platformMax = ChatComposerState.MAX_MULTI_PICK_COUNT;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    platformMax = MediaStore.getPickImagesMaxLimit();
+                }
+                Intent photoPicker = MediaPickerHelper.buildPhotoPickerIntent(platformMax);
+                startActivityForResult(photoPicker, REQ_PICK_IMAGE_MULTI);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // Smooth fallback for customized ROMs without system Photo Picker
+            } catch (Throwable ignored) {
+                // Fallback to ACTION_GET_CONTENT multi-select
+            }
+        }
+        Intent fallback = MediaPickerHelper.buildLegacyGalleryMultiPickIntent();
+        try {
+            startActivityForResult(
+                    Intent.createChooser(fallback, ChatComposerState.chooserTitleForPickKind(ChatComposerState.PICK_IMAGE)),
+                    REQ_PICK_IMAGE_MULTI
+            );
+        } catch (Exception e) {
+            Toast.makeText(this, "无法打开相册选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void requestCameraPermissionAndCapture() {
+        String roomToken = chatView.getRoomToken();
+        if (roomToken == null || roomToken.isEmpty()) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchSystemCameraCapture(roomToken);
+            return;
+        }
+        pendingCameraPermissionRoomToken = roomToken;
+        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA_PERMISSION);
+    }
+
+    private void launchSystemCameraCapture(String targetRoomToken) {
+        String roomToken = (targetRoomToken != null && !targetRoomToken.isEmpty())
+                ? targetRoomToken
+                : chatView.getRoomToken();
+        if (roomToken == null || roomToken.isEmpty()) return;
+
+        final String previousPath = pendingCameraCapturePath;
+        pendingCameraCapturePath = "";
+        pendingCameraRoomToken = "";
+        ioPool.execute(() -> {
+            if (previousPath != null && !previousPath.isEmpty()) {
+                LocalCacheDb.deleteOutboxFileQuietly(previousPath);
+            }
+            MediaPickerHelper.cleanupStaleCameraCaptures(
+                    AttachmentContentProvider.cameraCapturesRoot(getApplicationContext())
+            );
+        });
+
+        File captureDir = AttachmentContentProvider.cameraCapturesRoot(this);
+        String tempFileName = MediaPickerHelper.generateCameraTempFileName(System.currentTimeMillis());
+        File captureFile = new File(captureDir, tempFileName);
+        Uri outputUri = AttachmentContentProvider.uriForCameraCapture(tempFileName);
+
+        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, outputUri);
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri("output", outputUri));
+
+        pendingCameraCapturePath = captureFile.getAbsolutePath();
+        pendingCameraRoomToken = roomToken;
+        try {
+            startActivityForResult(intent, REQ_CAMERA_CAPTURE);
+        } catch (ActivityNotFoundException e) {
+            pendingCameraCapturePath = "";
+            pendingCameraRoomToken = "";
+            LocalCacheDb.deleteOutboxFileQuietly(captureFile.getAbsolutePath());
+            Toast.makeText(this, "未检测到可用相机应用", Toast.LENGTH_SHORT).show();
+        } catch (Throwable e) {
+            pendingCameraCapturePath = "";
+            pendingCameraRoomToken = "";
+            LocalCacheDb.deleteOutboxFileQuietly(captureFile.getAbsolutePath());
+            Toast.makeText(this, "无法启动相机，请重试", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showCameraPermissionSettingsDialog() {
+        if (isFinishing() || isDestroyed()) return;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("需要相机权限")
+                .setMessage("拍摄并发送照片需要开启相机权限，请前往系统设置开启。")
+                .setPositiveButton("前往设置", (d, which) -> {
+                    try {
+                        startActivity(KeepAliveHelper.buildAppDetailsIntent(getPackageName()));
+                    } catch (Exception ignored) {
+                        Toast.makeText(MainActivity.this, "请在系统设置中手动开启相机权限", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.show();
+        Button posBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (posBtn != null) {
+            posBtn.setTextColor(theme.accentGreen);
+            posBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        }
+    }
+
+    private void uploadAttachmentUrisBatch(List<Uri> uris) {
+        final String roomToken = chatView.getRoomToken();
+        if (uris == null || uris.isEmpty() || roomToken.isEmpty()) return;
+        chatView.hidePlusPanel();
+
+        final String accKey = authState.accountKey();
+        final boolean asStaff = authState.isAdmin;
+        final Models.AuthState authSnapshot = authState;
+        final List<Uri> uriSnapshot = new ArrayList<>(uris);
+
+        sendPool.execute(() -> {
+            final List<Models.ChatMessage> stagedMessages = new ArrayList<>(uriSnapshot.size());
+            int skippedCount = 0;
+
+            for (int i = 0; i < uriSnapshot.size(); i++) {
+                Uri uri = uriSnapshot.get(i);
+                if (uri == null) {
+                    skippedCount++;
+                    continue;
+                }
+                String localId = ChatSendStateHelper.generateLocalId();
+                try {
+                    String rawName = queryFileName(uri);
+                    String mime = getContentResolver().getType(uri);
+                    if (mime == null || mime.isEmpty()) {
+                        mime = AppState.resolveMimeType(rawName, "image/jpeg");
+                    }
+                    String fileName = "attachment".equals(rawName)
+                            ? AttachmentShareHelper.ensureDisplayNameWithExtension("image_" + (i + 1), mime)
+                            : AttachmentShareHelper.ensureDisplayNameWithExtension(rawName, mime);
+                    File outboxFile;
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        outboxFile = LocalCacheDb.stageOutboxAttachment(MainActivity.this, localId, fileName, in);
+                    }
+                    Models.ChatMessage optimistic = ChatSendStateHelper.createOptimisticAttachmentMessage(
+                            roomToken,
+                            fileName,
+                            mime,
+                            outboxFile.length(),
+                            outboxFile.getAbsolutePath(),
+                            authSnapshot,
+                            Models.nowIsoUtc(),
+                            localId
+                    );
+                    cacheDb.upsertLocalMessage(accKey, optimistic);
+                    stagedMessages.add(optimistic);
+                } catch (Throwable ignored) {
+                    skippedCount++;
+                }
+            }
+
+            final int finalSkipped = skippedCount;
+            final List<Models.ChatMessage> uiBatch = new ArrayList<>(stagedMessages);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    for (Models.ChatMessage optimistic : uiBatch) {
+                        chatView.appendOptimisticMessage(optimistic);
+                    }
+                }
+                if (finalSkipped > 0) {
+                    Toast.makeText(
+                            MainActivity.this,
+                            MediaPickerHelper.formatBatchSkipNotice(finalSkipped, uiBatch.size()),
+                            Toast.LENGTH_LONG
+                    ).show();
+                }
+            });
+
+            for (Models.ChatMessage optimistic : stagedMessages) {
+                if (isFinishing() || isDestroyed()) break;
+                boolean authExpired = dispatchAttachmentSend(accKey, optimistic, asStaff);
+                if (authExpired) {
+                    break;
+                }
+            }
+        });
+    }
+
+    private void uploadCameraCaptureResult(String targetRoomToken, File capturedFile, Bitmap fallbackBitmap) {
+        final String roomToken = (targetRoomToken != null && !targetRoomToken.isEmpty())
+                ? targetRoomToken
+                : chatView.getRoomToken();
+        if (roomToken == null || roomToken.isEmpty()) {
+            if (capturedFile != null) {
+                LocalCacheDb.deleteOutboxFileQuietly(capturedFile.getAbsolutePath());
+            }
+            return;
+        }
+        chatView.hidePlusPanel();
+
+        final String accKey = authState.accountKey();
+        final boolean asStaff = authState.isAdmin;
+        final Models.AuthState authSnapshot = authState;
+
+        sendPool.execute(() -> {
+            String localId = ChatSendStateHelper.generateLocalId();
+            String displayName = MediaPickerHelper.formatCameraDisplayName(System.currentTimeMillis());
+            String mime = "image/jpeg";
+            File outboxFile;
+            try {
+                if (capturedFile != null && capturedFile.isFile() && capturedFile.length() > 0L) {
+                    outboxFile = MediaPickerHelper.stageCameraCaptureWithExifFix(
+                            MainActivity.this,
+                            capturedFile,
+                            localId,
+                            displayName
+                    );
+                } else if (fallbackBitmap != null) {
+                    outboxFile = MediaPickerHelper.stageBitmapToOutbox(
+                            MainActivity.this,
+                            fallbackBitmap,
+                            localId,
+                            displayName
+                    );
+                } else {
+                    throw new IllegalStateException("未获取到拍摄照片");
+                }
+            } catch (Throwable e) {
+                String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+                uiHandler.post(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "处理拍摄照片失败：" + reason, Toast.LENGTH_SHORT).show();
+                    }
+                });
+                return;
+            } finally {
+                if (capturedFile != null) {
+                    LocalCacheDb.deleteOutboxFileQuietly(capturedFile.getAbsolutePath());
+                }
+            }
+
+            Models.ChatMessage optimistic = ChatSendStateHelper.createOptimisticAttachmentMessage(
+                    roomToken,
+                    displayName,
+                    mime,
+                    outboxFile.length(),
+                    outboxFile.getAbsolutePath(),
+                    authSnapshot,
+                    Models.nowIsoUtc(),
+                    localId
+            );
+            cacheDb.upsertLocalMessage(accKey, optimistic);
+            uiHandler.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.appendOptimisticMessage(optimistic);
+                }
+            });
+            dispatchAttachmentSend(accKey, optimistic, asStaff);
+        });
+    }
+
+    private void flushDeferredCameraCaptureIfReady() {
+        if (!authState.authenticated || authState.accountKey().isEmpty()) return;
+        File file = deferredCameraCaptureFile;
+        Bitmap bmp = deferredCameraFallbackBitmap;
+        String room = deferredCameraRoomToken;
+        if (file == null && bmp == null) return;
+        deferredCameraCaptureFile = null;
+        deferredCameraFallbackBitmap = null;
+        deferredCameraRoomToken = "";
+        uploadCameraCaptureResult(room, file, bmp);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Bitmap extractCameraFallbackBitmap(Intent data) {
+        if (data == null) return null;
+        Bundle extras = data.getExtras();
+        if (extras == null) return null;
+        Object raw = extras.get("data");
+        return (raw instanceof Bitmap) ? (Bitmap) raw : null;
     }
 
     private void uploadAttachmentUri(Uri uri) {
@@ -1588,7 +1905,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
-    private void dispatchAttachmentSend(String accKey, Models.ChatMessage localMsg, boolean asStaff) {
+    private boolean dispatchAttachmentSend(String accKey, Models.ChatMessage localMsg, boolean asStaff) {
         final String roomToken = localMsg.roomToken;
         final String localId = localMsg.localId;
         final String localPath = localMsg.localAttachmentPath;
@@ -1624,8 +1941,10 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     syncRoomMessagesIncremental(roomToken, false);
                 }
             });
+            return false;
         } catch (ApiClient.AuthExpiredException e) {
             uiHandler.post(() -> handleAuthExpired(e.getMessage()));
+            return true;
         } catch (Throwable e) {
             String reason = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
             cacheDb.markLocalMessageFailed(accKey, roomToken, localId, reason);
@@ -1635,6 +1954,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     chatView.markLocalMessageState(localId, Models.ChatMessage.STATE_FAILED, reason);
                 }
             });
+            return false;
         }
     }
 
@@ -2107,10 +2427,113 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (pendingCameraCapturePath != null && !pendingCameraCapturePath.isEmpty()) {
+            outState.putString(STATE_PENDING_CAMERA_PATH, pendingCameraCapturePath);
+        }
+        if (pendingCameraRoomToken != null && !pendingCameraRoomToken.isEmpty()) {
+            outState.putString(STATE_PENDING_CAMERA_ROOM, pendingCameraRoomToken);
+        }
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Bundle savedInstanceState) {
+        super.onRestoreInstanceState(savedInstanceState);
+        if (savedInstanceState != null) {
+            String savedPath = savedInstanceState.getString(STATE_PENDING_CAMERA_PATH, "");
+            String savedRoom = savedInstanceState.getString(STATE_PENDING_CAMERA_ROOM, "");
+            if (savedPath != null && !savedPath.isEmpty()) {
+                pendingCameraCapturePath = savedPath;
+            }
+            if (savedRoom != null && !savedRoom.isEmpty()) {
+                pendingCameraRoomToken = savedRoom;
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA_PERMISSION) {
+            String targetRoom = pendingCameraPermissionRoomToken;
+            pendingCameraPermissionRoomToken = "";
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                launchSystemCameraCapture(targetRoom);
+            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                showCameraPermissionSettingsDialog();
+            } else {
+                Toast.makeText(this, "未获得相机权限，无法拍摄照片", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == AppUpdater.REQ_UNKNOWN_APP_SOURCES) {
             AppUpdater.onUnknownSourcesResult(this);
+            return;
+        }
+        if (requestCode == REQ_PICK_IMAGE_MULTI) {
+            if (resultCode == RESULT_OK && data != null) {
+                MediaPickerHelper.PickedAndroidUriResult picked = MediaPickerHelper.extractUrisFromResultIntent(
+                        data,
+                        ChatComposerState.MAX_MULTI_PICK_COUNT
+                );
+                if (picked.getTruncated()) {
+                    Toast.makeText(
+                            this,
+                            MediaPickerHelper.formatMultiPickLimitNotice(ChatComposerState.MAX_MULTI_PICK_COUNT),
+                            Toast.LENGTH_LONG
+                    ).show();
+                }
+                if (!picked.getUris().isEmpty()) {
+                    uploadAttachmentUrisBatch(picked.getUris());
+                }
+            }
+            return;
+        }
+        if (requestCode == REQ_CAMERA_CAPTURE) {
+            final String capturePath = pendingCameraCapturePath;
+            final String captureRoom = pendingCameraRoomToken;
+            pendingCameraCapturePath = "";
+            pendingCameraRoomToken = "";
+
+            if (resultCode != RESULT_OK) {
+                if (capturePath != null && !capturePath.isEmpty()) {
+                    ioPool.execute(() -> LocalCacheDb.deleteOutboxFileQuietly(capturePath));
+                }
+                return;
+            }
+
+            File capturedFile = (capturePath != null && !capturePath.isEmpty()) ? new File(capturePath) : null;
+            boolean hasPrimaryFile = capturedFile != null && capturedFile.isFile() && capturedFile.length() > 0L;
+            Bitmap fallbackBitmap = hasPrimaryFile ? null : extractCameraFallbackBitmap(data);
+
+            if (!hasPrimaryFile && fallbackBitmap == null) {
+                if (capturedFile != null) {
+                    final String emptyPath = capturedFile.getAbsolutePath();
+                    ioPool.execute(() -> LocalCacheDb.deleteOutboxFileQuietly(emptyPath));
+                }
+                Toast.makeText(this, "未获取到拍摄照片，请重试", Toast.LENGTH_SHORT).show();
+                return;
+            }
+
+            String targetRoom = (captureRoom != null && !captureRoom.isEmpty())
+                    ? captureRoom
+                    : chatView.getRoomToken();
+            if (!authState.authenticated || authState.accountKey().isEmpty()) {
+                deferredCameraCaptureFile = hasPrimaryFile ? capturedFile : null;
+                deferredCameraFallbackBitmap = fallbackBitmap;
+                deferredCameraRoomToken = targetRoom;
+                if ((pendingRoomToken == null || pendingRoomToken.isEmpty())
+                        && targetRoom != null && !targetRoom.isEmpty()) {
+                    pendingRoomToken = targetRoom;
+                }
+                return;
+            }
+            uploadCameraCaptureResult(targetRoom, hasPrimaryFile ? capturedFile : null, fallbackBitmap);
             return;
         }
         if (requestCode == REQ_PICK_FILE && resultCode == RESULT_OK && data != null) {

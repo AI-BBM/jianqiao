@@ -215,6 +215,7 @@ public final class ChatView extends LinearLayout {
     private final Button sendBtn;
     private final LinearLayout plusPanel;
     private final View tileImage;
+    private final View tileCamera;
     private final View tileVideo;
     private final View tileFile;
     private final MessageAdapter adapter;
@@ -546,14 +547,16 @@ public final class ChatView extends LinearLayout {
         LinearLayout gridRow = new LinearLayout(ctx);
         gridRow.setOrientation(LinearLayout.HORIZONTAL);
         gridRow.setGravity(Gravity.CENTER_VERTICAL);
-        gridRow.setPadding(UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 22), UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 26));
+        gridRow.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 20), UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 24));
         plusPanel.addView(gridRow, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        tileImage = createPlusTile(ctx, UiIcons.ICON_GALLERY, "图片", Color.parseColor("#10B981"), ChatComposerState.PICK_IMAGE);
+        tileImage = createPlusTile(ctx, UiIcons.ICON_GALLERY, "相册", Color.parseColor("#10B981"), ChatComposerState.PICK_IMAGE);
+        tileCamera = createPlusTile(ctx, UiIcons.ICON_CAMERA, "拍摄", Color.parseColor("#0EA5E9"), ChatComposerState.PICK_CAMERA);
         tileVideo = createPlusTile(ctx, UiIcons.ICON_VIDEO, "视频", Color.parseColor("#3B82F6"), ChatComposerState.PICK_VIDEO);
         tileFile = createPlusTile(ctx, UiIcons.ICON_FOLDER, "文件", Color.parseColor("#D97706"), ChatComposerState.PICK_FILE);
 
         gridRow.addView(tileImage, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        gridRow.addView(tileCamera, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         gridRow.addView(tileVideo, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         gridRow.addView(tileFile, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
     }
@@ -562,7 +565,7 @@ public final class ChatView extends LinearLayout {
         LinearLayout tile = new LinearLayout(ctx);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
-        tile.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 6));
+        tile.setPadding(UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 6));
 
         FrameLayout iconCard = new FrameLayout(ctx);
         iconCard.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, 1, UiTheme.dp(ctx, 14)));
@@ -578,6 +581,7 @@ public final class ChatView extends LinearLayout {
         TextView labelTv = new TextView(ctx);
         labelTv.setText(label);
         labelTv.setTextSize(12);
+        labelTv.setSingleLine(true);
         labelTv.setTextColor(theme.textSecondary);
         labelTv.setGravity(Gravity.CENTER);
         LayoutParams labelLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

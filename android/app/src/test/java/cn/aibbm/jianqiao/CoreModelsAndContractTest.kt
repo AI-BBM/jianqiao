@@ -86,9 +86,28 @@ class CoreModelsAndContractTest {
         assertEquals(ChatComposerState.ACTION_PLUS, ChatComposerState.resolveActionButton(""))
         assertEquals(ChatComposerState.ACTION_PLUS, ChatComposerState.resolveActionButton("   "))
         assertEquals(ChatComposerState.ACTION_SEND, ChatComposerState.resolveActionButton("hello"))
+
+        assertEquals(1, ChatComposerState.PICK_IMAGE)
+        assertEquals(2, ChatComposerState.PICK_VIDEO)
+        assertEquals(3, ChatComposerState.PICK_FILE)
+        assertEquals(4, ChatComposerState.PICK_CAMERA)
+        assertEquals(9, ChatComposerState.MAX_MULTI_PICK_COUNT)
+
         assertEquals("image/*", ChatComposerState.mimeTypeForPickKind(ChatComposerState.PICK_IMAGE))
+        assertEquals("image/jpeg", ChatComposerState.mimeTypeForPickKind(ChatComposerState.PICK_CAMERA))
         assertEquals("video/*", ChatComposerState.mimeTypeForPickKind(ChatComposerState.PICK_VIDEO))
         assertEquals("*/*", ChatComposerState.mimeTypeForPickKind(ChatComposerState.PICK_FILE))
+
+        assertTrue(ChatComposerState.allowsMultipleSelection(ChatComposerState.PICK_IMAGE))
+        assertFalse(ChatComposerState.allowsMultipleSelection(ChatComposerState.PICK_CAMERA))
+        assertFalse(ChatComposerState.allowsMultipleSelection(ChatComposerState.PICK_VIDEO))
+        assertFalse(ChatComposerState.allowsMultipleSelection(ChatComposerState.PICK_FILE))
+
+        assertEquals("从相册选择", ChatComposerState.chooserTitleForPickKind(ChatComposerState.PICK_IMAGE))
+        assertEquals("拍摄照片", ChatComposerState.chooserTitleForPickKind(ChatComposerState.PICK_CAMERA))
+        assertEquals("选择视频", ChatComposerState.chooserTitleForPickKind(ChatComposerState.PICK_VIDEO))
+        assertEquals("选择文件", ChatComposerState.chooserTitleForPickKind(ChatComposerState.PICK_FILE))
+
         assertTrue(ChatComposerState.panelVisibleAfterToggle(false, false))
         assertFalse(ChatComposerState.panelVisibleAfterToggle(false, true))
         assertTrue(ChatComposerState.shouldConsumeBackPress(true))
