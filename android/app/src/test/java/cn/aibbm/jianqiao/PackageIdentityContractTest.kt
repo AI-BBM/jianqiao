@@ -15,10 +15,10 @@ class PackageIdentityContractTest {
                 BuildConfig.APPLICATION_ID == "cn.aibbm.jianqiao.debug"
         )
         assertFalse(BuildConfig.APPLICATION_ID.contains("webchat"))
-        assertEquals(26, BuildConfig.VERSION_CODE)
+        assertEquals(27, BuildConfig.VERSION_CODE)
         assertTrue(
-            "Expected VERSION_NAME to start with 2.5.4, got ${BuildConfig.VERSION_NAME}",
-            BuildConfig.VERSION_NAME == "2.5.4" || BuildConfig.VERSION_NAME == "2.5.4-debug"
+            "Expected VERSION_NAME to start with 2.5.6, got ${BuildConfig.VERSION_NAME}",
+            BuildConfig.VERSION_NAME == "2.5.6" || BuildConfig.VERSION_NAME == "2.5.6-debug"
         )
     }
 
