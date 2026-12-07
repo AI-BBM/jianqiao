@@ -3,7 +3,7 @@
 > 单一事实来源：`docs/test/TEST_CASES.md`
 > 适用范围：
 > - Android 原生客户端重构（[Issue #4](https://github.com/AI-BBM/jianqiao/issues/4)）、应用内原生文档与媒体浏览器（[Issue #3](https://github.com/AI-BBM/jianqiao/issues/3)）、客户短信验证码登录升级（[Issue #5](https://github.com/AI-BBM/jianqiao/issues/5)）、微信风格极简聊天输入栏（[Issue #12](https://github.com/AI-BBM/jianqiao/issues/12)）、原生扫一扫与扫码授权登录（[Issue #13](https://github.com/AI-BBM/jianqiao/issues/13)）、统一手机号验证码登录自动识别角色（[Issue #23](https://github.com/AI-BBM/jianqiao/issues/23)）、点图崩溃修复与 1:1 网页端视觉精修/找回配置页（[Issue #29](https://github.com/AI-BBM/jianqiao/issues/29)）、标准 Gradle + Kotlin 工程迁移与 Markwon 原生 Markdown 渲染及列表预览打磨（[Issue #37](https://github.com/AI-BBM/jianqiao/issues/37)）、聊天发送与贴底态自动滚至真实底部及摘要行内标题清理（[Issue #41](https://github.com/AI-BBM/jianqiao/issues/41)）、聊天气泡双侧头像与 `@` 选人/胶囊高亮（[Issue #48](https://github.com/AI-BBM/jianqiao/issues/48)）、微信风格居中 3 行可折叠系统通知（[Issue #52](https://github.com/AI-BBM/jianqiao/issues/52) / [PR #54](https://github.com/AI-BBM/jianqiao/pull/54)）、`v2.4.2` 极简弹窗登录引导与普通用户单项目直进聊天页（[Issue #56](https://github.com/AI-BBM/jianqiao/issues/56) / [PR #57](https://github.com/AI-BBM/jianqiao/pull/57)）、`v2.4.3` 后台常驻保活加固、断网瞬间重连与小米等厂商保活引导（[Issue #65](https://github.com/AI-BBM/jianqiao/issues/65) / [PR #66](https://github.com/AI-BBM/jianqiao/pull/66)）、`v2.4.4` 移除「常用/不常用」与微信式多会话有序置顶及新消息实时上浮（[Issue #74](https://github.com/AI-BBM/jianqiao/issues/74) / [PR #75](https://github.com/AI-BBM/jianqiao/pull/75)）、`v2.4.5` 长按会话置顶/取消置顶标准双按钮确认弹窗升级（[Issue #79](https://github.com/AI-BBM/jianqiao/issues/79) / [PR #80](https://github.com/AI-BBM/jianqiao/pull/80)）、`v2.4.6` 相册级 4096px + `BitmapRegionDecoder` 高清查看大图与 Markdown 宽表格原生横向滚动（[Issue #83](https://github.com/AI-BBM/jianqiao/issues/83) / [PR #84](https://github.com/AI-BBM/jianqiao/pull/84)）、`v2.4.7` 全屏看表自动横屏、极简悬浮返回与全应用竖屏锁定（[Issue #91](https://github.com/AI-BBM/jianqiao/issues/91) / [PR #92](https://github.com/AI-BBM/jianqiao/pull/92)）、`v2.4.8` 应用内原生视频硬解播放器（[Issue #99](https://github.com/AI-BBM/jianqiao/issues/99) / [PR #100](https://github.com/AI-BBM/jianqiao/pull/100)）、`v2.4.9` 消息气泡与文件卡片宽度扩展贴近屏幕右侧边缘（[Issue #103](https://github.com/AI-BBM/jianqiao/issues/103) / [PR #104](https://github.com/AI-BBM/jianqiao/pull/104)）、`v2.4.10` 视频/附件系统分享转发微信与保存到系统相册（[Issue #107](https://github.com/AI-BBM/jianqiao/issues/107) / [PR #108](https://github.com/AI-BBM/jianqiao/pull/108)），及 **`v2.4.11` 聊天室成员与在线/离线人数实时展示**（[Issue #110](https://github.com/AI-BBM/jianqiao/issues/110) / [PR #111](https://github.com/AI-BBM/jianqiao/pull/111)）、`v2.5.0` 工信部备案正式包名 **`cn.aibbm.jianqiao`** 独立迁移（[Issue #115](https://github.com/AI-BBM/jianqiao/issues/115) / [PR #116](https://github.com/AI-BBM/jianqiao/pull/116)），以及 **`v2.5.1` 扫一扫 `TextureView` CenterCrop 零变形预览、点击对焦/手电筒与工业级 `ZXing` 抗摩尔纹秒扫升级**（[Issue #118](https://github.com/AI-BBM/jianqiao/issues/118) / [PR #119](https://github.com/AI-BBM/jianqiao/pull/119)），以及 **`v2.5.2` 外部系统分享接收（「发送到舰桥」单/多文件、文本与 `content://` 用其他应用打开）**（[Issue #122](https://github.com/AI-BBM/jianqiao/issues/122) / [PR #123](https://github.com/AI-BBM/jianqiao/pull/123)），以及 **`v2.5.3` 微信式乐观发送与本地 SQLite 缓存 `after_id` 增量同步**（[Issue #126](https://github.com/AI-BBM/jianqiao/issues/126) / [PR #127](https://github.com/AI-BBM/jianqiao/pull/127)），以及 **`v2.5.4` 应用内与跨端消除未读后系统通知栏自动同步清除及保活隔离**（[Issue #130](https://github.com/AI-BBM/jianqiao/issues/130) / [PR #131](https://github.com/AI-BBM/jianqiao/pull/131)）
-> - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)），以及 **`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)）
+> - Windows 桌面端历史 Go 托盘客户手机验证码登录模式（[Issue #6](https://github.com/AI-BBM/jianqiao/issues/6)）、手机扫码登录模式（[Issue #14](https://github.com/AI-BBM/jianqiao/issues/14)）、统一无密码登录设置页升级（[Issue #24](https://github.com/AI-BBM/jianqiao/issues/24)）、单实例进程互斥/单窗口防抖复用加固（[Issue #34](https://github.com/AI-BBM/jianqiao/issues/34)）、`v2.4.0` 全新 Electron 独立桌面应用迁移（[Issue #44](https://github.com/AI-BBM/jianqiao/issues/44) / [PR #46](https://github.com/AI-BBM/jianqiao/pull/46)）、**`v2.4.1` 标准 NSIS 一键安装器（根治沙箱 ACL 崩溃与双开挂起）与微信 PC 风紧凑登录小窗升级**（[Issue #49](https://github.com/AI-BBM/jianqiao/issues/49) / [PR #53](https://github.com/AI-BBM/jianqiao/pull/53)），以及 **`v2.5.5` 全局 `Alt+A` 微信同款截图与标注**（[Issue #138](https://github.com/AI-BBM/jianqiao/issues/138) / [PR #139](https://github.com/AI-BBM/jianqiao/pull/139)）
 > - Web 独立前端工程：**全新独立 Vue 3 + Vite 网页端 `web/`**（[Issue #59](https://github.com/AI-BBM/jianqiao/issues/59) / [PR #60](https://github.com/AI-BBM/jianqiao/pull/60)、路由修复 [Issue #62](https://github.com/AI-BBM/jianqiao/issues/62) / [PR #63](https://github.com/AI-BBM/jianqiao/pull/63)、1:1 原版视觉还原 [Issue #67](https://github.com/AI-BBM/jianqiao/issues/67) / [PR #69](https://github.com/AI-BBM/jianqiao/pull/69)、微信式多会话置顶排序 [Issue #71](https://github.com/AI-BBM/jianqiao/issues/71) / [PR #72](https://github.com/AI-BBM/jianqiao/pull/72)、官方网站与四端下载上手指南页面 [Issue #87](https://github.com/AI-BBM/jianqiao/issues/87) / [PR #88](https://github.com/AI-BBM/jianqiao/pull/88)、新消息贴底自动吸附滚动修复 [Issue #95](https://github.com/AI-BBM/jianqiao/issues/95) / [PR #96](https://github.com/AI-BBM/jianqiao/pull/96)、聊天室成员与在线/离线人数实时展示 [Issue #110](https://github.com/AI-BBM/jianqiao/issues/110) / [PR #111](https://github.com/AI-BBM/jianqiao/pull/111)，以及 **聊天室首屏最新 30 条与上滚自动分批加载优化 [Issue #134](https://github.com/AI-BBM/jianqiao/issues/134) / [PR #135](https://github.com/AI-BBM/jianqiao/pull/135)**），兼容标准浏览器与 Electron 桌面端紧凑登录/宽屏主窗切换。
 > 约束基线：
 > - Android：标准 Gradle 8.7 + AGP + Kotlin + Java 工程（`android/`，`minSdk 26 / targetSdk 34`），零 `WebView`，接入开源原生 `io.noties.markwon`（4.6.2，基于 CommonMark AST，无浏览器内核依赖），须通过 `./gradlew testDebugUnitTest assembleDebug`、`android/build.ps1` 与 CI 检查。
@@ -88,6 +88,7 @@
 | TC-DESK-17 | Electron 自动更新（256MB+SHA-256）、CLI 与构建验签 | #44 / #49 | SemVer 检查、`256MB` + SHA-256 校验后 `/S --force-run` 静默调起 NSIS 安装器升级与清理、`--version`、`build.ps1` | P0 |
 | TC-DESK-18 | Windows NSIS 安装器沙箱 ACL 授权与二次启动秒退 | #49 | `installer.nsh` 授予 `$INSTDIR` `*S-1-15-2-1:(OI)(CI)(RX)` 根治 `0x80000003`、默认 `%TEMP%` 零崩溃、双开秒退与 `OriginalFilename` | P0 |
 | TC-DESK-19 | Electron 微信 PC 风 `430×590` 紧凑登录窗与平滑扩窗 | #49 | 未登录隐藏 iOS 引导卡与留白以 `430×590` 居中（不覆盖 `window-state.json`），登录后扩至宽屏主窗、登出回缩 | P0 |
+| TC-DESK-20 | Electron 全局 `Alt+A` 微信同款截图与标注 | #138 / #139 | 主进程先截屏再置顶沙箱遮罩、多屏 DPI 1:1 框选/8 点微调/4x 放大镜、矩形/箭头/画笔/马赛克/文字/`Ctrl+Z`、仅写入剪贴板/保存 PNG 关遮罩防挡、托盘降级与 `27/27` 单测 | P0 |
 | TC-WEB-01 | Vue 3 网页端路由、构建产物与桌面兼容 | #59 / #62 / #63 | `/`, `/app`, `/app/`, `/app?view=workspace`, `/r/:token`, 兜底跳转 `/app` 零死循环；`/assets/` 构建路径与 Electron 选择器兼容 | P0 |
 | TC-WEB-02 | Vue 3 网页端极简首屏、扫码与弹窗引导 | #59 / #60 | 移除常驻昵称/URL 框及 iOS 引导卡；QR 扫码轮询；`missing_invite` 弹窗填链接透传与 `need_nickname` 首次补昵称弹窗 | P0 |
 | TC-WEB-03 | Vue 3 网页端单/多项目自适应布局 | #59 / #60 | 桌面宽屏单项目隐藏左栏且顶栏保留设置/退出控制；多项目/管理员双栏自适应；移动端单项目直进聊天页 | P0 |
@@ -684,7 +685,7 @@
   1. 源码审查：`android/app/src/main/java/cn/aibbm/jianqiao/*.{java,kt}` 中无任何 `WebView` 引用，`git grep "cn.aibbm.webchat" -- android/` 返回空（0 残留）；不再通过 `POST /api/users/identify` 免验证码直登；全仓零 `NotificationManager.cancelAll()` 调用。
   2. 安全红线审查：仓库内无任何签名密钥文件、阿里云短信密钥（AccessKey / Secret）或直连阿里云 API 的代码，所有短信与扫码请求统一走 `https://chat.aibbm.cn`；零实拍测试图片入仓。
   3. 全应用严格竖屏锁定、新包名契约与既有组件保留：`AndroidManifest.xml` 中 `MainActivity`、`DocumentViewerActivity`（默认态）与 `QrScanActivity` 均锁定 `android:screenOrientation="portrait"`（普通看图/PDF/DOCX/文本模式保持竖屏与原有顶栏「← 返回」、文件名、「分享」+「⋯（其他应用打开）」零回归，仅表格全屏与视频横屏模式切为横屏）；`.ShareReceiverAlias`（「发送到舰桥」）不干扰 `MainActivity` 的 `https://chat.aibbm.cn/r/` 与 `/app` 深链唤起；`ChatPushService`（`cn.aibbm.jianqiao.ACTION_START/RECONNECT`）、`BootReceiver`、`AppUpdater`、`AttachmentContentProvider`（authority 为 `cn.aibbm.jianqiao.fileprovider`，安装时与旧包 `cn.aibbm.webchat` 同机共存零 Provider 冲突）、`FileDownloader` 均保留且功能正常；`AndroidManifest.xml` 正确声明 `CAMERA` 权限、`QrScanActivity` 及对应版本号（`android/app/build.gradle.kts` 中 `applicationId="cn.aibbm.jianqiao"`，`PackageIdentityContractTest` 3/3 通过）。
-  4. 本地与 CI 编译/测试：执行 `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`（21 套件 **111/111** 全绿）、`android/build.ps1` 与 GitHub Actions 三端 CI均零错误通过。
+  4. 本地与 CI 编译/测试：执行 `.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon`（21 套件 **111/111** 全绿）、`android/build.ps1`、`desktop/` `npm test`（**27/27**）与 GitHub Actions 三端 CI 均零错误通过。
   5. Release 发版包验证：下载 CI 产出的官方正式签名 Release APK 验证 v2/v3 正式签名证书（证书 MD5/SHA-256 与工信部备案提取值一致）、清单与哈希一致，版本化下载直链与 `/api/client/version?platform=android` 同步校验无误。
 
 ---
@@ -793,7 +794,7 @@
 
 ---
 
-### 9. Windows Electron 独立桌面客户端（v2.4.0，Issue #44 / PR #46）
+### 9. Windows Electron 独立桌面客户端（v2.4.0 ~ v2.5.5，Issue #44, #49 & #138）
 
 #### TC-DESK-11：Electron 渲染进程安全隔离、受控预加载与权限白名单（#44）
 - **前置条件**：已构建或运行 `desktop/` Electron 应用（`src/main.js`、`src/preload.js`）。
@@ -869,7 +870,7 @@
   2. 执行 `.\desktop\build.ps1 -Version "2.4.1"` 与 GitHub Release 发布流水线，检查生成的 `jianqiao-desktop.exe`、`webchat-desktop.exe` 与 `desktop-version.json`。
   3. 验证安装后主程序 `jianqiao-desktop.exe --version` 输出与仓库零秘密红线。
 - **预期结果**：
-  1. `npm test` 全部单元测试通过（17 项用例全部绿灯）；`downloadAndVerify` 拒绝超 `256 MB`、空包或 SHA-256 不匹配文件并清理临时文件；校验通过后以 `/S --force-run` 静默调起 NSIS 安装器完成原地覆盖并重启，下次启动 3 秒后清理 `updatesDir` 残留安装包。
+  1. `npm test` 全部单元测试通过（`27/27` 含截图单测）；`downloadAndVerify` 拒绝超 `256 MB`、空包或 SHA-256 不匹配文件并清理临时文件；校验通过后以 `/S --force-run` 静默调起 NSIS 安装器完成原地覆盖并重启，下次启动 3 秒后清理 `updatesDir` 残留安装包。
   2. `jianqiao-desktop.exe` 与 `webchat-desktop.exe` SHA-256 完全一致，内嵌 `jianqiao.ico` 与完整 PE VersionInfo（`ProductName=舰桥 (Jianqiao Desktop)`、`FileDescription=Jianqiao Desktop Client`、`FileVersion=2.4.1`、`ProductVersion=2.4.1`、`OriginalFilename=jianqiao-desktop.exe`）；`desktop-version.json` 字段完整且 `sha256` 匹配。
   3. 已安装 `jianqiao-desktop.exe --version` 返回退出码 `0` 且输出 `2.4.1`；仓库零签名密钥/阿里云密钥泄漏。
 
@@ -895,6 +896,19 @@
   1. 启动等待首次模式探测后再 `show()`，无大窗闪烁缩小的视觉跳变；未登录态严格以居中 **`430×590`** 紧凑登录小窗呈现，且绝不覆盖 `window-state.json` 中既有的宽屏主窗尺寸。
   2. 仅在 `https://chat.aibbm.cn` 同源注入桌面端 CSS，隐藏 `#iosGuideCard`、`.ios-guide-card`、`#otherClientsRow` 与边缘灰白留白，双登录 Tab 完整居中无横向滚动条。
   3. 登录成功自动平滑切换至宽屏主窗（恢复 `window-state.json` 或默认 `1180×780`，`minWidth=880`/`minHeight=600`）；退出登录先快照主窗几何再收敛回 `430×590` 紧凑登录窗。
+
+#### TC-DESK-20：Electron 全局 `Alt+A` 微信同款截图与标注、多屏适配与安全隔离（#138 / PR #139）
+- **前置条件**：Windows Electron 桌面端升级至 `v2.5.5`（`desktop/package.json` `version="2.5.5"`）；核验 `screenshot-utils.js`、`screenshot-controller.js`、`screenshot-preload.js`、`screenshot.html`、`screenshot-renderer.js`、`main.js`、`tray.js`、`config.js`、`preload.js` 与 `test/screenshot.test.js`。
+- **操作步骤**：
+  1. 运行 `cd desktop && npm ci && npm test`，核验 `screenshot.test.js`（9 项）与 `config-and-tray.test.js`（3 项）等全部 **27** 项单测；审计 `screenshot-controller.js` / `screenshot-preload.js` / `screenshot.html` 沙箱与剪贴板安全边界。
+  2. 触发截图（全局快捷键 `Alt+A`、托盘菜单「截图 (Alt+A)」或菜单栏「工具 → 截图」；若 `Alt+A` 被第三方软件占用则核对托盘菜单文案），观察多屏截屏顺序、主屏/副屏覆盖与冻结底图 DPI 清晰度。
+  3. 在冻结遮罩上测试拖拽框选（四象限）、8 点手柄微调、选区平移、4x 实时放大镜（坐标/HEX）与尺寸浮标/工具栏防越界翻转；依次使用矩形、实心箭头、画笔、像素块马赛克、原地文字编辑、6 色 3 档线宽与 `Ctrl+Z` 撤销。
+  4. 分别测试：点击「保存 PNG」（或 `Ctrl+S`）、点击「完成 ✓」（或 `Enter`/选区双击）写入系统剪贴板后在聊天窗按 `Ctrl+V` 粘贴、点击「退出 ×」（或 `Esc`/右键）取消，以及多次连续触发防重入与退出应用后全局快捷键反注册。
+- **预期结果**：
+  1. `desktop/` 27 项单测 **27/27** 全绿；叠加窗体严格启用 `contextIsolation: true`、`nodeIntegration: false`、`sandbox: true`、`webSecurity: true`（`screenshot-preload.js` 仅冻结暴露最小 `jianqiaoScreenshot` 桥，零 `ipcRenderer` / Node / `fetch` / `innerHTML`）；`onOverlayConfirm` **仅**调用 `clipboard.writeImage(img)`，绝不未经粘贴自动发送聊天消息。
+  2. `desktopCapturer.getSources` 在创建任何遮罩窗体前先抓取原生物理分辨率桌面截图并按 `display_id` 精确匹配对应显示器；快捷键被占时 `registerScreenshotShortcut()` 安全降级为 `false` 并在托盘显示「截图 (Alt+A 已被占用)」，点击托盘/菜单入口仍可直接发起截图。
+  3. 框选、8 点缩放/翻转、放大镜、各类标注、真实马赛克与文字编辑流畅清晰，工具栏/浮标在边缘与全屏场景自动翻转不溢出屏幕。
+  4. 点击保存先调用 `closeAllOverlays()` 关闭全屏遮罩再弹出系统原生保存对话框（不遮挡对话框），默认命名为 `jianqiao-screenshot-YYYYMMDD-HHmmss.png`；完成截图写入系统剪贴板并恢复原聚焦窗口供用户手动 `Ctrl+V` 粘贴；取消或完成彻底销毁遮罩窗体并重置 `isCapturing`，`will-quit` 调用 `globalShortcut.unregisterAll()` 与 `dispose()` 零残留。
 
 ---
 
