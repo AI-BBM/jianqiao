@@ -62,6 +62,14 @@ import {
   resolveAccountKey
 } from '../utils/localCache.js';
 import { mergeOlderMessagesPage } from '../utils/scroll.js';
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  clampSidebarWidth,
+  loadSavedSidebarWidth,
+  resolveSidebarMaxWidth,
+  saveSidebarWidth
+} from '../utils/sidebarWidth.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
 
 const chatCache = createChatLocalCache();
@@ -93,6 +101,10 @@ const sending = ref(false);
 let roomLoadSeq = 0;
 const sseStatus = ref('disconnected');
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200);
+const preferredSidebarWidth = ref(loadSavedSidebarWidth());
+const isResizingSidebar = ref(false);
+let resizeStartX = 0;
+let resizeStartWidth = SIDEBAR_DEFAULT_WIDTH;
 
 // 3-view WeChat navigation controller ('list' | 'chat' | 'settings')
 const viewNav = createViewRouter({
@@ -134,6 +146,11 @@ const desktopSidebarVisible = computed(() =>
   })
 );
 const isSingleRoomDesktop = computed(() => isDesktop.value && !desktopSidebarVisible.value);
+const sidebarMaxWidth = computed(() => resolveSidebarMaxWidth(viewportWidth.value));
+const sidebarWidth = computed(() => clampSidebarWidth(preferredSidebarWidth.value, viewportWidth.value));
+const chatAppStyle = computed(() =>
+  desktopSidebarVisible.value ? { '--sidebar-width': `${sidebarWidth.value}px` } : undefined
+);
 
 const unreadSummary = computed(() =>
   computeTotalUnread(rooms.value, activeRoomToken.value, navState.value.view, isDesktop.value)
@@ -1039,6 +1056,77 @@ function onWindowResize() {
   syncNavState(viewNav.setDesktop(isDesktopViewport(viewportWidth.value)));
 }
 
+function cleanupSidebarResizeListeners() {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointermove', onSidebarPointerMove);
+    window.removeEventListener('pointerup', finishSidebarResize);
+    window.removeEventListener('pointercancel', finishSidebarResize);
+    window.removeEventListener('blur', finishSidebarResize);
+  }
+  if (typeof document !== 'undefined') {
+    document.body?.classList?.remove('is-resizing-sidebar');
+  }
+}
+
+watch(desktopSidebarVisible, (visible) => {
+  if (!visible && isResizingSidebar.value) {
+    isResizingSidebar.value = false;
+    cleanupSidebarResizeListeners();
+  }
+});
+
+function onSidebarPointerMove(ev) {
+  if (!isResizingSidebar.value) return;
+  const deltaX = ev.clientX - resizeStartX;
+  preferredSidebarWidth.value = clampSidebarWidth(resizeStartWidth + deltaX, viewportWidth.value);
+}
+
+function finishSidebarResize() {
+  if (!isResizingSidebar.value) return;
+  isResizingSidebar.value = false;
+  cleanupSidebarResizeListeners();
+  saveSidebarWidth(preferredSidebarWidth.value);
+}
+
+function handleSidebarResizeStart(ev) {
+  if (!desktopSidebarVisible.value) return;
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  ev.preventDefault();
+  isResizingSidebar.value = true;
+  resizeStartX = ev.clientX;
+  resizeStartWidth = sidebarWidth.value;
+  if (typeof document !== 'undefined') {
+    document.body?.classList?.add('is-resizing-sidebar');
+  }
+  window.addEventListener('pointermove', onSidebarPointerMove);
+  window.addEventListener('pointerup', finishSidebarResize);
+  window.addEventListener('pointercancel', finishSidebarResize);
+  window.addEventListener('blur', finishSidebarResize);
+}
+
+function handleSidebarResizeReset() {
+  if (!desktopSidebarVisible.value) return;
+  preferredSidebarWidth.value = SIDEBAR_DEFAULT_WIDTH;
+  saveSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
+}
+
+function handleSidebarResizeKeydown(ev) {
+  if (!desktopSidebarVisible.value) return;
+  const step = ev.shiftKey ? 32 : 12;
+  if (ev.key === 'ArrowLeft') {
+    ev.preventDefault();
+    preferredSidebarWidth.value = clampSidebarWidth(sidebarWidth.value - step, viewportWidth.value);
+    saveSidebarWidth(preferredSidebarWidth.value);
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault();
+    preferredSidebarWidth.value = clampSidebarWidth(sidebarWidth.value + step, viewportWidth.value);
+    saveSidebarWidth(preferredSidebarWidth.value);
+  } else if (ev.key === 'Home') {
+    ev.preventDefault();
+    handleSidebarResizeReset();
+  }
+}
+
 function onWindowFocus() {
   clearDesktopIncomingAlert();
 }
@@ -1113,6 +1201,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   syncChatShellViewportLock(false);
+  isResizingSidebar.value = false;
+  cleanupSidebarResizeListeners();
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('focus', onWindowFocus);
   if (typeof unsubscribeScreenshotCopied === 'function') {
@@ -1144,7 +1234,11 @@ onBeforeUnmount(() => {
     v-else
     id="chatApp"
     class="chat-app chat-shell"
-    :class="{ 'is-single-room-desktop': isSingleRoomDesktop }"
+    :class="{
+      'is-single-room-desktop': isSingleRoomDesktop,
+      'is-resizing-sidebar': isResizingSidebar
+    }"
+    :style="chatAppStyle"
     :data-view="navState.view"
     :data-settings-source="navState.settingsSource"
   >
@@ -1161,6 +1255,25 @@ onBeforeUnmount(() => {
       @remove-room="handleRemoveRoom"
       @open-join-modal="joinModalOpen = true"
       @open-settings="handleOpenSettings('desktop')"
+    />
+
+    <!-- Desktop draggable divider between session list and workspace/settings -->
+    <div
+      v-if="desktopSidebarVisible"
+      id="sidebarResizeHandle"
+      class="sidebar-resize-handle"
+      :class="{ 'is-dragging': isResizingSidebar }"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="拖动调节会话列表宽度（双击恢复默认宽度）"
+      :aria-valuemin="SIDEBAR_MIN_WIDTH"
+      :aria-valuemax="sidebarMaxWidth"
+      :aria-valuenow="sidebarWidth"
+      title="拖动调节宽度，双击恢复默认"
+      tabindex="0"
+      @pointerdown="handleSidebarResizeStart"
+      @dblclick="handleSidebarResizeReset"
+      @keydown="handleSidebarResizeKeydown"
     />
 
     <!-- Page 2 (Mobile Detail) / Right Column (Desktop): Minimal Chat Detail -->
