@@ -152,3 +152,146 @@ test('checkDesktopUpdate and downloadAndVerify work end-to-end against mock HTTP
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('findVerifiedInstaller reuses intact same-version binary and removes corrupted copy', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq-updater-reuse-'));
+  try {
+    const payload = Buffer.from('MZ-verified-installer-v2.5.14');
+    const sha = crypto.createHash('sha256').update(payload).digest('hex');
+    const targetPath = updater.getPreparedInstallerPath('2.5.14', tmpDir);
+
+    // Missing -> null
+    assert.equal(
+      await updater.findVerifiedInstaller({ version: '2.5.14', expectedSha256: sha, destDir: tmpDir }),
+      null
+    );
+
+    // Intact matching file -> returns path directly (skips re-download)
+    fs.writeFileSync(targetPath, payload);
+    const hit = await updater.findVerifiedInstaller({ version: '2.5.14', expectedSha256: sha, destDir: tmpDir });
+    assert.equal(hit, targetPath);
+
+    // Corrupted file -> deletes bad file and returns null
+    fs.writeFileSync(targetPath, Buffer.from('corrupted-partial-file'));
+    const miss = await updater.findVerifiedInstaller({ version: '2.5.14', expectedSha256: sha, destDir: tmpDir });
+    assert.equal(miss, null);
+    assert.equal(fs.existsSync(targetPath), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('buildDelayedInstallerScript waits for parentPid, runs /S --force-run with visible wizard fallback, and blocks command injection', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq-updater-script-'));
+  try {
+    const installerPath = path.join(tmpDir, 'jianqiao-desktop-setup-2.5.14.exe');
+    fs.writeFileSync(installerPath, Buffer.from('MZ-fake-nsis'));
+
+    const appExePath = path.join(tmpDir, 'jianqiao-desktop.exe');
+    const script = updater.buildDelayedInstallerScript({
+      installerPath,
+      parentPid: 4242,
+      appExePath,
+      silent: true,
+      relaunch: true
+    });
+    assert.match(script, /chcp 65001/);
+    assert.match(script, /set "JQ_PID=4242"/);
+    assert.match(script, /tasklist \/FI "PID eq %JQ_PID%"/);
+    assert.match(script, /Start-Sleep -Milliseconds 800/);
+    assert.match(script, /"%JQ_INSTALLER%" \/S --force-run/);
+    assert.match(script, /if errorlevel 1/i);
+    assert.match(script, /start "" "%JQ_INSTALLER%" --force-run/);
+    // Double-insurance post-install auto-relaunch when NSIS exit code === 0
+    assert.match(script, /Start-Sleep -Milliseconds 1800/);
+    assert.match(script, /tasklist \/FI "IMAGENAME eq jianqiao-desktop\.exe"/i);
+    assert.match(script, /if exist "%JQ_APP_EXE%" start "" "%JQ_APP_EXE%"/);
+    assert.match(script, /del \/f \/q "%~f0"/);
+
+    // Command injection characters in installerPath or appExePath MUST be rejected
+    assert.throws(
+      () => updater.buildDelayedInstallerScript({ installerPath: 'C:\\evil&calc.exe', parentPid: 100 }),
+      /unsafe/i
+    );
+    assert.throws(
+      () => updater.buildDelayedInstallerScript({ installerPath, parentPid: 100, appExePath: 'C:\\bad&calc.exe' }),
+      /unsafe/i
+    );
+    assert.throws(
+      () => updater.buildDelayedInstallerScript({ installerPath: 'C:\\evil|whoami.exe', parentPid: 100 }),
+      /unsafe/i
+    );
+    assert.throws(
+      () => updater.buildDelayedInstallerScript({ installerPath: 'C:\\evil\ncalc.exe', parentPid: 100 }),
+      /unsafe/i
+    );
+
+    // Delayed launch writes launcher script and spawns cmd.exe /d /c detached on win32 (safe for paths with spaces)
+    const spaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq updater space '));
+    const spaceInstaller = path.join(spaceDir, 'jianqiao-desktop-setup-2.5.14.exe');
+    fs.writeFileSync(spaceInstaller, Buffer.from('MZ-fake-nsis'));
+    let spawnedCmd = '';
+    let spawnedArgs = null;
+    let spawnedOpts = null;
+    const delayedRes = updater.launchInstallerUpdate(spaceInstaller, {
+      silent: true,
+      relaunch: true,
+      parentPid: 9876,
+      appExePath,
+      platform: 'win32',
+      updatesDir: spaceDir,
+      spawnImpl: (cmd, args, opts) => {
+        spawnedCmd = cmd;
+        spawnedArgs = args;
+        spawnedOpts = opts;
+        return { unref() {} };
+      }
+    });
+    assert.equal(delayedRes.delayed, true);
+    assert.ok(delayedRes.scriptPath && fs.existsSync(delayedRes.scriptPath));
+    assert.match(spawnedCmd.toLowerCase(), /cmd\.exe$/);
+    assert.deepEqual(spawnedArgs.slice(0, 2), ['/d', '/c']);
+    assert.equal(spawnedArgs[2], delayedRes.scriptPath);
+    assert.equal(spawnedOpts.detached, true);
+    assert.equal(spawnedOpts.windowsHide, true);
+
+    // cleanupOldInstallers removes helper .cmd/.ps1 scripts while optionally preserving newer pre-downloaded exe
+    const newerExe = path.join(spaceDir, 'jianqiao-desktop-setup-2.5.15.exe');
+    fs.writeFileSync(newerExe, Buffer.from('MZ-newer'));
+    updater.cleanupOldInstallers(spaceDir, { currentVersion: '2.5.14' });
+    assert.equal(fs.existsSync(delayedRes.scriptPath), false);
+    assert.equal(fs.existsSync(spaceInstaller), false);
+    assert.equal(fs.existsSync(newerExe), true);
+
+    updater.cleanupOldInstallers(spaceDir);
+    assert.equal(fs.existsSync(newerExe), false);
+    fs.rmSync(spaceDir, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('main.js, preload.js, and tray.js wire background auto-update IPC, safe modal guard, and v2.5.14', () => {
+  const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
+  const traySrc = fs.readFileSync(path.resolve(__dirname, '../src/tray.js'), 'utf8');
+
+  assert.match(preloadSrc, /checkForUpdates:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:check-for-updates'\)/);
+  assert.match(preloadSrc, /installDownloadedUpdate:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:install-update'\)/);
+  assert.match(preloadSrc, /getUpdateState:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:get-update-state'\)/);
+  assert.match(preloadSrc, /onUpdateStatus:/);
+  assert.match(preloadSrc, /2\.5\.14/);
+
+  assert.match(mainSrc, /jianqiao:check-for-updates/);
+  assert.match(mainSrc, /jianqiao:install-update/);
+  assert.match(mainSrc, /jianqiao:get-update-state/);
+  assert.match(mainSrc, /jianqiao:update-status/);
+  assert.match(mainSrc, /findVerifiedInstaller/);
+  assert.match(mainSrc, /parentPid:\s*process\.pid/);
+  assert.match(mainSrc, /setProgressBar/);
+  assert.match(mainSrc, /mainWindow\.isVisible\(\)\s*&&\s*!mainWindow\.isMinimized\(\)/);
+  assert.match(mainSrc, /2\.5\.14/);
+
+  assert.match(traySrc, /立即重启更新/);
+  assert.match(traySrc, /setStatusTooltip/);
+});

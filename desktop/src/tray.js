@@ -16,6 +16,7 @@ function buildTrayMenuTemplate({
   autoStart,
   screenshotShortcut = 'Alt+A',
   shortcutRegistered = true,
+  readyUpdateVersion = '',
   handlers
 }) {
   const h = handlers || {};
@@ -24,6 +25,21 @@ function buildTrayMenuTemplate({
   const screenshotLabel = shortcutRegistered === false
     ? `截图 (${shortcutLabel} 已被占用)`
     : `截图 (${shortcutLabel})`;
+  const readyVer = String(readyUpdateVersion || '').trim();
+  const updateItem = readyVer
+    ? {
+        label: `立即重启更新 (v${readyVer})`,
+        click: () => {
+          if (typeof h.onInstallUpdate === 'function') h.onInstallUpdate();
+          else if (typeof h.onCheckUpdate === 'function') h.onCheckUpdate();
+        }
+      }
+    : {
+        label: `检查更新${verLabel}`,
+        click: () => {
+          if (typeof h.onCheckUpdate === 'function') h.onCheckUpdate();
+        }
+      };
 
   return [
     {
@@ -38,12 +54,7 @@ function buildTrayMenuTemplate({
         if (typeof h.onScreenshot === 'function') h.onScreenshot();
       }
     },
-    {
-      label: `检查更新${verLabel}`,
-      click: () => {
-        if (typeof h.onCheckUpdate === 'function') h.onCheckUpdate();
-      }
-    },
+    updateItem,
     {
       label: '开机自启动',
       type: 'checkbox',
@@ -90,6 +101,8 @@ function createAppTray({
   let currentAutoStart = Boolean(autoStart);
   let currentShortcut = screenshotShortcut;
   let currentShortcutRegistered = shortcutRegistered !== false;
+  let currentReadyUpdateVersion = '';
+  let statusTooltip = '';
   let flashTimer = null;
   let flashShowingBlank = false;
   let disposed = false;
@@ -110,6 +123,13 @@ function createAppTray({
     } catch {}
   };
 
+  const setStatusTooltip = (tip = '') => {
+    statusTooltip = String(tip || '').trim();
+    if (flashTimer === null) {
+      safeSetToolTip(statusTooltip || defaultTooltip);
+    }
+  };
+
   const stopFlashing = () => {
     if (flashTimer !== null) {
       clearInterval(flashTimer);
@@ -117,7 +137,7 @@ function createAppTray({
     }
     flashShowingBlank = false;
     safeSetImage(normalImage);
-    safeSetToolTip(defaultTooltip);
+    safeSetToolTip(statusTooltip || defaultTooltip);
   };
 
   const startFlashing = ({ tooltip } = {}) => {
@@ -165,12 +185,16 @@ function createAppTray({
       if (extraOpts.shortcutRegistered !== undefined) {
         currentShortcutRegistered = Boolean(extraOpts.shortcutRegistered);
       }
+      if (extraOpts.readyUpdateVersion !== undefined) {
+        currentReadyUpdateVersion = String(extraOpts.readyUpdateVersion || '').trim();
+      }
     }
     const template = buildTrayMenuTemplate({
       version,
       autoStart: currentAutoStart,
       screenshotShortcut: currentShortcut,
       shortcutRegistered: currentShortcutRegistered,
+      readyUpdateVersion: currentReadyUpdateVersion,
       handlers
     });
     tray.setContextMenu(Menu.buildFromTemplate(template));
@@ -190,6 +214,7 @@ function createAppTray({
   return {
     tray,
     updateMenu,
+    setStatusTooltip,
     startFlashing,
     stopFlashing,
     isFlashing,

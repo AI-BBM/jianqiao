@@ -206,7 +206,7 @@ test('tray flashing alternates normal icon with genuine 16x16 transparent PNG, i
   }
 });
 
-test('main.js blocks OS Toast notifications, wires tray flash + clear-incoming IPC, and bumps v2.5.13', () => {
+test('main.js blocks OS Toast notifications, wires tray flash + clear-incoming IPC, and bumps v2.5.14', () => {
   const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
 
@@ -216,9 +216,9 @@ test('main.js blocks OS Toast notifications, wires tray flash + clear-incoming I
   assert.match(mainSrc, /trayController\.stopFlashing\(/);
   assert.match(mainSrc, /trayController\.dispose\(/);
   assert.match(mainSrc, /jianqiao:clear-incoming/);
-  assert.match(mainSrc, /2\.5\.13/);
+  assert.match(mainSrc, /2\.5\.14/);
 
   assert.match(preloadSrc, /clearIncomingAlert/);
   assert.match(preloadSrc, /jianqiao:clear-incoming/);
-  assert.match(preloadSrc, /2\.5\.13/);
+  assert.match(preloadSrc, /2\.5\.14/);
 });

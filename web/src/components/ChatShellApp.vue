@@ -24,6 +24,7 @@ import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
 import { resolveDesktopWindowMode } from '../utils/clipboard.js';
+import { formatUpdateCheckFeedback, shouldShowUpdateBanner } from '../utils/desktopUpdate.js';
 import { dispatchIncomingNotification, isDesktopClient } from '../utils/notifications.js';
 import { stripMarkdownToPreview } from '../utils/markdown.js';
 import {
@@ -130,6 +131,11 @@ const notificationPermission = ref(
 
 const workspaceRef = ref(null);
 const toastText = ref('');
+const desktopUpdateState = ref(null);
+const dismissedUpdateVersion = ref('');
+const showDesktopUpdateBanner = computed(() =>
+  shouldShowUpdateBanner(desktopUpdateState.value, dismissedUpdateVersion.value)
+);
 let toastTimer = null;
 let presenceRefreshTimer = null;
 let darkMediaQuery = null;
@@ -390,13 +396,50 @@ async function requestNotificationPermission() {
   } catch {}
 }
 
-function handleCheckUpdate() {
-  if (typeof window !== 'undefined' && window.jianqiaoDesktop?.checkForUpdates) {
-    window.jianqiaoDesktop.checkForUpdates();
+async function handleCheckUpdate() {
+  if (typeof window !== 'undefined' && typeof window.jianqiaoDesktop?.checkForUpdates === 'function') {
+    dismissedUpdateVersion.value = '';
+    if (desktopUpdateState.value?.status === 'downloaded') {
+      showToast(formatUpdateCheckFeedback(desktopUpdateState.value));
+      return;
+    }
     showToast('正在检查桌面端新版本…');
+    try {
+      const res = await window.jianqiaoDesktop.checkForUpdates();
+      const nextState = res?.state || null;
+      if (nextState) {
+        desktopUpdateState.value = nextState;
+        showToast(formatUpdateCheckFeedback(nextState));
+      }
+    } catch (err) {
+      showToast(`检查更新失败：${err?.message || '请稍后重试'}`);
+    }
     return;
   }
   showToast('当前已是最新 Web 端版本');
+}
+
+async function handleInstallDesktopUpdate() {
+  if (typeof window === 'undefined' || typeof window.jianqiaoDesktop?.installDownloadedUpdate !== 'function') {
+    return;
+  }
+  showToast('正在退出并启动新版本安装…');
+  try {
+    const res = await window.jianqiaoDesktop.installDownloadedUpdate();
+    if (res && res.ok === false) {
+      showToast(`启动更新失败：${res.error || '请稍后重试'}`);
+    }
+  } catch (err) {
+    showToast(`启动更新失败：${err?.message || '请稍后重试'}`);
+  }
+}
+
+function handleDismissUpdateBanner() {
+  if (desktopUpdateState.value?.status === 'downloaded' && desktopUpdateState.value?.version) {
+    dismissedUpdateVersion.value = desktopUpdateState.value.version;
+  } else if (desktopUpdateState.value?.status === 'error') {
+    desktopUpdateState.value = { ...desktopUpdateState.value, manual: false };
+  }
 }
 
 function clearDesktopIncomingAlert() {
@@ -1172,6 +1215,7 @@ watch(
 );
 
 let unsubscribeScreenshotCopied = null;
+let unsubscribeUpdateStatus = null;
 
 onMounted(() => {
   try {
@@ -1196,6 +1240,23 @@ onMounted(() => {
       }
     });
   }
+  if (typeof window.jianqiaoDesktop?.getUpdateState === 'function') {
+    window.jianqiaoDesktop
+      .getUpdateState()
+      .then((res) => {
+        if (res && res.ok && res.state) {
+          desktopUpdateState.value = res.state;
+        }
+      })
+      .catch(() => {});
+  }
+  if (typeof window.jianqiaoDesktop?.onUpdateStatus === 'function') {
+    unsubscribeUpdateStatus = window.jianqiaoDesktop.onUpdateStatus((nextState) => {
+      if (nextState && typeof nextState === 'object') {
+        desktopUpdateState.value = nextState;
+      }
+    });
+  }
   bootstrapSession();
 });
 
@@ -1208,6 +1269,10 @@ onBeforeUnmount(() => {
   if (typeof unsubscribeScreenshotCopied === 'function') {
     unsubscribeScreenshotCopied();
     unsubscribeScreenshotCopied = null;
+  }
+  if (typeof unsubscribeUpdateStatus === 'function') {
+    unsubscribeUpdateStatus();
+    unsubscribeUpdateStatus = null;
   }
   try {
     darkMediaQuery?.removeEventListener?.('change', onSystemThemeChange);
@@ -1306,6 +1371,7 @@ onBeforeUnmount(() => {
       :sound-enabled="soundEnabled"
       :theme-preference="themePreference"
       :notification-permission="notificationPermission"
+      :desktop-update-state="desktopUpdateState"
       @back="handleBackFromSettings"
       @edit-nickname="editNicknameModalOpen = true"
       @toggle-staff="(v) => (asStaff = Boolean(v))"
@@ -1409,6 +1475,69 @@ onBeforeUnmount(() => {
       @open-settings="handleOpenSettingsFromDrawer"
       @copy-room-url="handleCopyRoomUrl"
     />
+  </div>
+
+  <div
+    v-if="showDesktopUpdateBanner"
+    id="desktopUpdateBanner"
+    class="desktop-update-banner"
+    :class="`is-${desktopUpdateState?.status || 'idle'}`"
+    role="status"
+    aria-live="polite"
+  >
+    <div class="desktop-update-banner-row">
+      <template v-if="desktopUpdateState?.status === 'downloading'">
+        <span class="desktop-update-banner-text">
+          正在后台下载舰桥新版本 v{{ desktopUpdateState.version }}（{{ Math.round(desktopUpdateState.percent || 0) }}%）…
+        </span>
+      </template>
+
+      <template v-else-if="desktopUpdateState?.status === 'downloaded'">
+        <span class="desktop-update-banner-text">
+          舰桥新版本 v{{ desktopUpdateState.version }} 已下载就绪
+        </span>
+        <div class="desktop-update-banner-actions">
+          <button
+            id="desktopInstallUpdateBtn"
+            type="button"
+            class="desktop-update-btn primary"
+            @click="handleInstallDesktopUpdate"
+          >
+            立即重启更新
+          </button>
+          <button
+            id="desktopDismissUpdateBtn"
+            type="button"
+            class="desktop-update-btn"
+            @click="handleDismissUpdateBanner"
+          >
+            稍后
+          </button>
+        </div>
+      </template>
+
+      <template v-else-if="desktopUpdateState?.status === 'error'">
+        <span class="desktop-update-banner-text">
+          自动更新失败：{{ desktopUpdateState.error || '请稍后重试' }}
+        </span>
+        <div class="desktop-update-banner-actions">
+          <button
+            type="button"
+            class="desktop-update-btn"
+            @click="handleDismissUpdateBanner"
+          >
+            关闭
+          </button>
+        </div>
+      </template>
+    </div>
+
+    <div v-if="desktopUpdateState?.status === 'downloading'" class="desktop-update-progress-track">
+      <div
+        class="desktop-update-progress-fill"
+        :style="{ width: `${Math.max(4, Math.min(100, Math.round(desktopUpdateState.percent || 0)))}%` }"
+      />
+    </div>
   </div>
 
   <div v-if="toastText" id="toast" class="toast">{{ toastText }}</div>

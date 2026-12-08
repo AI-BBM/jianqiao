@@ -7,6 +7,7 @@ const path = require('node:path');
 const { DEFAULT_SERVER_URL } = require('./config');
 
 const MAX_DESKTOP_DOWNLOAD_BYTES = 256 * 1024 * 1024; // 256 MB safety ceiling for Electron NSIS installer EXE
+const UNSAFE_CMD_CHARS_RE = /[\r\n"&|<>^%!]/;
 
 function parseSemverParts(raw) {
   let s = String(raw || '').trim().replace(/^[vV]/, '');
@@ -220,15 +221,172 @@ function buildInstallerLaunchArgs({ silent = true, relaunch = true } = {}) {
   return args;
 }
 
+function getPreparedInstallerPath(version, destDir) {
+  const safeVer = String(version || 'latest').replace(/[^0-9A-Za-z._-]/g, '_');
+  return path.join(destDir, `jianqiao-desktop-setup-${safeVer}.exe`);
+}
+
+async function verifyFileSha256(filePath, expectedSha256) {
+  const wantSha = validateSha256Hex(expectedSha256);
+  let st;
+  try {
+    st = await fs.promises.stat(filePath);
+  } catch {
+    return false;
+  }
+  if (!st.isFile() || st.size <= 0) {
+    return false;
+  }
+  return new Promise((resolve) => {
+    const hasher = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hasher.update(chunk));
+    stream.on('error', () => resolve(false));
+    stream.on('end', () => {
+      try {
+        resolve(hasher.digest('hex').toLowerCase() === wantSha);
+      } catch {
+        resolve(false);
+      }
+    });
+  });
+}
+
+async function findVerifiedInstaller({ version, expectedSha256, destDir }) {
+  if (!destDir || !version) return null;
+  const candidate = getPreparedInstallerPath(version, destDir);
+  if (!fs.existsSync(candidate)) return null;
+  const ok = await verifyFileSha256(candidate, expectedSha256);
+  if (ok) return candidate;
+  try { fs.unlinkSync(candidate); } catch {}
+  return null;
+}
+
+function assertSafeWindowsExePath(rawPath, label = 'path') {
+  const raw = String(rawPath || '').trim();
+  if (!raw || UNSAFE_CMD_CHARS_RE.test(raw)) {
+    throw new Error(`Unsafe characters in ${label}: ${raw}`);
+  }
+  const resolved = path.resolve(raw);
+  if (UNSAFE_CMD_CHARS_RE.test(resolved)) {
+    throw new Error(`Unsafe characters in resolved ${label}: ${resolved}`);
+  }
+  if (!resolved.toLowerCase().endsWith('.exe')) {
+    throw new Error(`Executable ${label} must end with .exe: ${resolved}`);
+  }
+  return resolved;
+}
+
+function buildDelayedInstallerScript({
+  installerPath,
+  parentPid = 0,
+  appExePath = '',
+  silent = true,
+  relaunch = true,
+  maxWaitSeconds = 15,
+  extraDelayMs = 800,
+  relaunchCheckDelayMs = 1800
+} = {}) {
+  const resolvedInstaller = assertSafeWindowsExePath(installerPath, 'installerPath');
+  const resolvedAppExe = String(appExePath || '').trim()
+    ? assertSafeWindowsExePath(appExePath, 'appExePath')
+    : '';
+  const appExeName = resolvedAppExe ? path.basename(resolvedAppExe) : '';
+  const pid = Number.parseInt(parentPid, 10);
+  const safePid = Number.isInteger(pid) && pid > 0 ? pid : 0;
+  const waitSecs = Math.max(1, Math.min(60, Number.parseInt(maxWaitSeconds, 10) || 15));
+  const settleMs = Math.max(0, Math.min(5000, Number.isFinite(Number(extraDelayMs)) ? Number(extraDelayMs) : 800));
+  const checkDelayMs = Math.max(
+    500,
+    Math.min(5000, Number.isFinite(Number(relaunchCheckDelayMs)) ? Number(relaunchCheckDelayMs) : 1800)
+  );
+
+  const primaryArgs = buildInstallerLaunchArgs({ silent, relaunch }).join(' ');
+  const fallbackArgs = buildInstallerLaunchArgs({ silent: false, relaunch }).join(' ');
+
+  const lines = [
+    '@echo off',
+    'setlocal EnableExtensions',
+    'chcp 65001 >nul 2>&1',
+    `set "JQ_INSTALLER=${resolvedInstaller}"`
+  ];
+
+  if (resolvedAppExe) {
+    lines.push(`set "JQ_APP_EXE=${resolvedAppExe}"`);
+  }
+
+  if (safePid > 0) {
+    lines.push(
+      `set "JQ_PID=${safePid}"`,
+      'set /a JQ_WAIT=0',
+      ':wait_loop',
+      `if %JQ_WAIT% GEQ ${waitSecs} goto wait_done`,
+      'tasklist /FI "PID eq %JQ_PID%" /NH 2>nul | find "%JQ_PID%" >nul',
+      'if errorlevel 1 goto wait_done',
+      'ping -n 2 127.0.0.1 >nul',
+      'set /a JQ_WAIT+=1',
+      'goto wait_loop',
+      ':wait_done'
+    );
+  }
+
+  if (settleMs > 0) {
+    lines.push(
+      `powershell -NoProfile -Command "Start-Sleep -Milliseconds ${settleMs}" >nul 2>&1 || ping -n 2 127.0.0.1 >nul`
+    );
+  }
+
+  const runCmd = primaryArgs ? `"%JQ_INSTALLER%" ${primaryArgs}` : '"%JQ_INSTALLER%"';
+  const fallbackCmd = fallbackArgs
+    ? `start "" "%JQ_INSTALLER%" ${fallbackArgs}`
+    : 'start "" "%JQ_INSTALLER%"';
+
+  lines.push(runCmd);
+
+  if (silent) {
+    if (relaunch && resolvedAppExe && appExeName) {
+      lines.push(
+        'if errorlevel 1 (',
+        `  ${fallbackCmd}`,
+        ') else (',
+        `  powershell -NoProfile -Command "Start-Sleep -Milliseconds ${checkDelayMs}" >nul 2>&1 || ping -n 3 127.0.0.1 >nul`,
+        `  tasklist /FI "IMAGENAME eq ${appExeName}" /NH 2>nul | find /I "${appExeName}" >nul`,
+        '  if errorlevel 1 (',
+        '    if exist "%JQ_APP_EXE%" start "" "%JQ_APP_EXE%"',
+        '  )',
+        ')'
+      );
+    } else {
+      lines.push(
+        'if errorlevel 1 (',
+        `  ${fallbackCmd}`,
+        ')'
+      );
+    }
+  } else if (relaunch && resolvedAppExe && appExeName) {
+    lines.push(
+      'if not errorlevel 1 (',
+      `  powershell -NoProfile -Command "Start-Sleep -Milliseconds ${checkDelayMs}" >nul 2>&1 || ping -n 3 127.0.0.1 >nul`,
+      `  tasklist /FI "IMAGENAME eq ${appExeName}" /NH 2>nul | find /I "${appExeName}" >nul`,
+      '  if errorlevel 1 (',
+      '    if exist "%JQ_APP_EXE%" start "" "%JQ_APP_EXE%"',
+      '  )',
+      ')'
+    );
+  }
+
+  lines.push('del /f /q "%~f0" >nul 2>&1');
+  return `${lines.join('\r\n')}\r\n`;
+}
+
 function prepareInstallerFile(verifiedTmpPath, version, destDir) {
   const st = fs.statSync(verifiedTmpPath);
   if (!st.isFile() || st.size === 0) {
     throw new Error(`Invalid downloaded installer binary: ${verifiedTmpPath}`);
   }
-  const safeVer = String(version || 'latest').replace(/[^0-9A-Za-z._-]/g, '_');
   const targetDir = destDir || path.dirname(verifiedTmpPath);
   fs.mkdirSync(targetDir, { recursive: true });
-  const finalPath = path.join(targetDir, `jianqiao-desktop-setup-${safeVer}.exe`);
+  const finalPath = getPreparedInstallerPath(version, targetDir);
   try { fs.unlinkSync(finalPath); } catch {}
   fs.renameSync(verifiedTmpPath, finalPath);
   return finalPath;
@@ -237,33 +395,73 @@ function prepareInstallerFile(verifiedTmpPath, version, destDir) {
 function launchInstallerUpdate(installerExePath, {
   spawnImpl = spawn,
   silent = true,
-  relaunch = true
+  relaunch = true,
+  parentPid = 0,
+  appExePath = '',
+  platform = process.platform,
+  updatesDir = ''
 } = {}) {
-  const resolved = path.resolve(String(installerExePath || ''));
-  if (!resolved.toLowerCase().endsWith('.exe')) {
-    throw new Error(`Installer path must be an .exe file: ${resolved}`);
-  }
+  const resolved = assertSafeWindowsExePath(installerExePath, 'installerPath');
   const st = fs.statSync(resolved);
   if (!st.isFile() || st.size === 0) {
     throw new Error(`Installer executable missing or empty: ${resolved}`);
   }
   const args = buildInstallerLaunchArgs({ silent, relaunch });
+  const pid = Number.parseInt(parentPid, 10);
+  const useDelayedLauncher = platform === 'win32' && Number.isInteger(pid) && pid > 0;
+
+  if (useDelayedLauncher) {
+    const dir = updatesDir || path.dirname(resolved);
+    fs.mkdirSync(dir, { recursive: true });
+    const scriptName = `jianqiao-update-launcher-${pid}-${Date.now()}.cmd`;
+    const scriptPath = path.join(dir, scriptName);
+    const scriptContent = buildDelayedInstallerScript({
+      installerPath: resolved,
+      parentPid: pid,
+      appExePath,
+      silent,
+      relaunch
+    });
+    fs.writeFileSync(scriptPath, scriptContent, 'utf8');
+
+    const cmdExe = process.env.ComSpec || 'cmd.exe';
+    // Use /d /c (WITHOUT /s) so paths containing spaces (e.g. "C:\Users\John Doe\...") execute reliably
+    const child = spawnImpl(cmdExe, ['/d', '/c', scriptPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    if (child && typeof child.unref === 'function') {
+      child.unref();
+    }
+    return { installerPath: resolved, args, scriptPath, delayed: true };
+  }
+
   const child = spawnImpl(resolved, args, { detached: true, stdio: 'ignore' });
   if (child && typeof child.unref === 'function') {
     child.unref();
   }
-  return { installerPath: resolved, args };
+  return { installerPath: resolved, args, delayed: false };
 }
 
-function cleanupOldInstallers(updatesDir) {
+function cleanupOldInstallers(updatesDir, { currentVersion = '' } = {}) {
   const dir = String(updatesDir || '').trim();
   if (!dir) return;
+  const curVer = String(currentVersion || '').trim();
   try {
     const entries = fs.readdirSync(dir);
     for (const name of entries) {
-      if (
-        (name.startsWith('jianqiao-desktop-setup-') && name.endsWith('.exe')) ||
-        (name.startsWith('jianqiao-desktop.exe.new.') && name.endsWith('.tmp'))
+      if (name.startsWith('jianqiao-desktop-setup-') && name.endsWith('.exe')) {
+        if (curVer) {
+          const setupVer = name.slice('jianqiao-desktop-setup-'.length, -'.exe'.length);
+          if (isNewerVersion(setupVer, curVer)) {
+            continue; // Preserve newer pre-downloaded installer for instant upgrade
+          }
+        }
+        try { fs.unlinkSync(path.join(dir, name)); } catch {}
+      } else if (
+        (name.startsWith('jianqiao-desktop.exe.new.') && name.endsWith('.tmp')) ||
+        (name.startsWith('jianqiao-update-launcher-') && (name.endsWith('.cmd') || name.endsWith('.ps1')))
       ) {
         try { fs.unlinkSync(path.join(dir, name)); } catch {}
       }
@@ -319,7 +517,11 @@ module.exports = {
   isAllowedUpdateUrl,
   checkDesktopUpdate,
   downloadAndVerify,
+  getPreparedInstallerPath,
+  verifyFileSha256,
+  findVerifiedInstaller,
   buildInstallerLaunchArgs,
+  buildDelayedInstallerScript,
   prepareInstallerFile,
   launchInstallerUpdate,
   cleanupOldInstallers,

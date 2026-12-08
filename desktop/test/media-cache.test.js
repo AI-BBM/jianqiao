@@ -243,7 +243,7 @@ test('corrupt .meta.json or missing data file self-heals gracefully without thro
   }
 });
 
-test('main.js and preload.js wire privileged protocol before whenReady, trusted IPC, and v2.5.13', () => {
+test('main.js and preload.js wire privileged protocol before whenReady, trusted IPC, and v2.5.14', () => {
   const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
 
@@ -255,11 +255,11 @@ test('main.js and preload.js wire privileged protocol before whenReady, trusted 
   assert.match(mainSrc, /protocol\.handle\(/);
   assert.match(mainSrc, /jianqiao:get-cached-file-status/);
   assert.match(mainSrc, /jianqiao:open-or-download-attachment/);
-  assert.match(mainSrc, /2\.5\.13/);
+  assert.match(mainSrc, /2\.5\.14/);
 
   assert.match(preloadSrc, /mediaCacheEnabled:\s*true/);
   assert.match(preloadSrc, /getCachedImageUrl/);
   assert.match(preloadSrc, /getCachedFileStatus/);
   assert.match(preloadSrc, /openOrDownloadAttachment/);
-  assert.match(preloadSrc, /2\.5\.13/);
+  assert.match(preloadSrc, /2\.5\.14/);
 });

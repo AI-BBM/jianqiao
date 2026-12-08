@@ -7,7 +7,7 @@ function readArgValue(prefix, fallback = '') {
   return arg ? arg.slice(prefix.length) : fallback;
 }
 
-const appVersion = readArgValue('--jianqiao-version=', '2.5.13');
+const appVersion = readArgValue('--jianqiao-version=', '2.5.14');
 const SAFE_CACHE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
 function isSafeCacheId(raw) {
@@ -65,6 +65,21 @@ contextBridge.exposeInMainWorld('jianqiaoDesktop', Object.freeze({
     }
   },
   readClipboardImage: () => ipcRenderer.invoke('jianqiao:read-clipboard-image'),
+  checkForUpdates: () => ipcRenderer.invoke('jianqiao:check-for-updates'),
+  installDownloadedUpdate: () => ipcRenderer.invoke('jianqiao:install-update'),
+  getUpdateState: () => ipcRenderer.invoke('jianqiao:get-update-state'),
+  onUpdateStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => {
+      try {
+        callback(payload || {});
+      } catch {}
+    };
+    ipcRenderer.on('jianqiao:update-status', listener);
+    return () => {
+      ipcRenderer.removeListener('jianqiao:update-status', listener);
+    };
+  },
   onScreenshotCopied: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => {
