@@ -31,7 +31,7 @@ html:has(.chat-app) #app {
 
 /* ---------- Page 1 / Left Column: Session List ---------- */
 .chat-sidebar {
-  width: 304px;
+  width: var(--sidebar-width, 304px);
   flex-shrink: 0;
   background: var(--surface);
   border-right: 1px solid var(--border);
@@ -39,6 +39,45 @@ html:has(.chat-app) #app {
   flex-direction: column;
   min-height: 0;
   user-select: none;
+}
+
+/* Draggable desktop divider: 0px net layout footprint with generous 8px hit target */
+.sidebar-resize-handle {
+  width: 8px;
+  margin-left: -4px;
+  margin-right: -4px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 12;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+  outline: none;
+}
+
+.sidebar-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: transparent;
+  transition: background-color 0.15s ease;
+}
+
+.sidebar-resize-handle:hover::after,
+.sidebar-resize-handle:focus-visible::after,
+.sidebar-resize-handle.is-dragging::after {
+  background: var(--accent);
+}
+
+body.is-resizing-sidebar,
+.chat-app.is-resizing-sidebar,
+.chat-app.is-resizing-sidebar * {
+  user-select: none !important;
+  cursor: col-resize !important;
 }
 
 .sidebar-header {
@@ -1922,7 +1961,8 @@ html:has(.chat-app) #app {
 
 /* Desktop (> 768px): Two-column WeChat PC Shell (or Full-Width Single-Room Mode) */
 @media (min-width: 769px) {
-  .chat-app.is-single-room-desktop .chat-sidebar {
+  .chat-app.is-single-room-desktop .chat-sidebar,
+  .chat-app.is-single-room-desktop .sidebar-resize-handle {
     display: none;
   }
   .chat-app[data-view='settings'] .chat-main {
@@ -1970,6 +2010,10 @@ html:has(.chat-app) #app {
     width: 100%;
     flex: 1;
     border-right: none;
+  }
+
+  .sidebar-resize-handle {
+    display: none;
   }
 
   .sidebar-desktop-foot {
