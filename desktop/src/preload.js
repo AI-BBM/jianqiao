@@ -7,11 +7,36 @@ function readArgValue(prefix, fallback = '') {
   return arg ? arg.slice(prefix.length) : fallback;
 }
 
-const appVersion = readArgValue('--jianqiao-version=', '2.5.10');
+const appVersion = readArgValue('--jianqiao-version=', '2.5.12');
+const SAFE_CACHE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
+
+function isSafeCacheId(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\')) return false;
+  return SAFE_CACHE_ID_RE.test(trimmed);
+}
 
 // Minimal, strictly allowlisted bridge — NEVER expose ipcRenderer or Node APIs
 contextBridge.exposeInMainWorld('jianqiaoDesktop', Object.freeze({
   getVersion: () => appVersion,
+  mediaCacheEnabled: true,
+  getCachedImageUrl: (roomToken, attachmentId) => {
+    if (!isSafeCacheId(roomToken) || !isSafeCacheId(attachmentId)) return '';
+    return `jianqiao-cache://image/${encodeURIComponent(roomToken.trim())}/${encodeURIComponent(attachmentId.trim())}`;
+  },
+  getCachedFileStatus: ({ roomToken, attachmentId } = {}) =>
+    ipcRenderer.invoke('jianqiao:get-cached-file-status', {
+      roomToken: String(roomToken || '').trim(),
+      attachmentId: String(attachmentId || '').trim()
+    }),
+  openOrDownloadAttachment: ({ roomToken, attachmentId, fileName = '', mode = 'download' } = {}) =>
+    ipcRenderer.invoke('jianqiao:open-or-download-attachment', {
+      roomToken: String(roomToken || '').trim(),
+      attachmentId: String(attachmentId || '').trim(),
+      fileName: String(fileName || '').trim(),
+      mode: mode === 'preview' ? 'preview' : 'download'
+    }),
   notifyIncoming: () => {
     ipcRenderer.send('jianqiao:notify-incoming');
   },

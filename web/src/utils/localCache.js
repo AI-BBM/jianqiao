@@ -612,7 +612,7 @@ export function createChatLocalCache({
           replaced: false,
           addedMessages: collected,
           messages: latestSnap ? latestSnap.messages : collected,
-          hasMoreHistory: latestSnap ? latestSnap.hasOlderLocal || latestSnap.hasMoreHistory : false
+          hasMoreHistory: Boolean(latestSnap?.hasMoreHistory)
         };
       }
 
@@ -638,7 +638,7 @@ export function createChatLocalCache({
       replaced: false,
       addedMessages: collected,
       messages: collected,
-      hasMoreHistory: Boolean(snap?.hasOlderLocal || snap?.hasMoreHistory)
+      hasMoreHistory: Boolean(snap?.hasMoreHistory)
     };
   }
 

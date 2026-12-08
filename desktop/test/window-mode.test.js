@@ -115,7 +115,7 @@ test('desktop login CSS hides mobile clutter and scopes injection strictly to Ji
 test('NSIS packaging configuration and installer.nsh sandbox ACL grant are properly wired', () => {
   const pkgPath = path.resolve(__dirname, '..', 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  assert.equal(pkg.version, '2.5.10');
+  assert.equal(pkg.version, '2.5.12');
   assert.equal(pkg.build.win.target[0].target, 'nsis');
   assert.equal(pkg.build.nsis.oneClick, true);
   assert.equal(pkg.build.nsis.perMachine, false);

@@ -415,6 +415,8 @@ describe('Account Isolation & Local Sync Policy (Issue #174)', () => {
     expect(res1.mode).toBe('incremental');
     expect(res1.replaced).toBe(false);
     expect(res1.addedMessages).toHaveLength(102);
+    // Regression guard: incremental sync must NOT conflate local slice hasOlderLocal into room hasMoreHistory
+    expect(res1.hasMoreHistory).toBe(false);
     expect(calls1).toEqual([
       { afterId: 10, limit: 100 },
       { afterId: 110, limit: 100 }

@@ -11,10 +11,12 @@ const {
   globalShortcut,
   ipcMain,
   nativeImage,
+  protocol,
   screen,
   session,
   shell
 } = require('electron');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const pkg = require('../package.json');
@@ -26,9 +28,10 @@ const desktopStyles = require('./desktop-styles');
 const updater = require('./updater');
 const trayMod = require('./tray');
 const screenshotUtils = require('./screenshot-utils');
+const mediaCacheMod = require('./media-cache');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.10';
+const APP_VERSION = pkg.version || '2.5.12';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -36,6 +39,21 @@ if (process.argv.includes('--version') || process.argv.includes('-v')) {
 }
 
 app.setAppUserModelId(configMod.APP_ID);
+
+if (protocol && typeof protocol.registerSchemesAsPrivileged === 'function') {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: mediaCacheMod.CACHE_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+        bypassCSP: true,
+        corsEnabled: true
+      }
+    }
+  ]);
+}
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -45,6 +63,7 @@ if (!gotSingleInstanceLock) {
   let trayController = null;
   let modeController = null;
   let screenshotController = null;
+  let mediaCache = null;
   let screenshotShortcutRegistered = false;
   let isQuitting = false;
   let isCheckingUpdate = false;
@@ -67,6 +86,67 @@ if (!gotSingleInstanceLock) {
 
   function getUpdatesDir() {
     return path.join(app.getPath('userData'), 'updates');
+  }
+
+  function getMediaCacheDir() {
+    return path.join(app.getPath('userData'), 'media-cache');
+  }
+
+  function buildAttachmentUpstreamUrl(roomToken, attachmentId, download = false) {
+    const base = `${getAllowedOrigin()}/api/rooms/${encodeURIComponent(roomToken)}/attachments/${encodeURIComponent(attachmentId)}`;
+    return download ? `${base}?download=1` : base;
+  }
+
+  function setupMediaCacheProtocol() {
+    if (!mediaCache || !session.defaultSession?.protocol?.handle) return;
+    session.defaultSession.protocol.handle(mediaCacheMod.CACHE_SCHEME, async (request) => {
+      try {
+        const parsed = mediaCacheMod.parseCacheImageUrl(request.url);
+        if (!parsed) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (request.referrer) {
+          const refVerdict = navPolicy.evaluateNavigation(request.referrer, getAllowedOrigin());
+          if (refVerdict.action !== 'allow') {
+            return new Response('Forbidden', { status: 403 });
+          }
+        }
+        const upstreamUrl = buildAttachmentUpstreamUrl(parsed.roomToken, parsed.attachmentId, false);
+        const result = await mediaCache.getOrFetchImage({
+          roomToken: parsed.roomToken,
+          attachmentId: parsed.attachmentId,
+          fetcher: async () => {
+            const resp = await session.defaultSession.fetch(upstreamUrl, {
+              method: 'GET',
+              credentials: 'include'
+            });
+            const contentType = resp.headers.get('content-type') || '';
+            const arrayBuf = await resp.arrayBuffer();
+            return {
+              status: resp.status,
+              contentType,
+              buffer: Buffer.from(arrayBuf)
+            };
+          }
+        });
+        if (result.status !== 200 || !result.buffer) {
+          return new Response(result.buffer || 'Not Found', {
+            status: result.status || 502,
+            headers: result.contentType ? { 'content-type': result.contentType } : {}
+          });
+        }
+        return new Response(result.buffer, {
+          status: 200,
+          headers: {
+            'content-type': result.contentType || 'application/octet-stream',
+            'cache-control': 'public, max-age=31536000, immutable',
+            'x-jianqiao-cache': result.hit ? 'HIT' : (result.cached ? 'MISS-STORED' : 'BYPASS')
+          }
+        });
+      } catch {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+    });
   }
 
   function getAllowedOrigin() {
@@ -829,9 +909,134 @@ if (!gotSingleInstanceLock) {
     }
   });
 
+  ipcMain.handle('jianqiao:get-cached-file-status', async (event, payload) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, cached: false, error: 'untrusted-sender' };
+    }
+    if (!mediaCache || !payload || typeof payload !== 'object') {
+      return { ok: true, cached: false };
+    }
+    const roomToken = String(payload.roomToken || '').trim();
+    const attachmentId = String(payload.attachmentId || '').trim();
+    if (!mediaCacheMod.isValidCacheId(roomToken) || !mediaCacheMod.isValidCacheId(attachmentId)) {
+      return { ok: false, cached: false, error: 'invalid-params' };
+    }
+    try {
+      const st = await mediaCache.getCachedFileStatus(roomToken, attachmentId);
+      return { ok: true, ...st };
+    } catch {
+      return { ok: false, cached: false };
+    }
+  });
+
+  ipcMain.handle('jianqiao:open-or-download-attachment', async (event, payload) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    if (!mediaCache || !payload || typeof payload !== 'object') {
+      return { ok: false, error: 'cache-unavailable' };
+    }
+    const roomToken = String(payload.roomToken || '').trim();
+    const attachmentId = String(payload.attachmentId || '').trim();
+    const mode = payload.mode === 'preview' ? 'preview' : payload.mode === 'download' ? 'download' : '';
+    const requestedFileName = String(payload.fileName || '').trim();
+    if (!mediaCacheMod.isValidCacheId(roomToken) || !mediaCacheMod.isValidCacheId(attachmentId) || !mode) {
+      return { ok: false, error: 'invalid-params' };
+    }
+
+    try {
+      const upstreamUrl = buildAttachmentUpstreamUrl(roomToken, attachmentId, true);
+      const res = await mediaCache.getOrFetchFile({
+        roomToken,
+        attachmentId,
+        fileName: requestedFileName,
+        fetcher: async () => {
+          const resp = await session.defaultSession.fetch(upstreamUrl, {
+            method: 'GET',
+            credentials: 'include'
+          });
+          const contentType = resp.headers.get('content-type') || 'application/octet-stream';
+          const arrayBuf = await resp.arrayBuffer();
+          return {
+            status: resp.status,
+            contentType,
+            fileName: requestedFileName,
+            buffer: Buffer.from(arrayBuf)
+          };
+        }
+      });
+
+      if (!res || !res.cached || !res.filePath) {
+        return {
+          ok: false,
+          cached: false,
+          error: res && res.status === 401 ? '登录状态已过期，请重新登录' : '下载文件失败，请稍后重试'
+        };
+      }
+
+      if (mode === 'preview') {
+        const openErr = await shell.openPath(res.filePath);
+        if (openErr) {
+          return { ok: false, cached: true, fromCache: res.hit, error: openErr };
+        }
+        return {
+          ok: true,
+          cached: true,
+          fromCache: res.hit,
+          mode: 'preview',
+          fileName: res.fileName,
+          size: res.size
+        };
+      }
+
+      const defaultName = mediaCacheMod.sanitizeFileName(requestedFileName || res.fileName, 'attachment');
+      const defaultPath = path.join(app.getPath('downloads'), defaultName);
+      const saveOptions = {
+        title: '保存文件',
+        defaultPath
+      };
+      const saveRes =
+        mainWindow && !mainWindow.isDestroyed()
+          ? await dialog.showSaveDialog(mainWindow, saveOptions)
+          : await dialog.showSaveDialog(saveOptions);
+
+      if (saveRes.canceled || !saveRes.filePath) {
+        return {
+          ok: true,
+          canceled: true,
+          cached: true,
+          fromCache: res.hit,
+          mode: 'download'
+        };
+      }
+
+      await fs.promises.copyFile(res.filePath, saveRes.filePath);
+      return {
+        ok: true,
+        canceled: false,
+        cached: true,
+        fromCache: res.hit,
+        mode: 'download',
+        savedName: path.basename(saveRes.filePath)
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err && err.message ? err.message : String(err)
+      };
+    }
+  });
+
   app.whenReady().then(() => {
     appConfig = configMod.loadConfig(getConfigFilePath());
+    mediaCache = mediaCacheMod.createMediaCache({ cacheRoot: getMediaCacheDir() });
+    setupMediaCacheProtocol();
     setTimeout(() => updater.cleanupOldInstallers(getUpdatesDir()), 3000);
+    setTimeout(() => {
+      if (!mediaCache) return;
+      mediaCache.prune('image').catch(() => {});
+      mediaCache.prune('file').catch(() => {});
+    }, 8000);
 
     screenshotController = createScreenshotController({
       app,
