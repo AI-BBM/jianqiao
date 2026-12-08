@@ -7,7 +7,7 @@ function readArgValue(prefix, fallback = '') {
   return arg ? arg.slice(prefix.length) : fallback;
 }
 
-const appVersion = readArgValue('--jianqiao-version=', '2.5.5');
+const appVersion = readArgValue('--jianqiao-version=', '2.5.9');
 
 // Minimal, strictly allowlisted bridge — NEVER expose ipcRenderer or Node APIs
 contextBridge.exposeInMainWorld('jianqiaoDesktop', Object.freeze({

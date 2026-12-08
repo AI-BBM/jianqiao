@@ -28,7 +28,7 @@ const trayMod = require('./tray');
 const screenshotUtils = require('./screenshot-utils');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.5';
+const APP_VERSION = pkg.version || '2.5.9';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);

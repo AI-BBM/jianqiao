@@ -383,7 +383,7 @@ function maybeNotifyIncoming(msg, targetToken) {
     stripMarkdownToPreview(msg.content || '') ||
     (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
   try {
-    const n = new Notification(title, { body: truncateUnicodeSafe(body, 120), icon: '/icon.svg' });
+    const n = new Notification(title, { body: truncateUnicodeSafe(body, 120), icon: '/logo.png' });
     n.onclick = () => {
       try {
         window.focus();

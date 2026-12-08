@@ -266,7 +266,7 @@ onBeforeUnmount(() => {
   <div class="app-entry-wrap">
     <div class="app-entry-card">
       <div class="app-brand">
-        <img src="/icon.svg" alt="舰桥" />
+        <img src="/logo.png" alt="舰桥" />
         <div>
           <h1>舰桥</h1>
           <p>实时沟通 · 跨端同步 · 后台消息提醒</p>
@@ -420,6 +420,9 @@ onBeforeUnmount(() => {
   width: 46px;
   height: 46px;
   border-radius: 12px;
+  object-fit: cover;
+  box-shadow: 0 4px 14px rgba(12, 20, 56, 0.24);
+  flex-shrink: 0;
 }
 
 .app-brand h1 {

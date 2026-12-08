@@ -269,23 +269,7 @@ onBeforeUnmount(() => {
           aria-label="舰桥首页"
           @click.prevent="scrollToSection('top')"
         >
-          <span class="lp-brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none">
-              <path
-                d="M4.5 14.5C4.5 9.8 7.9 6 12 6s7.5 3.8 7.5 8.5"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              />
-              <path
-                d="M3 16.5h18"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              />
-              <circle cx="12" cy="11.5" r="2" fill="currentColor" />
-            </svg>
-          </span>
+          <img src="/logo.png" alt="舰桥" class="lp-brand-logo" />
           <span class="lp-brand-name">舰桥</span>
         </a>
 
@@ -1188,23 +1172,7 @@ onBeforeUnmount(() => {
       <div class="lp-container lp-footer-inner">
         <div class="lp-footer-brand">
           <div class="lp-brand">
-            <span class="lp-brand-mark" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
-                <path
-                  d="M4.5 14.5C4.5 9.8 7.9 6 12 6s7.5 3.8 7.5 8.5"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                />
-                <path
-                  d="M3 16.5h18"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                />
-                <circle cx="12" cy="11.5" r="2" fill="currentColor" />
-              </svg>
-            </span>
+            <img src="/logo.png" alt="舰桥" class="lp-brand-logo" />
             <span class="lp-brand-name">舰桥</span>
           </div>
           <p class="lp-footer-note">

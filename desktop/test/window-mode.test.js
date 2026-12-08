@@ -103,13 +103,29 @@ test('desktop login CSS hides mobile clutter and scopes injection strictly to Ji
 test('NSIS packaging configuration and installer.nsh sandbox ACL grant are properly wired', () => {
   const pkgPath = path.resolve(__dirname, '..', 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  assert.equal(pkg.version, '2.5.5');
+  assert.equal(pkg.version, '2.5.9');
   assert.equal(pkg.build.win.target[0].target, 'nsis');
   assert.equal(pkg.build.nsis.oneClick, true);
   assert.equal(pkg.build.nsis.perMachine, false);
   assert.equal(pkg.build.nsis.deleteAppDataOnUninstall, false);
   assert.equal(pkg.build.nsis.include, 'build/installer.nsh');
   assert.equal(pkg.build.nsis.artifactName, 'jianqiao-desktop.exe');
+
+  const icoPath = path.resolve(__dirname, '..', 'assets', 'jianqiao.ico');
+  const icoBuf = fs.readFileSync(icoPath);
+  assert.equal(icoBuf.readUInt16LE(0), 0);
+  assert.equal(icoBuf.readUInt16LE(2), 1);
+  const frameCount = icoBuf.readUInt16LE(4);
+  assert.ok(frameCount >= 7, `expected >= 7 ICO frames, got ${frameCount}`);
+  const widths = [];
+  for (let i = 0; i < frameCount; i++) {
+    const rawW = icoBuf.readUInt8(6 + i * 16);
+    widths.push(rawW === 0 ? 256 : rawW);
+  }
+  for (const expected of [16, 24, 32, 48, 64, 128, 256]) {
+    assert.ok(widths.includes(expected), `missing ${expected}px frame in jianqiao.ico: ${widths.join(',')}`);
+  }
+  assert.equal(fs.existsSync(path.resolve(__dirname, '..', 'assets', 'icon.svg')), false);
 
   const nshPath = path.resolve(__dirname, '..', 'build', 'installer.nsh');
   const nsh = fs.readFileSync(nshPath, 'utf8');
