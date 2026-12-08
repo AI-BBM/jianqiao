@@ -167,6 +167,16 @@ html[data-page='landing'] #app {
   justify-content: center;
 }
 
+.lp-brand-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  display: block;
+  object-fit: cover;
+  box-shadow: 0 2px 8px rgba(12, 20, 56, 0.22);
+  flex-shrink: 0;
+}
+
 .lp-brand-name {
   font-size: 16px;
   line-height: 24px;
