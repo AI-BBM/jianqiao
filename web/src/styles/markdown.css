@@ -1,4 +1,6 @@
 .md-body {
+  max-width: 100%;
+  min-width: 0;
   font-size: 14.5px;
   line-height: 1.62;
   word-break: break-word;
@@ -80,23 +82,38 @@
 
 .md-body table {
   border-collapse: collapse;
-  width: 100%;
+  width: max-content;
+  max-width: 100%;
   margin: 8px 0;
   font-size: 13px;
+  line-height: 1.5;
   display: block;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .md-body th,
 .md-body td {
   border: 1px solid var(--border-strong);
-  padding: 6px 9px;
+  padding: 7px 11px;
   text-align: left;
+  vertical-align: top;
 }
 
 .md-body th {
   background: rgba(127, 127, 127, 0.1);
   font-weight: 700;
+  white-space: nowrap;
+}
+
+.md-body td {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.md-body th code,
+.md-body td code {
+  white-space: nowrap;
 }
 
 .md-body a {
