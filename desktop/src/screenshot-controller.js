@@ -4,6 +4,30 @@ const fs = require('node:fs');
 const path = require('node:path');
 const screenshotUtils = require('./screenshot-utils');
 
+function decodePngPayloadToBuffer(payload) {
+  if (!payload) return Buffer.alloc(0);
+  if (typeof payload === 'string') {
+    const trimmed = payload.trim();
+    if (!trimmed) return Buffer.alloc(0);
+    const stripped = trimmed.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+    if (!stripped) return Buffer.alloc(0);
+    return Buffer.from(stripped, 'base64');
+  }
+  if (Buffer.isBuffer(payload)) {
+    return Buffer.from(payload);
+  }
+  if (ArrayBuffer.isView(payload)) {
+    return Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+  }
+  if (payload instanceof ArrayBuffer) {
+    return Buffer.from(payload);
+  }
+  if (Array.isArray(payload)) {
+    return Buffer.from(payload);
+  }
+  return Buffer.alloc(0);
+}
+
 function createScreenshotController({
   app,
   BrowserWindow,
@@ -13,7 +37,8 @@ function createScreenshotController({
   ipcMain,
   nativeImage,
   screen,
-  getMainWindow
+  getMainWindow,
+  clipboardRetryDelayMs = 40
 }) {
   const overlayHtmlPath = path.join(__dirname, 'screenshot.html');
   const overlayPreloadPath = path.join(__dirname, 'screenshot-preload.js');
@@ -57,15 +82,55 @@ function createScreenshotController({
     return false;
   }
 
-  function restoreMainWindowIfNeeded() {
-    if (!shouldRestoreMainWindow) return;
-    shouldRestoreMainWindow = false;
+  function restoreMainWindowIfNeeded({ notifyCopied = false, size = null } = {}) {
     const mainWin = typeof getMainWindow === 'function' ? getMainWindow() : null;
-    if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized()) {
+    const shouldFocus = shouldRestoreMainWindow;
+    shouldRestoreMainWindow = false;
+    if (!mainWin || mainWin.isDestroyed()) return;
+    if (shouldFocus && mainWin.isVisible() && !mainWin.isMinimized()) {
       try {
         mainWin.focus();
       } catch {}
     }
+    if (notifyCopied && mainWin.webContents && typeof mainWin.webContents.send === 'function') {
+      try {
+        mainWin.webContents.send('jianqiao:screenshot-copied', {
+          width: Number(size?.width || 0),
+          height: Number(size?.height || 0)
+        });
+      } catch {}
+    }
+  }
+
+  async function writeImageToClipboardWithRetry(img, maxAttempts = 3) {
+    const attempts = Math.max(1, Number(maxAttempts) || 3);
+    const delayMs = Math.max(0, Number(clipboardRetryDelayMs) || 40);
+    for (let i = 0; i < attempts; i += 1) {
+      try {
+        if (i > 0 && typeof clipboard.write === 'function') {
+          clipboard.write({ image: img });
+        } else {
+          clipboard.writeImage(img);
+        }
+      } catch {
+        // Retry if Windows clipboard is momentarily locked by another process
+      }
+
+      if (typeof clipboard.readImage !== 'function') {
+        return true;
+      }
+      try {
+        const verified = clipboard.readImage();
+        if (verified && typeof verified.isEmpty === 'function' && !verified.isEmpty()) {
+          return true;
+        }
+      } catch {}
+
+      if (i < attempts - 1 && delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    return false;
   }
 
   function revealOverlayEntry(entry, focusWindow) {
@@ -109,36 +174,43 @@ function createScreenshotController({
     restoreMainWindowIfNeeded();
   }
 
-  async function onOverlayConfirm(event, pngBytes) {
+  async function onOverlayConfirm(event, pngPayload) {
     if (!isActiveOverlaySender(event)) {
       return { ok: false, error: 'untrusted-sender' };
     }
     try {
-      const buf = Buffer.isBuffer(pngBytes) ? pngBytes : Buffer.from(pngBytes || []);
+      const buf = decodePngPayloadToBuffer(pngPayload);
       if (!buf.length) {
-        closeAllOverlays();
+        setImmediate(() => closeAllOverlays());
         return { ok: false, error: 'empty-image' };
       }
       const img = nativeImage.createFromBuffer(buf);
       if (!img || img.isEmpty()) {
-        closeAllOverlays();
+        setImmediate(() => closeAllOverlays());
         return { ok: false, error: 'invalid-image' };
       }
-      clipboard.writeImage(img);
-      closeAllOverlays();
-      restoreMainWindowIfNeeded();
-      return { ok: true };
+      const size = typeof img.getSize === 'function' ? img.getSize() : { width: 0, height: 0 };
+      const written = await writeImageToClipboardWithRetry(img, 3);
+      // Defer overlay destruction via setImmediate so ipcMain.handle completes cleanly before caller window closes
+      setImmediate(() => {
+        closeAllOverlays();
+        restoreMainWindowIfNeeded({ notifyCopied: written, size });
+      });
+      if (!written) {
+        return { ok: false, error: 'clipboard-write-failed' };
+      }
+      return { ok: true, width: size.width, height: size.height };
     } catch (err) {
-      closeAllOverlays();
+      setImmediate(() => closeAllOverlays());
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }
   }
 
-  async function onOverlaySave(event, pngBytes) {
+  async function onOverlaySave(event, pngPayload) {
     if (!isActiveOverlaySender(event)) {
       return { ok: false, error: 'untrusted-sender' };
     }
-    const buf = Buffer.isBuffer(pngBytes) ? Buffer.from(pngBytes) : Buffer.from(pngBytes || []);
+    const buf = decodePngPayloadToBuffer(pngPayload);
     // Always close overlays BEFORE opening the native save dialog so it is never occluded
     closeAllOverlays();
     if (!buf.length) {
@@ -374,5 +446,6 @@ function createScreenshotController({
 }
 
 module.exports = {
+  decodePngPayloadToBuffer,
   createScreenshotController
 };

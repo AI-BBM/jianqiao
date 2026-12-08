@@ -30,14 +30,15 @@ body:has(.app-entry-card) {
   min-height: 100vh !important;
   padding: 0 !important;
   gap: 0 !important;
-  justify-content: flex-start !important;
-  align-items: stretch !important;
+  justify-content: center !important;
+  align-items: center !important;
   background: var(--surface, #ffffff) !important;
 }
 
 .app-entry-card {
   width: 100% !important;
-  max-width: none !important;
+  max-width: 430px !important;
+  margin: 0 auto !important;
   min-height: 100vh !important;
   border: none !important;
   border-radius: 0 !important;

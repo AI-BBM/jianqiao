@@ -20,6 +20,15 @@ test('detectWindowMode classifies /app login, /app logged-in, /r/<token>, and /a
     windowMode.detectWindowMode({ url: 'https://chat.aibbm.cn/app', hasLoginCard: true, hasChatWorkspace: false }),
     windowMode.MODE_LOGIN
   );
+  // Core regression fix: SPA bootstrapping/loading state on /app or / MUST stay compact MODE_LOGIN
+  assert.equal(
+    windowMode.detectWindowMode({ url: 'https://chat.aibbm.cn/app', hasLoginCard: false, hasChatWorkspace: false }),
+    windowMode.MODE_LOGIN
+  );
+  assert.equal(
+    windowMode.detectWindowMode({ url: 'https://chat.aibbm.cn/', hasLoginCard: false, hasChatWorkspace: false }),
+    windowMode.MODE_LOGIN
+  );
   assert.equal(
     windowMode.detectWindowMode({ url: 'https://chat.aibbm.cn/app', hasLoginCard: false, hasChatWorkspace: true }),
     windowMode.MODE_MAIN
@@ -93,6 +102,9 @@ test('desktop login CSS hides mobile clutter and scopes injection strictly to Ji
   assert.match(desktopStyles.LOGIN_DESKTOP_CSS, /#otherClientsRow/);
   assert.match(desktopStyles.LOGIN_DESKTOP_CSS, /display:\s*none\s*!important/);
   assert.match(desktopStyles.LOGIN_DESKTOP_CSS, /\.app-entry-card/);
+  assert.match(desktopStyles.LOGIN_DESKTOP_CSS, /max-width:\s*430px\s*!important/);
+  assert.match(desktopStyles.LOGIN_DESKTOP_CSS, /margin:\s*0\s+auto\s*!important/);
+  assert.doesNotMatch(desktopStyles.LOGIN_DESKTOP_CSS, /max-width:\s*none/);
 
   assert.equal(desktopStyles.shouldInjectDesktopLoginCss('https://chat.aibbm.cn/app', 'https://chat.aibbm.cn'), true);
   assert.equal(desktopStyles.shouldInjectDesktopLoginCss('https://evil.example.com/app', 'https://chat.aibbm.cn'), false);
@@ -103,7 +115,7 @@ test('desktop login CSS hides mobile clutter and scopes injection strictly to Ji
 test('NSIS packaging configuration and installer.nsh sandbox ACL grant are properly wired', () => {
   const pkgPath = path.resolve(__dirname, '..', 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-  assert.equal(pkg.version, '2.5.9');
+  assert.equal(pkg.version, '2.5.10');
   assert.equal(pkg.build.win.target[0].target, 'nsis');
   assert.equal(pkg.build.nsis.oneClick, true);
   assert.equal(pkg.build.nsis.perMachine, false);

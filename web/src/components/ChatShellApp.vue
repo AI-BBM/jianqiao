@@ -23,6 +23,7 @@ import NicknameModal from './NicknameModal.vue';
 import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
+import { resolveDesktopWindowMode } from '../utils/clipboard.js';
 import { stripMarkdownToPreview } from '../utils/markdown.js';
 import {
   computeTotalUnread,
@@ -885,6 +886,19 @@ watch(routeRoomToken, (tok) => {
   }
 });
 
+watch(
+  [bootstrapping, () => auth.value.authenticated],
+  ([isBoot, isAuthed]) => {
+    const mode = resolveDesktopWindowMode({ bootstrapping: isBoot, authenticated: isAuthed });
+    try {
+      window.jianqiaoDesktop?.setWindowMode?.(mode);
+    } catch {}
+  },
+  { immediate: true }
+);
+
+let unsubscribeScreenshotCopied = null;
+
 onMounted(() => {
   try {
     darkMediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)') || null;
@@ -897,11 +911,25 @@ onMounted(() => {
   } catch {}
   applyThemePreference(savedTheme, false);
   window.addEventListener('resize', onWindowResize);
+  if (typeof window.jianqiaoDesktop?.onScreenshotCopied === 'function') {
+    unsubscribeScreenshotCopied = window.jianqiaoDesktop.onScreenshotCopied(() => {
+      if (auth.value.authenticated && activeRoomToken.value) {
+        workspaceRef.value?.focusInput?.();
+        showToast('截图已复制到剪贴板，按 Ctrl+V 粘贴发送');
+      } else {
+        showToast('截图已复制到剪贴板');
+      }
+    });
+  }
   bootstrapSession();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize);
+  if (typeof unsubscribeScreenshotCopied === 'function') {
+    unsubscribeScreenshotCopied();
+    unsubscribeScreenshotCopied = null;
+  }
   try {
     darkMediaQuery?.removeEventListener?.('change', onSystemThemeChange);
   } catch {}
