@@ -31,7 +31,7 @@ const screenshotUtils = require('./screenshot-utils');
 const mediaCacheMod = require('./media-cache');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.13';
+const APP_VERSION = pkg.version || '2.5.14';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -67,6 +67,19 @@ if (!gotSingleInstanceLock) {
   let screenshotShortcutRegistered = false;
   let isQuitting = false;
   let isCheckingUpdate = false;
+  let downloadedInstallerPath = '';
+  let updateState = {
+    status: 'idle',
+    currentVersion: APP_VERSION,
+    version: '',
+    releaseNotes: '',
+    downloadUrl: '',
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    error: '',
+    manual: false
+  };
   let isApplyingModeBounds = false;
   let hasShownInitialWindow = false;
   let initialShowTimer = null;
@@ -751,94 +764,267 @@ if (!gotSingleInstanceLock) {
   }
 
   function showMessageBoxSafe(options) {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    // Never attach modal dialogs to a hidden or minimized window (prevents permanent lockup)
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized()
+    ) {
       return dialog.showMessageBox(mainWindow, options);
     }
     return dialog.showMessageBox(options);
   }
 
-  async function runUpdateCheck({ manual = false } = {}) {
-    if (isCheckingUpdate) {
-      if (manual) {
-        showMessageBoxSafe({
-          type: 'info',
-          title: '检查更新',
-          message: '正在检查更新，请稍候…'
-        }).catch(() => {});
-      }
-      return;
+  function broadcastUpdateState(patch = {}) {
+    updateState = {
+      ...updateState,
+      ...patch,
+      currentVersion: APP_VERSION
+    };
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        if (updateState.status === 'downloading') {
+          const ratio =
+            updateState.totalBytes > 0
+              ? Math.max(0.02, Math.min(0.99, updateState.downloadedBytes / updateState.totalBytes))
+              : 2; // Indeterminate taskbar progress when Content-Length is absent
+          mainWindow.setProgressBar(ratio);
+        } else {
+          mainWindow.setProgressBar(-1);
+        }
+      } catch {}
+      try {
+        mainWindow.webContents.send('jianqiao:update-status', { ...updateState });
+      } catch {}
     }
+
+    if (trayController) {
+      if (updateState.status === 'downloading') {
+        trayController.setStatusTooltip?.(
+          `舰桥 - 正在下载更新 v${updateState.version} (${Math.round(updateState.percent || 0)}%)`
+        );
+        trayController.updateMenu(undefined, { readyUpdateVersion: '' });
+      } else if (updateState.status === 'downloaded' && updateState.version) {
+        trayController.setStatusTooltip?.(`舰桥 - 新版本 v${updateState.version} 已就绪，点击重启更新`);
+        trayController.updateMenu(undefined, { readyUpdateVersion: updateState.version });
+      } else {
+        trayController.setStatusTooltip?.('');
+        trayController.updateMenu(undefined, { readyUpdateVersion: '' });
+      }
+    }
+
+    return { ...updateState };
+  }
+
+  function installDownloadedUpdate() {
+    if (
+      updateState.status !== 'downloaded' ||
+      !downloadedInstallerPath ||
+      !fs.existsSync(downloadedInstallerPath)
+    ) {
+      return { ok: false, error: '当前没有已下载就绪的安装包' };
+    }
+    try {
+      const appExePath = app.isPackaged
+        ? configMod.resolveLaunchExecutable(process.env, process.execPath)
+        : '';
+      updater.launchInstallerUpdate(downloadedInstallerPath, {
+        silent: true,
+        relaunch: true,
+        parentPid: process.pid,
+        appExePath,
+        updatesDir: getUpdatesDir()
+      });
+      isQuitting = true;
+      clearIncomingAlerts();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.setProgressBar(-1);
+        } catch {}
+      }
+      app.quit();
+      return { ok: true, version: updateState.version };
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      broadcastUpdateState({ status: 'error', manual: true, error: msg });
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function runUpdateCheck({ manual = false, source = 'background' } = {}) {
+    // If an update is already verified and ready on disk, handle without re-downloading
+    if (
+      updateState.status === 'downloaded' &&
+      downloadedInstallerPath &&
+      fs.existsSync(downloadedInstallerPath)
+    ) {
+      const readyState = broadcastUpdateState({ manual });
+      if (source === 'tray') {
+        showAndFocusMainWindow();
+        const choice = await showMessageBoxSafe({
+          type: 'info',
+          title: '新版本已就绪',
+          message: `新版本 v${updateState.version} 已下载完毕，是否立即重启安装？`,
+          detail: updateState.releaseNotes || '包含体验优化与问题修复。',
+          buttons: ['立即重启更新', '稍后提醒'],
+          defaultId: 0,
+          cancelId: 1
+        });
+        if (choice.response === 0) {
+          installDownloadedUpdate();
+        }
+      }
+      return readyState;
+    }
+
+    if (isCheckingUpdate) {
+      if (source === 'tray') {
+        showAndFocusMainWindow();
+      }
+      return { ...updateState };
+    }
+
     isCheckingUpdate = true;
     try {
+      broadcastUpdateState({ status: 'checking', manual, error: '' });
       const result = await updater.checkDesktopUpdate({
         serverUrl: appConfig.serverUrl,
         currentVersion: APP_VERSION
       });
       if (!result.hasUpdate) {
-        if (manual) {
+        const upToDateState = broadcastUpdateState({
+          status: 'up-to-date',
+          manual,
+          version: '',
+          releaseNotes: '',
+          downloadUrl: '',
+          percent: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          error: ''
+        });
+        if (source === 'tray') {
           await showMessageBoxSafe({
             type: 'info',
             title: '检查更新',
             message: `当前已是最新版本 (v${APP_VERSION})`
           });
         }
-        return;
+        return upToDateState;
       }
 
       const info = result.info;
+      const updatesDir = getUpdatesDir();
       const notes = info.release_notes || '包含体验优化与问题修复。';
-      const choice = await showMessageBoxSafe({
-        type: 'info',
-        title: '发现舰桥新版本',
-        message: `发现新版本 v${info.version}（当前 v${APP_VERSION}）`,
-        detail: `${notes}\n\n是否立即下载并安装更新？`,
-        buttons: ['立即更新', '浏览器下载', '稍后提醒'],
-        defaultId: 0,
-        cancelId: 2
+
+      // Reuse already verified installer of the exact same version if present on disk
+      const cachedInstaller = await updater.findVerifiedInstaller({
+        version: info.version,
+        expectedSha256: info.sha256,
+        destDir: updatesDir
+      });
+      if (cachedInstaller) {
+        downloadedInstallerPath = cachedInstaller;
+        const readyState = broadcastUpdateState({
+          status: 'downloaded',
+          manual,
+          version: info.version,
+          releaseNotes: notes,
+          downloadUrl: info.download_url,
+          percent: 100,
+          error: ''
+        });
+        if (source === 'tray') {
+          showAndFocusMainWindow();
+        }
+        return readyState;
+      }
+
+      // Silent background pre-download with throttled progress broadcast
+      broadcastUpdateState({
+        status: 'downloading',
+        manual,
+        version: info.version,
+        releaseNotes: notes,
+        downloadUrl: info.download_url,
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        error: ''
       });
 
-      if (choice.response === 1) {
-        openExternalSafely(info.download_url);
-        return;
-      }
-      if (choice.response !== 0) {
-        return;
-      }
+      let lastProgressEmitAt = 0;
+      let lastEmittedPercent = -1;
+      const verifiedTmpPath = await updater.downloadAndVerify({
+        downloadUrl: info.download_url,
+        expectedSha256: info.sha256,
+        destDir: updatesDir,
+        onProgress: ({ downloadedBytes, totalBytes }) => {
+          const pct = totalBytes > 0 ? Math.min(99, Math.floor((downloadedBytes * 100) / totalBytes)) : 0;
+          const nowTs = Date.now();
+          if (pct !== lastEmittedPercent || nowTs - lastProgressEmitAt >= 250) {
+            lastProgressEmitAt = nowTs;
+            lastEmittedPercent = pct;
+            broadcastUpdateState({
+              status: 'downloading',
+              manual,
+              percent: pct,
+              downloadedBytes,
+              totalBytes
+            });
+          }
+        }
+      });
 
-      const updatesDir = getUpdatesDir();
-      try {
-        const verifiedTmpPath = await updater.downloadAndVerify({
-          downloadUrl: info.download_url,
-          expectedSha256: info.sha256,
-          destDir: updatesDir
-        });
-        const installerPath = updater.prepareInstallerFile(verifiedTmpPath, info.version, updatesDir);
-        isQuitting = true;
-        updater.launchInstallerUpdate(installerPath, { silent: true, relaunch: true });
-        app.quit();
-      } catch (err) {
-        const fallback = await showMessageBoxSafe({
-          type: 'warning',
-          title: '自动更新失败',
-          message: '无法完成自动下载或替换更新',
-          detail: `${err && err.message ? err.message : String(err)}\n\n是否改用浏览器手动下载最新版本？`,
-          buttons: ['浏览器下载', '取消'],
-          defaultId: 0,
-          cancelId: 1
-        });
-        if (fallback.response === 0) {
-          openExternalSafely(info.download_url);
+      downloadedInstallerPath = updater.prepareInstallerFile(verifiedTmpPath, info.version, updatesDir);
+      const readyState = broadcastUpdateState({
+        status: 'downloaded',
+        manual,
+        version: info.version,
+        releaseNotes: notes,
+        downloadUrl: info.download_url,
+        percent: 100,
+        error: ''
+      });
+      if (source === 'tray') {
+        showAndFocusMainWindow();
+      }
+      return readyState;
+    } catch (err) {
+      const errMsg = err && err.message ? err.message : String(err);
+      const errState = broadcastUpdateState({
+        status: 'error',
+        manual,
+        percent: 0,
+        error: errMsg
+      });
+      if (source === 'tray') {
+        const downloadUrl = updateState.downloadUrl;
+        if (downloadUrl && navPolicy.isSafeExternalUrl(downloadUrl)) {
+          const fallback = await showMessageBoxSafe({
+            type: 'warning',
+            title: '自动更新失败',
+            message: '无法完成自动下载或校验更新',
+            detail: `${errMsg}\n\n是否改用浏览器手动下载最新版本？`,
+            buttons: ['浏览器下载', '取消'],
+            defaultId: 0,
+            cancelId: 1
+          });
+          if (fallback.response === 0) {
+            openExternalSafely(downloadUrl);
+          }
+        } else {
+          await showMessageBoxSafe({
+            type: 'error',
+            title: '检查更新失败',
+            message: '无法获取最新版本信息',
+            detail: errMsg
+          });
         }
       }
-    } catch (err) {
-      if (manual) {
-        await showMessageBoxSafe({
-          type: 'error',
-          title: '检查更新失败',
-          message: '无法获取最新版本信息',
-          detail: err && err.message ? err.message : String(err)
-        });
-      }
+      return errState;
     } finally {
       isCheckingUpdate = false;
     }
@@ -1062,11 +1248,33 @@ if (!gotSingleInstanceLock) {
     }
   });
 
+  ipcMain.handle('jianqiao:get-update-state', (event) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    return { ok: true, state: { ...updateState } };
+  });
+
+  ipcMain.handle('jianqiao:check-for-updates', async (event) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    const state = await runUpdateCheck({ manual: true, source: 'renderer' });
+    return { ok: true, state };
+  });
+
+  ipcMain.handle('jianqiao:install-update', (event) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    return installDownloadedUpdate();
+  });
+
   app.whenReady().then(() => {
     appConfig = configMod.loadConfig(getConfigFilePath());
     mediaCache = mediaCacheMod.createMediaCache({ cacheRoot: getMediaCacheDir() });
     setupMediaCacheProtocol();
-    setTimeout(() => updater.cleanupOldInstallers(getUpdatesDir()), 3000);
+    setTimeout(() => updater.cleanupOldInstallers(getUpdatesDir(), { currentVersion: APP_VERSION }), 3000);
     setTimeout(() => {
       if (!mediaCache) return;
       mediaCache.prune('image').catch(() => {});
@@ -1102,7 +1310,8 @@ if (!gotSingleInstanceLock) {
       handlers: {
         onShow: () => showAndFocusMainWindow(),
         onScreenshot: () => startScreenshot({ delayMs: 120 }),
-        onCheckUpdate: () => runUpdateCheck({ manual: true }),
+        onCheckUpdate: () => runUpdateCheck({ manual: true, source: 'tray' }),
+        onInstallUpdate: () => installDownloadedUpdate(),
         onToggleAutoStart: (checked) => applyAutoStartSetting(checked),
         onQuit: () => {
           isQuitting = true;
@@ -1111,8 +1320,11 @@ if (!gotSingleInstanceLock) {
       }
     });
 
-    setTimeout(() => runUpdateCheck({ manual: false }), configMod.STARTUP_UPDATE_DELAY_MS);
-    updateTimer = setInterval(() => runUpdateCheck({ manual: false }), configMod.UPDATE_CHECK_INTERVAL_MS);
+    setTimeout(() => runUpdateCheck({ manual: false, source: 'background' }), configMod.STARTUP_UPDATE_DELAY_MS);
+    updateTimer = setInterval(
+      () => runUpdateCheck({ manual: false, source: 'background' }),
+      configMod.UPDATE_CHECK_INTERVAL_MS
+    );
   });
 
   app.on('window-all-closed', () => {

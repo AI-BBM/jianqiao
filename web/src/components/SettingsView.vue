@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { resolveSenderAvatar } from '../utils/avatar.js';
+import { getDesktopVersionLabel } from '../utils/desktopUpdate.js';
 import { isDesktopClient, resolveNotificationSettingsStatus } from '../utils/notifications.js';
 
 const props = defineProps({
@@ -9,7 +10,8 @@ const props = defineProps({
   asStaff: { type: Boolean, default: true },
   soundEnabled: { type: Boolean, default: true },
   themePreference: { type: String, default: 'system' },
-  notificationPermission: { type: String, default: 'default' }
+  notificationPermission: { type: String, default: 'default' },
+  desktopUpdateState: { type: Object, default: null }
 });
 
 const emit = defineEmits([
@@ -53,11 +55,20 @@ const notifyStatus = computed(() =>
   })
 );
 
-const versionLabel = computed(() => {
-  if (typeof window !== 'undefined' && window.jianqiaoDesktop) {
-    return '桌面版';
+const versionLabel = computed(() =>
+  getDesktopVersionLabel(typeof window !== 'undefined' ? window.jianqiaoDesktop : null)
+);
+
+const updateBadgeText = computed(() => {
+  const st = props.desktopUpdateState;
+  if (!st || !isDesktopClient()) return '';
+  if (st.status === 'downloaded' && st.version) {
+    return `有新版本 v${st.version}`;
   }
-  return 'Web 端';
+  if (st.status === 'downloading') {
+    return `下载中 ${Math.round(st.percent || 0)}%`;
+  }
+  return '';
 });
 </script>
 
@@ -270,7 +281,13 @@ const versionLabel = computed(() => {
             <div class="settings-row-title">检查更新</div>
             <div id="settingsUpdateSub" class="settings-row-sub">查看当前桌面版与安卓客户端最新版本</div>
           </div>
-          <span id="settingsVersionText" class="settings-row-value">{{ versionLabel }}</span>
+          <span
+            id="settingsVersionText"
+            class="settings-row-value"
+            :class="{ 'is-active': Boolean(updateBadgeText) }"
+          >
+            {{ updateBadgeText || versionLabel }}
+          </span>
           <span class="settings-chevron" aria-hidden="true">›</span>
         </button>
 
