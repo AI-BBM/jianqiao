@@ -109,6 +109,16 @@ function createSafeMarkdownEngine() {
 }
 
 const mdEngine = createSafeMarkdownEngine();
+const MARKDOWN_RENDER_CACHE_MAX = 500;
+const markdownRenderCache = new Map();
+
+export function clearMarkdownRenderCache() {
+  markdownRenderCache.clear();
+}
+
+export function getMarkdownRenderCacheSize() {
+  return markdownRenderCache.size;
+}
 
 /**
  * Fix CJK bold edge cases where CommonMark strict flanking rules fail next to CJK punctuation,
@@ -133,11 +143,34 @@ export function normalizeMarkdownForCjk(raw) {
 export function renderSafeMarkdown(raw, { knownMentionNames = [], selfMentionNames = [], disableMentions = false } = {}) {
   const text = String(raw || '').trim();
   if (!text) return '';
-  return mdEngine.render(normalizeMarkdownForCjk(text), {
+
+  const hasMentionTrigger = !disableMentions && (text.includes('@') || text.includes('＠'));
+  const cacheKey = hasMentionTrigger
+    ? `m\u0000${knownMentionNames.join('\u0001')}\u0000${selfMentionNames.join('\u0001')}\u0000${text}`
+    : `p\u0000${text}`;
+
+  if (markdownRenderCache.has(cacheKey)) {
+    const cached = markdownRenderCache.get(cacheKey);
+    // Refresh recency for LRU eviction
+    markdownRenderCache.delete(cacheKey);
+    markdownRenderCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const html = mdEngine.render(normalizeMarkdownForCjk(text), {
     knownMentionNames,
     selfMentionNames,
     disableMentions
   });
+
+  if (markdownRenderCache.size >= MARKDOWN_RENDER_CACHE_MAX) {
+    const oldestKey = markdownRenderCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      markdownRenderCache.delete(oldestKey);
+    }
+  }
+  markdownRenderCache.set(cacheKey, html);
+  return html;
 }
 
 export function stripMarkdownToPreview(raw) {

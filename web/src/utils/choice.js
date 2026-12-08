@@ -92,9 +92,27 @@ export function parseChoiceJson(jsonText) {
   }
 }
 
+const CHOICE_SEGMENTS_CACHE_MAX = 500;
+const choiceSegmentsCache = new Map();
+
+export function clearChoiceSegmentsCache() {
+  choiceSegmentsCache.clear();
+}
+
+export function getChoiceSegmentsCacheSize() {
+  return choiceSegmentsCache.size;
+}
+
 export function parseMessageChoiceSegments(rawContent) {
   const normalized = String(rawContent || '').replace(/\r\n?/g, '\n');
   if (!normalized.trim()) return [];
+
+  if (choiceSegmentsCache.has(normalized)) {
+    const cached = choiceSegmentsCache.get(normalized);
+    choiceSegmentsCache.delete(normalized);
+    choiceSegmentsCache.set(normalized, cached);
+    return cached;
+  }
 
   const segments = [];
   let cursor = 0;
@@ -139,10 +157,16 @@ export function parseMessageChoiceSegments(rawContent) {
   const tail = normalized.slice(cursor);
   pushMarkdown(tail);
 
-  if (segments.length === 0) {
-    return [{ type: 'markdown', content: normalized.trim() }];
+  const result = segments.length === 0 ? [{ type: 'markdown', content: normalized.trim() }] : segments;
+
+  if (choiceSegmentsCache.size >= CHOICE_SEGMENTS_CACHE_MAX) {
+    const oldestKey = choiceSegmentsCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      choiceSegmentsCache.delete(oldestKey);
+    }
   }
-  return segments;
+  choiceSegmentsCache.set(normalized, result);
+  return result;
 }
 
 export function hasChoiceBlocks(rawContent) {

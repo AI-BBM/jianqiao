@@ -61,7 +61,15 @@ const props = defineProps({
   sseStatus: { type: String, default: 'connected' }
 });
 
-const emit = defineEmits(['back', 'load-more', 'send-text', 'upload-file', 'open-settings', 'open-room-info']);
+const emit = defineEmits([
+  'back',
+  'load-more',
+  'send-text',
+  'upload-file',
+  'open-settings',
+  'open-room-info',
+  'notify'
+]);
 
 const listRef = ref(null);
 const contentWrapRef = ref(null);
@@ -82,6 +90,10 @@ const scrollState = ref(scrollCtrl.getState());
 const pinnedToBottom = computed(() => scrollState.value.pinnedToBottom);
 const expandedNoticeKeys = ref(new Set());
 const lightboxState = ref(null);
+const failedCachedImageKeys = ref(new Set());
+const cachedFileStatusMap = ref({});
+const busyFileActionMap = ref({});
+const checkedFileStatusKeys = new Set();
 
 // Scroll geometry & lifecycle guards (prevents layout shifts from falsely unpinning)
 let lastClientHeight = 0;
@@ -179,6 +191,122 @@ function isVideoAttachment(msg) {
 
 function attachmentSrc(msg, download = false) {
   return buildAttachmentUrl(props.room?.token, msg?.attachment_id, download);
+}
+
+function makeAttachmentKey(roomToken, attachmentId) {
+  const tok = String(roomToken || '').trim();
+  const id = String(attachmentId || '').trim();
+  return tok && id ? `${tok}:${id}` : '';
+}
+
+function isDesktopMediaCacheAvailable() {
+  return typeof window !== 'undefined' && Boolean(window.jianqiaoDesktop?.mediaCacheEnabled);
+}
+
+function imageAttachmentSrc(msg) {
+  const roomToken = props.room?.token;
+  const attachmentId = msg?.attachment_id;
+  const fallback = buildAttachmentUrl(roomToken, attachmentId, false);
+  if (!roomToken || !attachmentId) return fallback;
+  const key = makeAttachmentKey(roomToken, attachmentId);
+  if (failedCachedImageKeys.value.has(key)) return fallback;
+  if (isDesktopMediaCacheAvailable() && typeof window.jianqiaoDesktop?.getCachedImageUrl === 'function') {
+    const cachedUrl = window.jianqiaoDesktop.getCachedImageUrl(roomToken, attachmentId);
+    if (cachedUrl) return cachedUrl;
+  }
+  return fallback;
+}
+
+function handleImageLoadError(msg) {
+  const key = makeAttachmentKey(props.room?.token, msg?.attachment_id);
+  if (!key || failedCachedImageKeys.value.has(key)) return;
+  if (!isDesktopMediaCacheAvailable()) return;
+  const next = new Set(failedCachedImageKeys.value);
+  next.add(key);
+  failedCachedImageKeys.value = next;
+}
+
+function isFileAttachment(msg) {
+  return Boolean(msg?.attachment_id) && !isImageAttachment(msg) && !isVideoAttachment(msg);
+}
+
+function isFileCachedLocally(msg) {
+  const key = makeAttachmentKey(props.room?.token, msg?.attachment_id);
+  return Boolean(key && cachedFileStatusMap.value[key]);
+}
+
+function isFileActionBusy(msg) {
+  const key = makeAttachmentKey(props.room?.token, msg?.attachment_id);
+  return Boolean(key && busyFileActionMap.value[key]);
+}
+
+function refreshVisibleFileCacheBadges(list) {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.jianqiaoDesktop?.getCachedFileStatus !== 'function'
+  ) {
+    return;
+  }
+  const roomToken = String(props.room?.token || '').trim();
+  if (!roomToken || !Array.isArray(list) || list.length === 0) return;
+
+  // Pure local disk stat check ONLY — strictly zero network requests or prefetching
+  for (const msg of list) {
+    if (!isFileAttachment(msg)) continue;
+    const attachmentId = String(msg.attachment_id || '').trim();
+    const key = makeAttachmentKey(roomToken, attachmentId);
+    if (!key || checkedFileStatusKeys.has(key)) continue;
+    checkedFileStatusKeys.add(key);
+    window.jianqiaoDesktop
+      .getCachedFileStatus({ roomToken, attachmentId })
+      .then((res) => {
+        if (res && res.cached) {
+          cachedFileStatusMap.value = { ...cachedFileStatusMap.value, [key]: true };
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+async function handleFileActionClick(msg, mode, ev) {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.jianqiaoDesktop?.openOrDownloadAttachment !== 'function'
+  ) {
+    // Normal web browser: preserve default <a href> behavior unchanged
+    return;
+  }
+  ev?.preventDefault?.();
+  const roomToken = String(props.room?.token || '').trim();
+  const attachmentId = String(msg?.attachment_id || '').trim();
+  const key = makeAttachmentKey(roomToken, attachmentId);
+  if (!key || busyFileActionMap.value[key]) return;
+
+  busyFileActionMap.value = { ...busyFileActionMap.value, [key]: mode };
+  try {
+    const res = await window.jianqiaoDesktop.openOrDownloadAttachment({
+      roomToken,
+      attachmentId,
+      fileName: msg?.attachment_name || 'file',
+      mode
+    });
+    if (res && res.cached) {
+      cachedFileStatusMap.value = { ...cachedFileStatusMap.value, [key]: true };
+    }
+    if (res && res.ok) {
+      if (mode === 'download' && !res.canceled) {
+        emit('notify', res.fromCache ? '已从本地缓存保存文件' : '文件已保存并缓存到本地');
+      }
+    } else if (res && !res.canceled) {
+      emit('notify', res.error || (mode === 'preview' ? '打开文件失败' : '下载文件失败'));
+    }
+  } catch (err) {
+    emit('notify', err?.message || (mode === 'preview' ? '打开文件失败' : '下载文件失败'));
+  } finally {
+    const nextBusy = { ...busyFileActionMap.value };
+    delete nextBusy[key];
+    busyFileActionMap.value = nextBusy;
+  }
 }
 
 function getFileExt(name) {
@@ -990,6 +1118,14 @@ watch(
 );
 
 watch(
+  () => [props.room?.token, props.messages],
+  ([_tok, list]) => {
+    refreshVisibleFileCacheBadges(list);
+  },
+  { immediate: true }
+);
+
+watch(
   () => props.room?.token,
   () => {
     expandedNoticeKeys.value = new Set();
@@ -1338,14 +1474,16 @@ defineExpose({
                 <template v-if="msg.attachment_id">
                   <img
                     v-if="isImageAttachment(msg)"
-                    :src="attachmentSrc(msg, false)"
+                    :src="imageAttachmentSrc(msg)"
                     :alt="msg.attachment_name || '图片'"
                     class="msg-img"
                     loading="lazy"
                     @load="onImageLoaded"
+                    @error="handleImageLoadError(msg)"
                     @click="
                       lightboxState = {
-                        src: attachmentSrc(msg, false),
+                        src: imageAttachmentSrc(msg),
+                        fallbackSrc: attachmentSrc(msg, false),
                         downloadUrl: attachmentSrc(msg, true),
                         fileName: msg.attachment_name || 'image.png'
                       }
@@ -1368,7 +1506,8 @@ defineExpose({
                       <div class="file-card-meta">
                         <div class="file-card-name">{{ msg.attachment_name || '附件文件' }}</div>
                         <div class="file-card-size">
-                          {{ formatFileSize(msg.attachment_size) || '文件附件' }}
+                          <span>{{ formatFileSize(msg.attachment_size) || '文件附件' }}</span>
+                          <span v-if="isFileCachedLocally(msg)" class="file-cached-badge">已缓存</span>
                         </div>
                       </div>
                     </div>
@@ -1378,8 +1517,10 @@ defineExpose({
                         target="_blank"
                         rel="noopener noreferrer"
                         class="file-action-btn"
+                        :class="{ 'is-busy': isFileActionBusy(msg) }"
+                        @click="handleFileActionClick(msg, 'preview', $event)"
                       >
-                        预览
+                        {{ isFileActionBusy(msg) ? '处理中…' : '预览' }}
                       </a>
                       <a
                         :href="attachmentSrc(msg, true)"
@@ -1387,8 +1528,10 @@ defineExpose({
                         target="_blank"
                         rel="noopener noreferrer"
                         class="file-action-btn primary"
+                        :class="{ 'is-busy': isFileActionBusy(msg) }"
+                        @click="handleFileActionClick(msg, 'download', $event)"
                       >
-                        下载
+                        {{ isFileActionBusy(msg) ? '处理中…' : '下载' }}
                       </a>
                     </div>
                   </div>
@@ -1641,6 +1784,7 @@ defineExpose({
       <ImageLightbox
         v-if="lightboxState"
         :src="lightboxState.src"
+        :fallback-src="lightboxState.fallbackSrc || ''"
         :download-url="lightboxState.downloadUrl"
         :file-name="lightboxState.fileName"
         @close="lightboxState = null"
