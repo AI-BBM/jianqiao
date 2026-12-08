@@ -2,11 +2,13 @@ package cn.aibbm.jianqiao
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.lang.reflect.Modifier
 import java.nio.file.Files
 import java.util.Calendar
 import java.util.TimeZone
@@ -264,6 +266,47 @@ class MediaPickerHelperTest {
         assertEquals(
             "无法读取所选图片，请重新选择",
             MediaPickerHelper.formatBatchSkipNotice(2, 0)
+        )
+    }
+
+    @Test
+    fun activityRequestCodes_mainActivityAndAppUpdaterHaveZeroCollisions() {
+        val namedCodes = listOf(
+            "MainActivity.REQ_PICK_FILE" to MainActivity.REQ_PICK_FILE,
+            "MainActivity.REQ_NOTIF_PERMISSION" to MainActivity.REQ_NOTIF_PERMISSION,
+            "AppUpdater.REQ_UNKNOWN_APP_SOURCES" to AppUpdater.REQ_UNKNOWN_APP_SOURCES,
+            "MainActivity.REQ_CAMERA_CAPTURE" to MainActivity.REQ_CAMERA_CAPTURE,
+            "MainActivity.REQ_CAMERA_PERMISSION" to MainActivity.REQ_CAMERA_PERMISSION,
+            "MainActivity.REQ_PICK_IMAGE_MULTI" to MainActivity.REQ_PICK_IMAGE_MULTI
+        )
+        assertEquals(1006, MainActivity.REQ_PICK_IMAGE_MULTI)
+        assertNotEquals(
+            "REQ_PICK_IMAGE_MULTI must not collide with AppUpdater.REQ_UNKNOWN_APP_SOURCES",
+            AppUpdater.REQ_UNKNOWN_APP_SOURCES,
+            MainActivity.REQ_PICK_IMAGE_MULTI
+        )
+        assertEquals(
+            "Expected all named MainActivity & AppUpdater REQ_* codes to be pairwise distinct: $namedCodes",
+            namedCodes.size,
+            namedCodes.map { it.second }.toSet().size
+        )
+
+        // Reflection guard: ensure any future REQ_* static int constants added to MainActivity or AppUpdater also stay unique
+        val reflected = mutableListOf<Pair<String, Int>>()
+        for (clazz in listOf(MainActivity::class.java, AppUpdater::class.java)) {
+            for (field in clazz.declaredFields) {
+                val mods = field.modifiers
+                if (Modifier.isStatic(mods) && field.type == Int::class.javaPrimitiveType && field.name.startsWith("REQ_")) {
+                    field.isAccessible = true
+                    reflected.add("${clazz.simpleName}.${field.name}" to field.getInt(null))
+                }
+            }
+        }
+        assertTrue("Expected at least 6 REQ_* constants across MainActivity & AppUpdater, got $reflected", reflected.size >= 6)
+        assertEquals(
+            "Duplicate REQ_* request code detected across MainActivity & AppUpdater: $reflected",
+            reflected.size,
+            reflected.map { it.second }.toSet().size
         )
     }
 }
