@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue';
 import { resolveSenderAvatar } from '../utils/avatar.js';
+import { isDesktopClient, resolveNotificationSettingsStatus } from '../utils/notifications.js';
 
 const props = defineProps({
   auth: { type: Object, required: true },
@@ -44,18 +45,13 @@ const avatarMeta = computed(() =>
   resolveSenderAvatar(displayName.value, props.auth.isAdmin ? 'staff' : 'customer', true)
 );
 
-const notifyStatus = computed(() => {
-  if (typeof Notification === 'undefined') {
-    return { text: '不支持', active: false, sub: '当前浏览器暂不支持系统消息推送' };
-  }
-  if (props.notificationPermission === 'granted') {
-    return { text: '已开启', active: true, sub: '系统弹窗消息通知已开启' };
-  }
-  if (props.notificationPermission === 'denied') {
-    return { text: '权限已关闭', active: false, sub: '请在浏览器地址栏或系统设置中允许通知' };
-  }
-  return { text: '未开启', active: false, sub: '锁屏与后台实时接收新消息提醒' };
-});
+const notifyStatus = computed(() =>
+  resolveNotificationSettingsStatus({
+    isDesktop: isDesktopClient(),
+    notificationSupported: typeof Notification !== 'undefined',
+    permission: props.notificationPermission
+  })
+);
 
 const versionLabel = computed(() => {
   if (typeof window !== 'undefined' && window.jianqiaoDesktop) {
@@ -285,7 +281,7 @@ const versionLabel = computed(() => {
         >
           <div class="settings-row-main">
             <div class="settings-row-title">下载 Windows 桌面版</div>
-            <div class="settings-row-sub">托盘常驻、系统弹窗提醒与自动升级</div>
+            <div class="settings-row-sub">托盘常驻、图标闪动提醒与自动升级</div>
           </div>
           <span class="settings-chevron" aria-hidden="true">›</span>
         </a>

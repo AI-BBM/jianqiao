@@ -24,6 +24,7 @@ import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
 import { resolveDesktopWindowMode } from '../utils/clipboard.js';
+import { dispatchIncomingNotification, isDesktopClient } from '../utils/notifications.js';
 import { stripMarkdownToPreview } from '../utils/markdown.js';
 import {
   computeTotalUnread,
@@ -349,6 +350,10 @@ function playGentleChime() {
 }
 
 async function requestNotificationPermission() {
+  if (isDesktopClient()) {
+    showToast('桌面端已启用托盘与任务栏图标闪动提醒（不弹右下角窗口）');
+    return;
+  }
   if (typeof Notification === 'undefined') {
     showToast('当前浏览器暂不支持系统推送通知');
     return;
@@ -377,6 +382,12 @@ function handleCheckUpdate() {
   showToast('当前已是最新 Web 端版本');
 }
 
+function clearDesktopIncomingAlert() {
+  try {
+    window.jianqiaoDesktop?.clearIncomingAlert?.();
+  } catch {}
+}
+
 function maybeNotifyIncoming(msg, targetToken) {
   if (isSystemNotice(msg)) return;
   const isDocFocused =
@@ -386,24 +397,27 @@ function maybeNotifyIncoming(msg, targetToken) {
   if (viewingThisRoom) return;
 
   playGentleChime();
-  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
 
   const title = msg.sender_name || '舰桥新消息';
   const body =
     stripMarkdownToPreview(msg.content || '') ||
     (msg.attachment_name ? `[附件] ${msg.attachment_name}` : '收到新消息');
-  try {
-    const n = new Notification(title, { body: truncateUnicodeSafe(body, 120), icon: '/logo.png' });
-    n.onclick = () => {
+
+  dispatchIncomingNotification({
+    title,
+    body: truncateUnicodeSafe(body, 120),
+    icon: '/logo.png',
+    roomToken: targetToken,
+    unreadCount: unreadSummary.value.total,
+    onNotificationClick: () => {
       try {
         window.focus();
       } catch {}
       if (targetToken) {
         openRoom(targetToken);
       }
-      n.close();
-    };
-  } catch {}
+    }
+  });
 }
 
 const sseManager = createSseManager({
@@ -1025,6 +1039,19 @@ function onWindowResize() {
   syncNavState(viewNav.setDesktop(isDesktopViewport(viewportWidth.value)));
 }
 
+function onWindowFocus() {
+  clearDesktopIncomingAlert();
+}
+
+watch(
+  () => unreadSummary.value.total,
+  (total) => {
+    if (total === 0) {
+      clearDesktopIncomingAlert();
+    }
+  }
+);
+
 function onSystemThemeChange() {
   if (themePreference.value === 'system') {
     applyThemePreference('system', false);
@@ -1062,6 +1089,7 @@ onMounted(() => {
   } catch {}
   applyThemePreference(savedTheme, false);
   window.addEventListener('resize', onWindowResize);
+  window.addEventListener('focus', onWindowFocus);
   if (typeof window.jianqiaoDesktop?.onScreenshotCopied === 'function') {
     unsubscribeScreenshotCopied = window.jianqiaoDesktop.onScreenshotCopied(() => {
       if (auth.value.authenticated && activeRoomToken.value) {
@@ -1077,6 +1105,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize);
+  window.removeEventListener('focus', onWindowFocus);
   if (typeof unsubscribeScreenshotCopied === 'function') {
     unsubscribeScreenshotCopied();
     unsubscribeScreenshotCopied = null;

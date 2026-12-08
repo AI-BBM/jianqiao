@@ -31,7 +31,7 @@ const screenshotUtils = require('./screenshot-utils');
 const mediaCacheMod = require('./media-cache');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.12';
+const APP_VERSION = pkg.version || '2.5.13';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -157,7 +157,19 @@ if (!gotSingleInstanceLock) {
     return configMod.buildAppUrl(appConfig.serverUrl, configMod.DEFAULT_APP_PATH);
   }
 
+  function clearIncomingAlerts() {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.flashFrame(false);
+      } catch {}
+    }
+    if (trayController && typeof trayController.stopFlashing === 'function') {
+      trayController.stopFlashing();
+    }
+  }
+
   function showAndFocusMainWindow() {
+    clearIncomingAlerts();
     if (!mainWindow || mainWindow.isDestroyed()) {
       createMainWindow();
       return;
@@ -169,7 +181,7 @@ if (!gotSingleInstanceLock) {
       mainWindow.show();
     }
     mainWindow.focus();
-    mainWindow.flashFrame(false);
+    clearIncomingAlerts();
   }
 
   function applyAutoStartSetting(enabled) {
@@ -335,31 +347,38 @@ if (!gotSingleInstanceLock) {
     if (verdict.action !== 'allow' || currentUrl === 'about:blank') {
       return;
     }
+    // Suppress Windows bottom-right OS Toast completely and route to tray + taskbar flashing
     const hookScript = `
       (function () {
-        if (window.__jianqiaoNotifHooked || typeof window.Notification !== 'function' || !window.jianqiaoDesktop) {
+        if (window.__jianqiaoNotifHooked || !window.jianqiaoDesktop) {
           return;
         }
         window.__jianqiaoNotifHooked = true;
-        const NativeNotification = window.Notification;
-        function WrappedNotification(title, options) {
-          const instance = new NativeNotification(title, options);
-          try { window.jianqiaoDesktop.notifyIncoming(); } catch (_) {}
-          try {
-            instance.addEventListener('click', function () {
-              try { window.jianqiaoDesktop.notifyClick(); } catch (_) {}
-            });
-          } catch (_) {}
-          return instance;
+        function DesktopFlashNotification(title, options) {
+          this.title = String(title || '');
+          this.body = options && options.body ? String(options.body) : '';
+          this.icon = options && options.icon ? String(options.icon) : '';
+          this.onclick = null;
+          this.onclose = null;
+          this.onerror = null;
+          this.onshow = null;
+          try { window.jianqiaoDesktop.notifyIncoming({ title: this.title }); } catch (_) {}
         }
-        WrappedNotification.prototype = NativeNotification.prototype;
-        Object.defineProperty(WrappedNotification, 'permission', {
-          get: function () { return NativeNotification.permission; }
+        DesktopFlashNotification.prototype.close = function () {};
+        DesktopFlashNotification.prototype.addEventListener = function () {};
+        DesktopFlashNotification.prototype.removeEventListener = function () {};
+        DesktopFlashNotification.prototype.dispatchEvent = function () { return true; };
+        Object.defineProperty(DesktopFlashNotification, 'permission', {
+          configurable: true,
+          get: function () { return 'granted'; }
         });
-        WrappedNotification.requestPermission = function () {
-          return NativeNotification.requestPermission.apply(NativeNotification, arguments);
+        DesktopFlashNotification.requestPermission = function (cb) {
+          if (typeof cb === 'function') {
+            try { cb('granted'); } catch (_) {}
+          }
+          return Promise.resolve('granted');
         };
-        window.Notification = WrappedNotification;
+        window.Notification = DesktopFlashNotification;
       })();
     `;
     win.webContents.executeJavaScript(hookScript, true).catch(() => {});
@@ -629,9 +648,7 @@ if (!gotSingleInstanceLock) {
     }, 3000);
 
     mainWindow.on('focus', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.flashFrame(false);
-      }
+      clearIncomingAlerts();
     });
 
     mainWindow.on('close', (event) => {
@@ -844,6 +861,7 @@ if (!gotSingleInstanceLock) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    clearIncomingAlerts();
     if (updateTimer) {
       clearInterval(updateTimer);
       updateTimer = null;
@@ -854,17 +872,34 @@ if (!gotSingleInstanceLock) {
     try {
       globalShortcut.unregisterAll();
     } catch {}
+    if (trayController && typeof trayController.dispose === 'function') {
+      trayController.dispose();
+      trayController = null;
+    }
     if (screenshotController) {
       screenshotController.dispose();
       screenshotController = null;
     }
   });
 
-  ipcMain.on('jianqiao:notify-incoming', (event) => {
+  ipcMain.on('jianqiao:notify-incoming', (event, payload) => {
     if (!isTrustedMainSender(event)) return;
-    if (!mainWindow.isFocused() || mainWindow.isMinimized() || !mainWindow.isVisible()) {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const needsAttention = !mainWindow.isFocused() || mainWindow.isMinimized() || !mainWindow.isVisible();
+    if (!needsAttention) return;
+    if (trayController && typeof trayController.startFlashing === 'function') {
+      const unreadCount = Number(payload && typeof payload === 'object' ? payload.unreadCount : 0);
+      const tooltip = unreadCount > 0 ? `舰桥 - 有 ${unreadCount} 条未读消息` : '舰桥 - 有新消息';
+      trayController.startFlashing({ tooltip });
+    }
+    if (mainWindow.isVisible()) {
       mainWindow.flashFrame(true);
     }
+  });
+
+  ipcMain.on('jianqiao:clear-incoming', (event) => {
+    if (!isTrustedMainSender(event)) return;
+    clearIncomingAlerts();
   });
 
   ipcMain.on('jianqiao:notify-click', (event) => {

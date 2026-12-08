@@ -108,3 +108,117 @@ test('tray menu template includes screenshot entry, conflict hint, required Chin
   assert.equal(tray.shouldHideInsteadOfQuit({ isQuitting: false }), true);
   assert.equal(tray.shouldHideInsteadOfQuit({ isQuitting: true }), false);
 });
+
+test('tray flashing alternates normal icon with genuine 16x16 transparent PNG, is idempotent, and cleans up cleanly', async () => {
+  // Verify genuine 16x16 RGBA PNG signature and IHDR dimensions
+  const png = tray.TRANSPARENT_16X16_PNG;
+  assert.ok(Buffer.isBuffer(png));
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(png.subarray(12, 16).toString('ascii'), 'IHDR');
+  assert.equal(png.readUInt32BE(16), 16);
+  assert.equal(png.readUInt32BE(20), 16);
+  assert.equal(png[24], 8); // bit depth 8
+  assert.equal(png[25], 6); // RGBA color type
+  assert.equal(tray.FLASH_INTERVAL_MS, 450);
+
+  const normalImg = { kind: 'normal' };
+  const blankImg = { kind: 'blank' };
+  const setImageCalls = [];
+  const tooltipCalls = [];
+
+  class FakeTray {
+    constructor(img) {
+      this.initialImg = img;
+      this.listeners = new Map();
+    }
+    setToolTip(tip) {
+      tooltipCalls.push(tip);
+    }
+    setContextMenu() {}
+    setImage(img) {
+      setImageCalls.push(img);
+    }
+    on(ev, fn) {
+      this.listeners.set(ev, fn);
+    }
+  }
+
+  let blankBufReceived = null;
+  const ctrl = tray.createAppTray({
+    Tray: FakeTray,
+    Menu: { buildFromTemplate: (t) => t },
+    nativeImage: {
+      createFromPath: () => normalImg,
+      createFromBuffer: (buf) => {
+        blankBufReceived = buf;
+        return blankImg;
+      }
+    },
+    iconPath: 'assets/jianqiao.ico',
+    version: '2.5.13',
+    autoStart: false,
+    handlers: {},
+    flashIntervalMs: 25
+  });
+
+  try {
+    assert.equal(blankBufReceived, tray.TRANSPARENT_16X16_PNG);
+    assert.equal(ctrl.isFlashing(), false);
+    assert.equal(tooltipCalls[tooltipCalls.length - 1], '舰桥 (Jianqiao Desktop) v2.5.13');
+
+    // Start flashing: immediate blank frame + alternating ticks
+    assert.equal(ctrl.startFlashing({ tooltip: '舰桥 - 有 1 条未读消息' }), true);
+    assert.equal(ctrl.isFlashing(), true);
+    assert.equal(tooltipCalls[tooltipCalls.length - 1], '舰桥 - 有 1 条未读消息');
+    assert.equal(setImageCalls[0], blankImg);
+
+    // Calling startFlashing again is strictly idempotent (updates tooltip, does NOT stack timers)
+    const countBeforeRepeat = setImageCalls.length;
+    assert.equal(ctrl.startFlashing({ tooltip: '舰桥 - 有 2 条未读消息' }), true);
+    assert.equal(ctrl.isFlashing(), true);
+    assert.equal(tooltipCalls[tooltipCalls.length - 1], '舰桥 - 有 2 条未读消息');
+    assert.equal(setImageCalls.length, countBeforeRepeat);
+
+    // Wait for >= 2 alternation ticks to verify normal <-> blank toggling
+    await new Promise((r) => setTimeout(r, 95));
+    assert.ok(setImageCalls.includes(blankImg));
+    assert.ok(setImageCalls.includes(normalImg));
+
+    // Stop flashing restores normal icon and default tooltip, and halts all ticks
+    ctrl.stopFlashing();
+    assert.equal(ctrl.isFlashing(), false);
+    assert.equal(setImageCalls[setImageCalls.length - 1], normalImg);
+    assert.equal(tooltipCalls[tooltipCalls.length - 1], '舰桥 (Jianqiao Desktop) v2.5.13');
+
+    const countAfterStop = setImageCalls.length;
+    await new Promise((r) => setTimeout(r, 70));
+    assert.equal(setImageCalls.length, countAfterStop);
+
+    // Dispose stops active flashing and prevents re-starting
+    ctrl.startFlashing();
+    assert.equal(ctrl.isFlashing(), true);
+    ctrl.dispose();
+    assert.equal(ctrl.isFlashing(), false);
+    assert.equal(ctrl.startFlashing(), false);
+    assert.equal(ctrl.isFlashing(), false);
+  } finally {
+    ctrl.dispose();
+  }
+});
+
+test('main.js blocks OS Toast notifications, wires tray flash + clear-incoming IPC, and bumps v2.5.13', () => {
+  const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
+
+  // Must NEVER instantiate NativeNotification inside installNotificationBridge (zero OS Toast)
+  assert.doesNotMatch(mainSrc, /new\s+NativeNotification\s*\(/);
+  assert.match(mainSrc, /trayController\.startFlashing\(/);
+  assert.match(mainSrc, /trayController\.stopFlashing\(/);
+  assert.match(mainSrc, /trayController\.dispose\(/);
+  assert.match(mainSrc, /jianqiao:clear-incoming/);
+  assert.match(mainSrc, /2\.5\.13/);
+
+  assert.match(preloadSrc, /clearIncomingAlert/);
+  assert.match(preloadSrc, /jianqiao:clear-incoming/);
+  assert.match(preloadSrc, /2\.5\.13/);
+});

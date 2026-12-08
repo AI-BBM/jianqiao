@@ -1,5 +1,12 @@
 'use strict';
 
+const FLASH_INTERVAL_MS = 450;
+// Verified 16x16 RGBA fully transparent PNG for reliable Windows Shell_NotifyIcon tray flashing
+const TRANSPARENT_16X16_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAEklEQVR4nGNgGAWjYBSMAggAAAQQAAFVN1rQAAAAAElFTkSuQmCC',
+  'base64'
+);
+
 function shouldHideInsteadOfQuit({ isQuitting }) {
   return !Boolean(isQuitting);
 }
@@ -68,15 +75,84 @@ function createAppTray({
   autoStart,
   screenshotShortcut = 'Alt+A',
   shortcutRegistered = true,
-  handlers
+  handlers,
+  flashIntervalMs = FLASH_INTERVAL_MS
 }) {
-  const image = nativeImage.createFromPath(iconPath);
-  const tray = new Tray(image);
-  tray.setToolTip(`舰桥 (Jianqiao Desktop) v${version}`);
+  const normalImage = nativeImage.createFromPath(iconPath);
+  const blankImage =
+    typeof nativeImage.createFromBuffer === 'function'
+      ? nativeImage.createFromBuffer(TRANSPARENT_16X16_PNG)
+      : nativeImage.createEmpty();
+  const defaultTooltip = `舰桥 (Jianqiao Desktop) v${version}`;
+  const tray = new Tray(normalImage);
+  tray.setToolTip(defaultTooltip);
 
   let currentAutoStart = Boolean(autoStart);
   let currentShortcut = screenshotShortcut;
   let currentShortcutRegistered = shortcutRegistered !== false;
+  let flashTimer = null;
+  let flashShowingBlank = false;
+  let disposed = false;
+
+  const isTrayDestroyed = () => Boolean(typeof tray.isDestroyed === 'function' && tray.isDestroyed());
+
+  const safeSetImage = (img) => {
+    if (isTrayDestroyed()) return;
+    try {
+      tray.setImage(img);
+    } catch {}
+  };
+
+  const safeSetToolTip = (tip) => {
+    if (isTrayDestroyed()) return;
+    try {
+      tray.setToolTip(tip);
+    } catch {}
+  };
+
+  const stopFlashing = () => {
+    if (flashTimer !== null) {
+      clearInterval(flashTimer);
+      flashTimer = null;
+    }
+    flashShowingBlank = false;
+    safeSetImage(normalImage);
+    safeSetToolTip(defaultTooltip);
+  };
+
+  const startFlashing = ({ tooltip } = {}) => {
+    if (disposed || isTrayDestroyed()) return false;
+    const nextTooltip = String(tooltip || '').trim() || '舰桥 - 有新消息';
+    safeSetToolTip(nextTooltip);
+
+    // Idempotent guard: never stack duplicate timers when already flashing
+    if (flashTimer !== null) {
+      return true;
+    }
+
+    flashShowingBlank = true;
+    safeSetImage(blankImage);
+    const interval = Math.max(10, Number(flashIntervalMs) || FLASH_INTERVAL_MS);
+    flashTimer = setInterval(() => {
+      if (disposed || isTrayDestroyed()) {
+        stopFlashing();
+        return;
+      }
+      flashShowingBlank = !flashShowingBlank;
+      safeSetImage(flashShowingBlank ? blankImage : normalImage);
+    }, interval);
+    if (typeof flashTimer.unref === 'function') {
+      flashTimer.unref();
+    }
+    return true;
+  };
+
+  const isFlashing = () => flashTimer !== null;
+
+  const dispose = () => {
+    disposed = true;
+    stopFlashing();
+  };
 
   const updateMenu = (nextAutoStart, extraOpts) => {
     if (nextAutoStart !== undefined) {
@@ -103,6 +179,7 @@ function createAppTray({
   updateMenu(currentAutoStart);
 
   const showHandler = () => {
+    stopFlashing();
     if (handlers && typeof handlers.onShow === 'function') {
       handlers.onShow();
     }
@@ -112,11 +189,17 @@ function createAppTray({
 
   return {
     tray,
-    updateMenu
+    updateMenu,
+    startFlashing,
+    stopFlashing,
+    isFlashing,
+    dispose
   };
 }
 
 module.exports = {
+  FLASH_INTERVAL_MS,
+  TRANSPARENT_16X16_PNG,
   shouldHideInsteadOfQuit,
   buildTrayMenuTemplate,
   createAppTray
