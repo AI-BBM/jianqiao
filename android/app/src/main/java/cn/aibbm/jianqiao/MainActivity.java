@@ -44,11 +44,13 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity implements ForegroundSseClient.Listener {
-    private static final int REQ_PICK_FILE = 1001;
-    private static final int REQ_NOTIF_PERMISSION = 1002;
-    private static final int REQ_PICK_IMAGE_MULTI = 1003;
-    private static final int REQ_CAMERA_CAPTURE = 1004;
-    private static final int REQ_CAMERA_PERMISSION = 1005;
+    // Request codes shared with MainActivity.onActivityResult / onRequestPermissionsResult.
+    // NOTE: 1003 is reserved by AppUpdater.REQ_UNKNOWN_APP_SOURCES — keep all REQ_* codes strictly unique.
+    static final int REQ_PICK_FILE = 1001;
+    static final int REQ_NOTIF_PERMISSION = 1002;
+    static final int REQ_CAMERA_CAPTURE = 1004;
+    static final int REQ_CAMERA_PERMISSION = 1005;
+    static final int REQ_PICK_IMAGE_MULTI = 1006;
     private static final String STATE_PENDING_CAMERA_PATH = "state_pending_camera_path";
     private static final String STATE_PENDING_CAMERA_ROOM = "state_pending_camera_room";
     private static final long AUTO_UPDATE_INTERVAL_MS = 30L * 60L * 1000L;
@@ -2484,7 +2486,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             return;
         }
         if (requestCode == REQ_PICK_IMAGE_MULTI) {
-            if (resultCode == RESULT_OK && data != null) {
+            if (resultCode == RESULT_OK) {
                 MediaPickerHelper.PickedAndroidUriResult picked = MediaPickerHelper.extractUrisFromResultIntent(
                         data,
                         ChatComposerState.MAX_MULTI_PICK_COUNT
@@ -2498,6 +2500,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 }
                 if (!picked.getUris().isEmpty()) {
                     uploadAttachmentUrisBatch(picked.getUris());
+                } else {
+                    Toast.makeText(this, "未获取到所选图片，请重试", Toast.LENGTH_SHORT).show();
                 }
             }
             return;
