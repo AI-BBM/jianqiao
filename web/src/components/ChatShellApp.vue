@@ -1064,9 +1064,17 @@ watch(routeRoomToken, (tok) => {
   }
 });
 
+function syncChatShellViewportLock(active) {
+  if (typeof document === 'undefined') return;
+  const enabled = Boolean(active);
+  document.documentElement?.classList?.toggle('is-chat-shell', enabled);
+  document.body?.classList?.toggle('is-chat-shell', enabled);
+}
+
 watch(
   [bootstrapping, () => auth.value.authenticated],
   ([isBoot, isAuthed]) => {
+    syncChatShellViewportLock(!isBoot && Boolean(isAuthed));
     const mode = resolveDesktopWindowMode({ bootstrapping: isBoot, authenticated: isAuthed });
     try {
       window.jianqiaoDesktop?.setWindowMode?.(mode);
@@ -1104,6 +1112,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  syncChatShellViewportLock(false);
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('focus', onWindowFocus);
   if (typeof unsubscribeScreenshotCopied === 'function') {
