@@ -43,8 +43,12 @@ function attachInviteFields(payload, roomUrlOrToken) {
 }
 
 export async function fetchSessionState() {
-  // Check admin session first, then user session
-  const adminRes = await requestJson('/api/admin/me');
+  // Check admin and user sessions concurrently to eliminate extra serial RTT for regular users
+  const [adminRes, userRes] = await Promise.all([
+    requestJson('/api/admin/me').catch(() => ({ status: 0, ok: false, data: null })),
+    requestJson('/api/users/me').catch(() => ({ status: 0, ok: false, data: null }))
+  ]);
+
   if (adminRes.ok && adminRes.data && adminRes.data.authenticated) {
     return {
       authenticated: true,
@@ -61,7 +65,6 @@ export async function fetchSessionState() {
     };
   }
 
-  const userRes = await requestJson('/api/users/me');
   if (userRes.ok && userRes.data && userRes.data.authenticated) {
     const u = userRes.data.user || {};
     return {

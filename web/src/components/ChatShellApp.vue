@@ -54,8 +54,16 @@ import {
   truncateUnicodeSafe
 } from '../utils/rooms.js';
 import { extractRoomMemberCounts } from '../utils/members.js';
+import {
+  createChatLocalCache,
+  mergeMessagesById,
+  planOlderHistoryLoad,
+  resolveAccountKey
+} from '../utils/localCache.js';
 import { mergeOlderMessagesPage } from '../utils/scroll.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
+
+const chatCache = createChatLocalCache();
 
 const route = useRoute();
 const router = useRouter();
@@ -114,6 +122,7 @@ let presenceRefreshTimer = null;
 let darkMediaQuery = null;
 
 const routeRoomToken = computed(() => String(route.params?.token || '').trim());
+const accountKey = computed(() => (auth.value.authenticated ? resolveAccountKey(auth.value) : ''));
 const selfMentionNames = computed(() => buildSelfMentionNames(auth.value));
 const isDesktop = computed(() => isDesktopViewport(viewportWidth.value));
 const desktopSidebarVisible = computed(() =>
@@ -408,6 +417,9 @@ const sseManager = createSseManager({
     if (!tok) return;
 
     const viewingActive = tok === activeRoomToken.value && navState.value.view === 'chat';
+    if (accountKey.value && msg.id > 0) {
+      chatCache.appendMessage(accountKey.value, tok, msg).catch(() => {});
+    }
     if (tok === activeRoomToken.value) {
       const idx = messages.value.findIndex((m) => msg.id > 0 && m.id === msg.id);
       if (idx >= 0) {
@@ -421,9 +433,13 @@ const sseManager = createSseManager({
     }
 
     if (rooms.value.some((r) => r.token === tok)) {
-      rooms.value = applyMessageToRoomList(rooms.value, tok, msg, {
+      const nextRooms = applyMessageToRoomList(rooms.value, tok, msg, {
         isViewingActive: viewingActive
       });
+      rooms.value = nextRooms;
+      if (accountKey.value) {
+        chatCache.saveRooms(accountKey.value, nextRooms).catch(() => {});
+      }
     } else {
       refreshRoomList(false);
     }
@@ -466,9 +482,13 @@ const sseManager = createSseManager({
 
 async function refreshRoomList(showFeedback = false) {
   if (!auth.value.authenticated) return;
+  const key = accountKey.value;
   try {
     const list = await fetchRooms(auth.value.isAdmin);
     rooms.value = list;
+    if (key) {
+      chatCache.saveRooms(key, list).catch(() => {});
+    }
     if (showFeedback) showToast('会话列表已刷新');
   } catch (err) {
     if (err?.status === 401) {
@@ -483,6 +503,7 @@ async function openRoom(token, { pushRoute = true } = {}) {
   const clean = String(token || '').trim();
   if (!clean) return;
   const seq = ++roomLoadSeq;
+  const key = accountKey.value;
   if (activeRoomToken.value !== clean) {
     membersDrawerOpen.value = false;
     roomMembersData.value = null;
@@ -491,22 +512,35 @@ async function openRoom(token, { pushRoute = true } = {}) {
   }
   activeRoomToken.value = clean;
   syncNavState(viewNav.openChat(clean));
-  messages.value = [];
-  hasMore.value = false;
   loadingMore.value = false;
-  initialLoading.value = true;
+
+  // L1 memory hot-cache hit: 0ms synchronous instant display without clearing screen or spinner
+  const l1Snap = key ? chatCache.getRecentMessagesSync(key, clean, ROOM_MESSAGE_PAGE_SIZE) : null;
+  let displayedFromCache = false;
+  if (l1Snap && l1Snap.messages.length > 0) {
+    messages.value = l1Snap.messages;
+    hasMore.value = l1Snap.hasOlderLocal || l1Snap.hasMoreHistory;
+    initialLoading.value = false;
+    displayedFromCache = true;
+    nextTick(() => {
+      if (seq === roomLoadSeq && activeRoomToken.value === clean) {
+        workspaceRef.value?.resetScrollForRoom?.();
+      }
+    });
+  } else {
+    messages.value = [];
+    hasMore.value = false;
+    initialLoading.value = true;
+  }
 
   if (pushRoute && route.path !== `/r/${clean}`) {
     router.push(`/r/${clean}`).catch(() => {});
   }
 
-  try {
-    const [detail, msgRes] = await Promise.all([
-      fetchRoomDetail(clean).catch(() => null),
-      fetchRoomMessages(clean, { limit: ROOM_MESSAGE_PAGE_SIZE })
-    ]);
-    if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
-    if (detail) {
+  // Decouple room detail metadata fetch from message rendering/sync so neither blocks the other
+  fetchRoomDetail(clean)
+    .then((detail) => {
+      if (!detail || seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
       const counts = extractRoomMemberCounts(detail);
       const baseRoom = detail.room && typeof detail.room === 'object' ? detail.room : { token: clean };
       const mergedRoom = {
@@ -523,34 +557,77 @@ async function openRoom(token, { pushRoute = true } = {}) {
       activeRoomDetail.value = mergedRoom;
       const existingIdx = rooms.value.findIndex((r) => r.token === clean);
       if (existingIdx < 0) {
-        rooms.value = [mergedRoom, ...rooms.value];
+        const nextRooms = [mergedRoom, ...rooms.value];
+        rooms.value = nextRooms;
+        if (key) chatCache.saveRooms(key, nextRooms).catch(() => {});
       } else if (counts.memberCount > 0) {
         applyPresenceCounts(clean, counts);
       }
-    }
-    messages.value = msgRes.messages;
-    hasMore.value = msgRes.hasMore;
-    initialLoading.value = false;
+    })
+    .catch(() => {});
 
-    const latestId = msgRes.messages.length > 0 ? msgRes.messages[msgRes.messages.length - 1].id : 0;
+  try {
+    // L2 IndexedDB hydration when L1 missed (e.g. cold app restart or page reload)
+    if (!displayedFromCache && key) {
+      const l2Snap = await chatCache.getRecentMessages(key, clean, ROOM_MESSAGE_PAGE_SIZE);
+      if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
+      if (l2Snap && l2Snap.messages.length > 0) {
+        messages.value = l2Snap.messages;
+        hasMore.value = l2Snap.hasOlderLocal || l2Snap.hasMoreHistory;
+        initialLoading.value = false;
+        displayedFromCache = true;
+        await nextTick();
+        if (seq === roomLoadSeq && activeRoomToken.value === clean) {
+          workspaceRef.value?.resetScrollForRoom?.();
+        }
+      }
+    }
+
+    // Background incremental after_id sync (or initial full page when room has no local cache)
+    const syncRes = await chatCache.syncRoomMessages({
+      accountKey: key,
+      roomToken: clean,
+      fetchRoomMessages,
+      initialLimit: ROOM_MESSAGE_PAGE_SIZE
+    });
+    if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
+
+    if (!displayedFromCache) {
+      messages.value = syncRes.messages;
+      hasMore.value = syncRes.hasMoreHistory;
+      initialLoading.value = false;
+      await nextTick();
+      if (seq === roomLoadSeq && activeRoomToken.value === clean) {
+        workspaceRef.value?.resetScrollForRoom?.();
+      }
+    } else if (syncRes.replaced) {
+      messages.value = syncRes.messages;
+      hasMore.value = syncRes.hasMoreHistory;
+      await nextTick();
+      if (seq === roomLoadSeq && activeRoomToken.value === clean) {
+        workspaceRef.value?.resetScrollForRoom?.();
+      }
+    } else if (syncRes.addedMessages.length > 0) {
+      messages.value = mergeMessagesById(messages.value, syncRes.addedMessages);
+      hasMore.value = hasMore.value || syncRes.hasMoreHistory;
+    }
+
+    const latestId = messages.value.length > 0 ? messages.value[messages.value.length - 1].id : 0;
     const idx = rooms.value.findIndex((r) => r.token === clean);
     if (idx >= 0) {
       const copy = [...rooms.value];
       copy[idx] = { ...copy[idx], unread_count: 0 };
       rooms.value = copy;
+      if (key) chatCache.saveRooms(key, copy).catch(() => {});
     }
     if (latestId > 0) {
       markRoomRead(auth.value.isAdmin, clean, latestId).catch(() => {});
-    }
-    await nextTick();
-    if (seq === roomLoadSeq && activeRoomToken.value === clean) {
-      workspaceRef.value?.resetScrollForRoom?.();
     }
   } catch (err) {
     if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
     if (err?.status === 401) {
       handleSessionExpired();
-    } else {
+    } else if (!displayedFromCache) {
       showToast(err?.message || '加载会话失败');
     }
   } finally {
@@ -582,12 +659,42 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
   if (!oldestId) return;
   loadingMore.value = true;
   let prepended = false;
+  const key = accountKey.value;
   try {
+    // Prefer local IndexedDB/L1 older messages first before hitting the network
+    const localOlder = key
+      ? await chatCache.getOlderMessages(key, targetToken, {
+          beforeId: oldestId,
+          limit: ROOM_MESSAGE_PAGE_SIZE
+        })
+      : { messages: [], remainingOlderCount: 0, hasMoreHistory: true };
+    if (seq !== roomLoadSeq || activeRoomToken.value !== targetToken) return;
+
+    const loadSource = planOlderHistoryLoad(
+      localOlder.messages.length,
+      ROOM_MESSAGE_PAGE_SIZE,
+      localOlder.hasMoreHistory
+    );
+    if (loadSource === 'local_only') {
+      const nextHasMore = localOlder.remainingOlderCount > 0 || localOlder.hasMoreHistory;
+      const merged = mergeOlderMessagesPage(messages.value, localOlder.messages, nextHasMore);
+      if (merged.prependedCount > 0) {
+        beforePrepend?.();
+        prepended = true;
+        messages.value = merged.messages;
+      }
+      hasMore.value = merged.hasMore;
+      return;
+    }
+
     const res = await fetchRoomMessages(targetToken, {
       limit: ROOM_MESSAGE_PAGE_SIZE,
       beforeId: oldestId
     });
     if (seq !== roomLoadSeq || activeRoomToken.value !== targetToken) return;
+    if (key) {
+      chatCache.upsertMessages(key, targetToken, res.messages, { hasMoreHistory: res.hasMore }).catch(() => {});
+    }
     const merged = mergeOlderMessagesPage(messages.value, res.messages, res.hasMore);
     if (merged.prependedCount > 0) {
       beforePrepend?.();
@@ -625,14 +732,20 @@ async function handleSendText({ content, replyToId, onSuccess, onError }) {
       replyToId
     });
     if (sent && sent.id) {
+      const tok = activeRoomToken.value;
       const exists = messages.value.some((m) => m.id === sent.id);
       if (!exists) {
         messages.value = [...messages.value, sent];
       }
-      rooms.value = applyMessageToRoomList(rooms.value, activeRoomToken.value, sent, {
+      const nextRooms = applyMessageToRoomList(rooms.value, tok, sent, {
         isViewingActive: true,
         isSelfSent: true
       });
+      rooms.value = nextRooms;
+      if (accountKey.value) {
+        chatCache.appendMessage(accountKey.value, tok, sent).catch(() => {});
+        chatCache.saveRooms(accountKey.value, nextRooms).catch(() => {});
+      }
       await nextTick();
       workspaceRef.value?.forceScrollForSend?.();
     }
@@ -655,14 +768,20 @@ async function handleUploadFile({ file, replyToId }) {
       replyToId
     });
     if (sent && sent.id) {
+      const tok = activeRoomToken.value;
       const exists = messages.value.some((m) => m.id === sent.id);
       if (!exists) {
         messages.value = [...messages.value, sent];
       }
-      rooms.value = applyMessageToRoomList(rooms.value, activeRoomToken.value, sent, {
+      const nextRooms = applyMessageToRoomList(rooms.value, tok, sent, {
         isViewingActive: true,
         isSelfSent: true
       });
+      rooms.value = nextRooms;
+      if (accountKey.value) {
+        chatCache.appendMessage(accountKey.value, tok, sent).catch(() => {});
+        chatCache.saveRooms(accountKey.value, nextRooms).catch(() => {});
+      }
       await nextTick();
       workspaceRef.value?.forceScrollForSend?.();
     }
@@ -686,6 +805,9 @@ async function handleRemoveRoom(room) {
   if (!window.confirm(`确定将「${room.name || room.token}」移出会话列表吗？`)) return;
   const ok = await removeUserRoom(room.token);
   if (ok) {
+    if (accountKey.value) {
+      chatCache.removeRoom(accountKey.value, room.token).catch(() => {});
+    }
     rooms.value = rooms.value.filter((r) => r.token !== room.token);
     if (pinnedOrder.value.includes(room.token)) {
       const nextPins = pinnedOrder.value.filter((t) => t !== room.token);
@@ -775,13 +897,40 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       }
       auth.value = st;
       asStaff.value = Boolean(st.isAdmin);
-      if (st.isAdmin) {
-        rooms.value = await fetchRooms(true).catch(() => []);
+      const key = resolveAccountKey(st);
+
+      if (!st.isAdmin && st.rooms.length > 0) {
+        rooms.value = st.rooms;
+        chatCache.saveRooms(key, st.rooms).catch(() => {});
+        sseManager.startGlobal(st.isAdmin);
+        applyPostAuthLanding(preferredToken);
       } else {
-        rooms.value = st.rooms.length > 0 ? st.rooms : await fetchRooms(false).catch(() => []);
+        // Hydrate cached rooms immediately after confirmed authentication, then refresh in background
+        const cachedRooms = await chatCache.getRooms(key);
+        if (cachedRooms.length > 0) {
+          rooms.value = cachedRooms;
+          sseManager.startGlobal(st.isAdmin);
+          applyPostAuthLanding(preferredToken);
+          fetchRooms(st.isAdmin)
+            .then((freshRooms) => {
+              if (!auth.value.authenticated || resolveAccountKey(auth.value) !== key) return;
+              rooms.value = freshRooms;
+              chatCache.saveRooms(key, freshRooms).catch(() => {});
+              if (!activeRoomToken.value) {
+                applyPostAuthLanding(preferredToken);
+              }
+            })
+            .catch((err) => {
+              if (err?.status === 401) handleSessionExpired();
+            });
+        } else {
+          const freshRooms = await fetchRooms(st.isAdmin).catch(() => []);
+          rooms.value = freshRooms;
+          chatCache.saveRooms(key, freshRooms).catch(() => {});
+          sseManager.startGlobal(st.isAdmin);
+          applyPostAuthLanding(preferredToken);
+        }
       }
-      sseManager.startGlobal(st.isAdmin);
-      applyPostAuthLanding(preferredToken);
     } else {
       auth.value = st;
       rooms.value = [];
@@ -814,6 +963,7 @@ function handleNicknameSaved({ nickname }) {
 
 function handleSessionExpired() {
   sseManager.stop();
+  chatCache.clearMemoryCache();
   membersDrawerOpen.value = false;
   roomMembersData.value = null;
   membersError.value = '';
@@ -843,6 +993,7 @@ function handleSessionExpired() {
 async function handleLogout() {
   const wasAdmin = auth.value.isAdmin;
   sseManager.stop();
+  chatCache.clearMemoryCache();
   membersDrawerOpen.value = false;
   roomMembersData.value = null;
   membersError.value = '';
@@ -993,6 +1144,7 @@ onBeforeUnmount(() => {
       @upload-file="handleUploadFile"
       @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
       @open-room-info="handleOpenRoomInfo"
+      @notify="showToast"
     />
 
     <!-- Page 3: Independent WeChat-style Settings Page -->

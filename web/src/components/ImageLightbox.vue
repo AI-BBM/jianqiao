@@ -1,8 +1,9 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-defineProps({
+const props = defineProps({
   src: { type: String, required: true },
+  fallbackSrc: { type: String, default: '' },
   downloadUrl: { type: String, default: '' },
   fileName: { type: String, default: 'image' }
 });
@@ -10,6 +11,21 @@ defineProps({
 const emit = defineEmits(['close']);
 
 const scale = ref(1);
+const useFallback = ref(false);
+const activeSrc = computed(() => (useFallback.value && props.fallbackSrc ? props.fallbackSrc : props.src));
+
+watch(
+  () => props.src,
+  () => {
+    useFallback.value = false;
+  }
+);
+
+function handleImgError() {
+  if (props.fallbackSrc && !useFallback.value) {
+    useFallback.value = true;
+  }
+}
 
 function zoomIn() {
   scale.value = Math.min(3, +(scale.value + 0.25).toFixed(2));
@@ -57,10 +73,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeyDown));
     <div id="lightboxStage" class="lightbox-stage" @click.self="emit('close')">
       <img
         id="lightboxImg"
-        :src="src"
+        :src="activeSrc"
         :alt="fileName"
         draggable="false"
         :style="{ transform: `scale(${scale})` }"
+        @error="handleImgError"
       />
     </div>
     <div class="lightbox-bottombar">
