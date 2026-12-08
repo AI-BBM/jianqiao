@@ -604,7 +604,7 @@
     renderOverlay();
   }
 
-  async function renderCroppedPngBytes() {
+  async function renderCroppedPngPayload() {
     commitTextEditor();
     if (!selection || selection.width < 1 || selection.height < 1 || bgCanvas.width < 1) {
       return null;
@@ -641,6 +641,14 @@
       outCtx.restore();
     }
 
+    // Prefer pure ASCII PNG DataURL over contextBridge to eliminate typed-array serialization hazards
+    try {
+      const dataUrl = outCanvas.toDataURL('image/png');
+      if (dataUrl && dataUrl.startsWith('data:image/png;base64,') && dataUrl.length > 64) {
+        return dataUrl;
+      }
+    } catch {}
+
     const blob = await new Promise((resolve) => outCanvas.toBlob(resolve, 'image/png'));
     if (!blob) return null;
     const arrayBuffer = await blob.arrayBuffer();
@@ -651,12 +659,12 @@
     if (isBusyExporting) return;
     isBusyExporting = true;
     try {
-      const pngBytes = await renderCroppedPngBytes();
-      if (!pngBytes) {
+      const pngPayload = await renderCroppedPngPayload();
+      if (!pngPayload) {
         api.cancel();
         return;
       }
-      await api.confirm(pngBytes);
+      await api.confirm(pngPayload);
     } finally {
       isBusyExporting = false;
     }
@@ -666,12 +674,12 @@
     if (isBusyExporting) return;
     isBusyExporting = true;
     try {
-      const pngBytes = await renderCroppedPngBytes();
-      if (!pngBytes) {
+      const pngPayload = await renderCroppedPngPayload();
+      if (!pngPayload) {
         api.cancel();
         return;
       }
-      await api.save(pngBytes);
+      await api.save(pngPayload);
     } finally {
       isBusyExporting = false;
     }

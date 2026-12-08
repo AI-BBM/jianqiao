@@ -3,6 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { buildAttachmentUrl } from '../api/client.js';
 import { resolveSenderAvatar } from '../utils/avatar.js';
 import {
+  clipboardHasPlainText,
+  dataUrlToImageFile,
+  extractClipboardImageFile,
+  isForeignEditableTarget
+} from '../utils/clipboard.js';
+import {
   buildChoiceStorageKey,
   formatChoiceDraftBanner,
   formatChoiceReplyText,
@@ -527,21 +533,112 @@ function handleFileChosen(ev) {
   quoteMsg.value = null;
 }
 
-function handlePaste(ev) {
-  const items = ev.clipboardData?.items;
-  if (!items) return;
-  for (const item of Array.from(items)) {
-    if (item.kind === 'file') {
-      const file = item.getAsFile();
-      if (file) {
-        ev.preventDefault();
-        forceScrollForSend();
-        emit('upload-file', { file, replyToId: quoteMsg.value?.id || 0 });
-        quoteMsg.value = null;
-        return;
-      }
-    }
+let lastHandledPasteTs = 0;
+let nativePasteFallbackTimer = null;
+let readingNativeClipboard = false;
+let unsubscribeNativePaste = null;
+
+function uploadPastedImageFile(file) {
+  if (!file || !props.room || props.sending) return false;
+  forceScrollForSend();
+  emit('upload-file', { file, replyToId: quoteMsg.value?.id || 0 });
+  quoteMsg.value = null;
+  return true;
+}
+
+async function tryUploadNativeClipboardImage() {
+  if (readingNativeClipboard || !props.room || props.sending) return false;
+  const reader = typeof window !== 'undefined' ? window.jianqiaoDesktop?.readClipboardImage : null;
+  if (typeof reader !== 'function') return false;
+  readingNativeClipboard = true;
+  try {
+    const res = await reader();
+    if (!res || !res.ok || !res.dataUrl) return false;
+    const file = dataUrlToImageFile(res.dataUrl);
+    if (!file) return false;
+    return uploadPastedImageFile(file);
+  } catch {
+    return false;
+  } finally {
+    readingNativeClipboard = false;
   }
+}
+
+function processPasteEvent(ev, { fromTextarea = false } = {}) {
+  if (!ev || ev.__jianqiaoPasteHandled || !props.room || props.sending || lightboxState.value) return;
+  if (!fromTextarea && isForeignEditableTarget(ev.target, textareaRef.value)) return;
+  if (!fromTextarea && textareaRef.value && textareaRef.value.offsetParent === null) return;
+
+  ev.__jianqiaoPasteHandled = true;
+  lastHandledPasteTs = Date.now();
+  if (nativePasteFallbackTimer) {
+    clearTimeout(nativePasteFallbackTimer);
+    nativePasteFallbackTimer = null;
+  }
+
+  const file = extractClipboardImageFile(ev.clipboardData);
+  if (file) {
+    ev.preventDefault();
+    uploadPastedImageFile(file);
+    return;
+  }
+
+  // Strictly preserve default plain-text paste inside textarea
+  if (fromTextarea && clipboardHasPlainText(ev.clipboardData)) {
+    return;
+  }
+
+  // Electron native clipboard image fallback (when clipboard contains an image without plain text)
+  if (!clipboardHasPlainText(ev.clipboardData) && typeof window !== 'undefined' && typeof window.jianqiaoDesktop?.readClipboardImage === 'function') {
+    ev.preventDefault();
+    tryUploadNativeClipboardImage();
+  }
+}
+
+function handlePaste(ev) {
+  processPasteEvent(ev, { fromTextarea: true });
+}
+
+function handleGlobalPaste(ev) {
+  processPasteEvent(ev, { fromTextarea: false });
+}
+
+function scheduleNativeClipboardImageFallback() {
+  if (!props.room || props.sending || lightboxState.value) return;
+  const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+  if (isForeignEditableTarget(activeEl, textareaRef.value)) return;
+  if (textareaRef.value && textareaRef.value.offsetParent === null) return;
+  if (typeof window === 'undefined' || typeof window.jianqiaoDesktop?.readClipboardImage !== 'function') return;
+
+  if (nativePasteFallbackTimer) {
+    clearTimeout(nativePasteFallbackTimer);
+  }
+  const triggerAt = Date.now();
+  nativePasteFallbackTimer = setTimeout(() => {
+    nativePasteFallbackTimer = null;
+    if (lastHandledPasteTs >= triggerAt - 40) return;
+    tryUploadNativeClipboardImage();
+  }, 40);
+}
+
+function handleGlobalPasteKeydown(ev) {
+  if (!ev || !props.room || props.sending || lightboxState.value) return;
+  const isPasteShortcut = (ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key || '').toLowerCase() === 'v';
+  if (!isPasteShortcut) return;
+  if (isForeignEditableTarget(ev.target, textareaRef.value)) return;
+  if (textareaRef.value && ev.target === textareaRef.value) return;
+  scheduleNativeClipboardImageFallback();
+}
+
+function focusInput() {
+  nextTick(() => {
+    const el = textareaRef.value;
+    if (el && typeof el.focus === 'function') {
+      try {
+        el.focus();
+      } catch {}
+    }
+  });
 }
 
 function handleDrop(ev) {
@@ -989,23 +1086,41 @@ onMounted(() => {
   window.addEventListener('resize', handleContainerOrViewportResize);
   window.visualViewport?.addEventListener?.('resize', handleContainerOrViewportResize);
   window.addEventListener('focus', handleForegroundResume);
+  window.addEventListener('paste', handleGlobalPaste);
+  window.addEventListener('keydown', handleGlobalPasteKeydown);
   document.addEventListener('visibilitychange', handleForegroundResume);
+  if (typeof window.jianqiaoDesktop?.onPasteRequested === 'function') {
+    unsubscribeNativePaste = window.jianqiaoDesktop.onPasteRequested(() => {
+      scheduleNativeClipboardImageFallback();
+    });
+  }
 });
 
 onBeforeUnmount(() => {
   cleanupListObservers();
   cancelScheduledSnap();
   clearProgrammaticGuard();
+  if (nativePasteFallbackTimer) {
+    clearTimeout(nativePasteFallbackTimer);
+    nativePasteFallbackTimer = null;
+  }
+  if (typeof unsubscribeNativePaste === 'function') {
+    unsubscribeNativePaste();
+    unsubscribeNativePaste = null;
+  }
   window.removeEventListener('resize', handleContainerOrViewportResize);
   window.visualViewport?.removeEventListener?.('resize', handleContainerOrViewportResize);
   window.removeEventListener('focus', handleForegroundResume);
+  window.removeEventListener('paste', handleGlobalPaste);
+  window.removeEventListener('keydown', handleGlobalPasteKeydown);
   document.removeEventListener('visibilitychange', handleForegroundResume);
 });
 
 defineExpose({
   scrollToBottom,
   forceScrollForSend,
-  resetScrollForRoom
+  resetScrollForRoom,
+  focusInput
 });
 </script>
 

@@ -286,22 +286,42 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
     }
   }
 
+  const mainSentMessages = [];
   const fakeMainWindow = {
     isDestroyed: () => false,
     isVisible: () => true,
     isMinimized: () => false,
-    focus: () => { mainFocusCount += 1; }
+    focus: () => { mainFocusCount += 1; },
+    webContents: {
+      send: (ch, payload) => mainSentMessages.push({ ch, payload })
+    }
   };
 
-  const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+  const fakePngDataUrl = `data:image/png;base64,${fakePng.toString('base64')}`;
   const saveEvents = [];
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq-shot-test-'));
   const saveTarget = path.join(tmpDir, 'saved.png');
 
+  let clipboardReadEmptyCountdown = 0;
+  let lastClipboardImage = null;
+
   const ctrl = createScreenshotController({
     app: { getPath: () => tmpDir },
     BrowserWindow: FakeBrowserWindow,
-    clipboard: { writeImage: (img) => clipboardImages.push(img) },
+    clipboard: {
+      writeImage: (img) => {
+        clipboardImages.push(img);
+        lastClipboardImage = img;
+      },
+      readImage: () => {
+        if (clipboardReadEmptyCountdown > 0) {
+          clipboardReadEmptyCountdown -= 1;
+          return { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) };
+        }
+        return lastClipboardImage || { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) };
+      }
+    },
     desktopCapturer: {
       getSources: async () => [
         {
@@ -337,7 +357,11 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
       removeHandler: (ch) => ipcInvokeHandlers.delete(ch)
     },
     nativeImage: {
-      createFromBuffer: (buf) => ({ buf, isEmpty: () => !buf || buf.length === 0 })
+      createFromBuffer: (buf) => ({
+        buf,
+        isEmpty: () => !buf || buf.length === 0,
+        getSize: () => ({ width: 320, height: 240 })
+      })
     },
     screen: {
       getAllDisplays: () => [
@@ -347,7 +371,8 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
       getCursorScreenPoint: () => ({ x: 500, y: 300 }),
       getDisplayNearestPoint: () => ({ id: 10 })
     },
-    getMainWindow: () => fakeMainWindow
+    getMainWindow: () => fakeMainWindow,
+    clipboardRetryDelayMs: 5
   });
 
   try {
@@ -365,23 +390,42 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
     assert.equal(await ctrl.startCapture(), false);
     assert.equal(createdWindows.length, 2);
 
-    // 3. Confirm writes clipboard image, destroys all overlays, restores mainWindow focus
+    // 3. Confirm accepts PNG DataURL, verifies & retries transient Windows clipboard lock, defers destroy via setImmediate, and notifies main window
+    clipboardReadEmptyCountdown = 2; // Fail first 2 verification reads, succeed on 3rd attempt
     const confirmFn = ipcInvokeHandlers.get('jianqiao:screenshot-confirm');
-    const confirmRes = await confirmFn({ sender: createdWindows[0].webContents }, new Uint8Array(fakePng));
+    const confirmRes = await confirmFn({ sender: createdWindows[0].webContents }, fakePngDataUrl);
     assert.equal(confirmRes.ok, true);
-    assert.equal(clipboardImages.length, 1);
+    assert.equal(clipboardImages.length, 3);
+    assert.equal(Buffer.compare(clipboardImages[2].buf, fakePng), 0);
+    // Overlay window must NOT be destroyed before IPC handler returns
+    assert.equal(createdWindows[0].isDestroyed(), false);
+
+    // Next setImmediate tick destroys overlays, restores mainWindow focus, and sends screenshot-copied event
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(ctrl.isActive(), false);
     assert.equal(createdWindows.every((w) => w.isDestroyed()), true);
     assert.equal(mainFocusCount, 1);
+    assert.equal(mainSentMessages.length, 1);
+    assert.equal(mainSentMessages[0].ch, 'jianqiao:screenshot-copied');
+    assert.deepEqual(mainSentMessages[0].payload, { width: 320, height: 240 });
 
-    // 4. Save closes overlays BEFORE opening native save dialog and writes PNG file
+    // 4. Confirm also remains backwards-compatible with Uint8Array input
+    assert.equal(await ctrl.startCapture(), true);
+    const secondWin = createdWindows[createdWindows.length - 1];
+    const confirmRes2 = await confirmFn({ sender: secondWin.webContents }, new Uint8Array(fakePng));
+    assert.equal(confirmRes2.ok, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ctrl.isActive(), false);
+
+    // 5. Save closes overlays BEFORE opening native save dialog and writes PNG file (supports DataURL too)
     assert.equal(await ctrl.startCapture(), true);
     const activeWin = createdWindows[createdWindows.length - 1];
     const saveFn = ipcInvokeHandlers.get('jianqiao:screenshot-save');
-    const saveRes = await saveFn({ sender: activeWin.webContents }, new Uint8Array(fakePng));
+    const saveRes = await saveFn({ sender: activeWin.webContents }, fakePngDataUrl);
     assert.equal(saveRes.ok, true);
     assert.deepEqual(saveEvents, [{ overlaysStillOpen: false }]);
     assert.equal(fs.existsSync(saveTarget), true);
+    assert.equal(Buffer.compare(fs.readFileSync(saveTarget), fakePng), 0);
     assert.equal(ctrl.isActive(), false);
   } finally {
     ctrl.dispose();

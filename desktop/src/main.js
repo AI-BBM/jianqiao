@@ -28,7 +28,7 @@ const trayMod = require('./tray');
 const screenshotUtils = require('./screenshot-utils');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.9';
+const APP_VERSION = pkg.version || '2.5.10';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -167,7 +167,19 @@ if (!gotSingleInstanceLock) {
           { type: 'separator' },
           { label: '剪切', role: 'cut' },
           { label: '复制', role: 'copy' },
-          { label: '粘贴', role: 'paste' },
+          {
+            label: '粘贴',
+            accelerator: 'CmdOrCtrl+V',
+            click: (_menuItem, focusedWindow) => {
+              if (!focusedWindow || focusedWindow.isDestroyed()) return;
+              focusedWindow.webContents.paste();
+              if (mainWindow && !mainWindow.isDestroyed() && focusedWindow === mainWindow) {
+                try {
+                  mainWindow.webContents.send('jianqiao:paste-requested');
+                } catch {}
+              }
+            }
+          },
           { label: '全选', role: 'selectAll' }
         ]
       },
@@ -339,9 +351,15 @@ if (!gotSingleInstanceLock) {
         if (win.isMaximized()) {
           win.unmaximize();
         }
+        // Temporarily enable resizable before setBounds so Windows always applies exact 430x590 bounds cleanly
+        win.setResizable(true);
         win.setMinimumSize(b.minWidth, b.minHeight);
         win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, true);
+        win.setMaximizable(false);
+        win.setResizable(false);
       } else {
+        win.setResizable(true);
+        win.setMaximizable(true);
         if (win.isMaximized()) {
           win.unmaximize();
         }
@@ -356,6 +374,64 @@ if (!gotSingleInstanceLock) {
         isApplyingModeBounds = false;
       }, 150);
     }
+  }
+
+  function applyRequestedWindowMode(win, requestedMode) {
+    if (!win || win.isDestroyed() || !modeController) return;
+    const normalized = requestedMode === windowModeMod.MODE_LOGIN
+      ? windowModeMod.MODE_LOGIN
+      : windowModeMod.MODE_MAIN;
+    const mainSnapshot = modeController.getMode() === windowModeMod.MODE_MAIN
+      ? snapshotMainWindowBounds(win)
+      : null;
+    const transition = modeController.transitionTo(normalized, mainSnapshot);
+    applyWindowModeResult(win, transition);
+  }
+
+  function installWindowModeObserver(win) {
+    if (!win || win.isDestroyed()) return;
+    const url = win.webContents.getURL();
+    if (!desktopStyles.shouldInjectDesktopLoginCss(url, getAllowedOrigin())) return;
+    const observerScript = `
+      (function () {
+        if (window.__jianqiaoModeObserverInstalled) return;
+        if (!window.jianqiaoDesktop || typeof window.jianqiaoDesktop.setWindowMode !== 'function') return;
+        window.__jianqiaoModeObserverInstalled = true;
+        var lastMode = '';
+        var timer = null;
+        var isVisible = function (el) {
+          if (!el) return false;
+          var style = window.getComputedStyle(el);
+          if (!style || style.display === 'none' || style.visibility === 'hidden') return false;
+          var rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
+        var reportMode = function () {
+          var loginCard = document.querySelector('.app-entry-card');
+          var chatWorkspace = document.querySelector('.chat-shell, .admin-shell, .room-shell, #chatApp, #messages, #chatMessages, .room-layout, .admin-layout');
+          var nextMode = isVisible(chatWorkspace) ? 'main' : (isVisible(loginCard) ? 'login' : '');
+          if (nextMode && nextMode !== lastMode) {
+            lastMode = nextMode;
+            window.jianqiaoDesktop.setWindowMode(nextMode);
+          }
+        };
+        var schedule = function () {
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(reportMode, 60);
+        };
+        var observer = new MutationObserver(schedule);
+        if (document.body) {
+          observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'style']
+          });
+        }
+        reportMode();
+      })();
+    `;
+    win.webContents.executeJavaScript(observerScript, true).catch(() => {});
   }
 
   function revealInitialWindowIfNeeded(win) {
@@ -424,6 +500,8 @@ if (!gotSingleInstanceLock) {
       height: initialBounds.height,
       minWidth: initialBounds.minWidth,
       minHeight: initialBounds.minHeight,
+      resizable: false,
+      maximizable: false,
       autoHideMenuBar: true,
       show: false,
       backgroundColor: '#181818',
@@ -540,6 +618,7 @@ if (!gotSingleInstanceLock) {
     mainWindow.webContents.on('did-finish-load', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         installNotificationBridge(mainWindow);
+        installWindowModeObserver(mainWindow);
         syncWindowModeForPage(mainWindow, { isInitialReveal: true });
       }
     });
@@ -721,6 +800,33 @@ if (!gotSingleInstanceLock) {
   ipcMain.on('jianqiao:start-screenshot', (event) => {
     if (!isTrustedMainSender(event)) return;
     startScreenshot();
+  });
+
+  ipcMain.on('jianqiao:set-window-mode', (event, rawMode) => {
+    if (!isTrustedMainSender(event)) return;
+    if (rawMode !== windowModeMod.MODE_LOGIN && rawMode !== windowModeMod.MODE_MAIN) return;
+    applyRequestedWindowMode(mainWindow, rawMode);
+  });
+
+  ipcMain.handle('jianqiao:read-clipboard-image', (event) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    try {
+      const img = clipboard.readImage();
+      if (!img || img.isEmpty()) {
+        return { ok: false };
+      }
+      const size = typeof img.getSize === 'function' ? img.getSize() : { width: 0, height: 0 };
+      return {
+        ok: true,
+        dataUrl: img.toDataURL(),
+        width: size.width,
+        height: size.height
+      };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
   });
 
   app.whenReady().then(() => {

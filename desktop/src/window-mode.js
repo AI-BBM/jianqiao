@@ -53,7 +53,8 @@ function detectWindowMode({ url = '', hasLoginCard = false, hasChatWorkspace = f
   if (hasLoginCard) {
     return MODE_LOGIN;
   }
-  return MODE_MAIN;
+  // Default to compact MODE_LOGIN while /app SPA is bootstrapping (neither login card nor chat workspace mounted yet)
+  return MODE_LOGIN;
 }
 
 function shouldPersistWindowState(mode) {
