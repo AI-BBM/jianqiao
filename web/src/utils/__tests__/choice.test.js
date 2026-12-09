@@ -10,15 +10,21 @@ import {
   createEmptyChoiceSelection,
   formatChoiceDraftBanner,
   formatChoiceReplyText,
+  formatMultiChoiceReplyText,
+  getDraftSelectionFromDraft,
+  getOrderedChoiceDraftEntries,
   hasActiveChoiceSelection,
+  hasPendingChoiceDraftEntries,
   inferChoiceAnswerFromMessages,
   loadStoredChoiceAnswer,
   parseChoiceJson,
   parseMessageChoiceSegments,
+  removeCardFromChoiceDraft,
   replaceChoiceBlocksForPreview,
   saveStoredChoiceAnswer,
   toggleChoiceNone,
-  toggleChoiceOption
+  toggleChoiceOption,
+  updateChoiceDraft
 } from '../choice.js';
 import { stripMarkdownToPreview } from '../markdown.js';
 import { getComposerActionMode } from '../navigation.js';
@@ -387,8 +393,364 @@ describe('ChoiceCard & ChatWorkspace Security and UX Contract', () => {
     expect(ws).toContain('id="clearChoiceDraftBtn"');
     expect(ws).toContain('getComposerActionMode(draft.value, hasPendingChoiceDraft.value)');
     expect(ws).toContain('replyToId: replyId');
+    expect(ws).toContain('updateChoiceDraft(');
+    expect(ws).toContain('formatMultiChoiceReplyText(');
+    expect(ws).toContain('removeCardFromChoiceDraft(');
+    expect(ws).toContain('{ blockCount, blockIndex }');
 
     const shell = fs.readFileSync(shellPath, 'utf8');
     expect(shell).toContain('stripMarkdownToPreview(msg.content');
+  });
+});
+
+describe('Multi-Card Choice Aggregation, Merged Reply & Reload Inference (Issue #221)', () => {
+  const card0 = parseChoiceJson(
+    JSON.stringify({
+      title: '选择部署节奏',
+      mode: 'single',
+      options: [
+        { id: 'A', label: '先上网页版' },
+        { id: 'B', label: '三端齐发' }
+      ]
+    })
+  );
+
+  const card1 = parseChoiceJson(
+    JSON.stringify({
+      title: '需要支持的端',
+      mode: 'multiple',
+      none_label: '暂不需要',
+      options: [
+        { id: 'A', label: 'Web 网页端' },
+        { id: 'B', label: 'Windows 桌面端' },
+        { id: 'C', label: 'Android 端' }
+      ]
+    })
+  );
+
+  const card2 = parseChoiceJson(
+    JSON.stringify({
+      title: '是否需要消息推送',
+      mode: 'single',
+      options: [
+        { id: 'A', label: '需要' },
+        { id: 'B', label: '不需要' }
+      ]
+    })
+  );
+
+  it('accumulates multiple cards in the same message independently without overwriting', () => {
+    let draft = null;
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 1,
+      choice: card1,
+      selection: { selectedIds: ['C', 'A'], selectedNone: false },
+      totalCards: 3
+    });
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 0,
+      choice: card0,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 3
+    });
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 2,
+      choice: card2,
+      selection: { selectedIds: [], selectedNone: true },
+      totalCards: 3
+    });
+
+    expect(hasPendingChoiceDraftEntries(draft)).toBe(true);
+    expect(getDraftSelectionFromDraft(draft, 500, 0)).toEqual({ selectedIds: ['A'], selectedNone: false });
+    expect(getDraftSelectionFromDraft(draft, 500, 1)).toEqual({ selectedIds: ['C', 'A'], selectedNone: false });
+    expect(getDraftSelectionFromDraft(draft, 500, 2)).toEqual({ selectedIds: [], selectedNone: true });
+    expect(getDraftSelectionFromDraft(draft, 501, 0)).toBeNull();
+
+    // Entries are always sorted by blockIndex ascending
+    const ordered = getOrderedChoiceDraftEntries(draft);
+    expect(ordered.map((e) => e.blockIndex)).toEqual([0, 1, 2]);
+
+    // Deselecting card 1 preserves card 0 and card 2
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 1,
+      choice: card1,
+      selection: createEmptyChoiceSelection(),
+      totalCards: 3
+    });
+    expect(getDraftSelectionFromDraft(draft, 500, 0)).toEqual({ selectedIds: ['A'], selectedNone: false });
+    expect(getDraftSelectionFromDraft(draft, 500, 1)).toBeNull();
+    expect(getDraftSelectionFromDraft(draft, 500, 2)).toEqual({ selectedIds: [], selectedNone: true });
+
+    // Removing card 0 via removeCardFromChoiceDraft keeps card 2
+    draft = removeCardFromChoiceDraft(draft, 500, 0);
+    expect(getOrderedChoiceDraftEntries(draft).map((e) => e.blockIndex)).toEqual([2]);
+
+    // Removing the last remaining card clears the entire draft to null
+    draft = removeCardFromChoiceDraft(draft, 500, 2);
+    expect(draft).toBeNull();
+    expect(hasPendingChoiceDraftEntries(draft)).toBe(false);
+  });
+
+  it('replaces the active draft when selecting a choice card from a different message', () => {
+    let draft = updateChoiceDraft(null, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 0,
+      choice: card0,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 2
+    });
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 1,
+      choice: card1,
+      selection: { selectedIds: ['B'], selectedNone: false },
+      totalCards: 2
+    });
+
+    // Clicking a card on another message (msgId=600) starts a fresh draft for msg 600
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 600,
+      blockIndex: 0,
+      choice: card2,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 1
+    });
+    expect(draft.msgId).toBe(600);
+    expect(getDraftSelectionFromDraft(draft, 500, 0)).toBeNull();
+    expect(getDraftSelectionFromDraft(draft, 600, 0)).toEqual({ selectedIds: ['A'], selectedNone: false });
+  });
+
+  it('formats banner identically for 1 card and summarizes ascending order for multiple cards', () => {
+    let draft = updateChoiceDraft(null, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 0,
+      choice: card0,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 3
+    });
+    // Single-card draft stays 100% compatible with legacy banner text
+    expect(formatChoiceDraftBanner(draft)).toBe('已选 [选择题] 选择部署节奏：A. 先上网页版');
+
+    // Selecting 2 out of 3 cards shows count + ascending summary
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 1,
+      choice: card1,
+      selection: { selectedIds: ['C', 'A'], selectedNone: false },
+      totalCards: 3
+    });
+    expect(formatChoiceDraftBanner(draft)).toBe('已选 2/3 题：1. A · 2. A、C');
+
+    // Selecting all 3 cards
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 2,
+      choice: card2,
+      selection: { selectedIds: [], selectedNone: true },
+      totalCards: 3
+    });
+    expect(formatChoiceDraftBanner(draft)).toBe('已选 3 题：1. A · 2. A、C · 3. 以上都不选');
+  });
+
+  it('formats single-card reply identically and merges multi-card answers in ascending blockIndex order', () => {
+    const singleDraft = updateChoiceDraft(null, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 0,
+      choice: card0,
+      selection: { selectedIds: ['B'], selectedNone: false },
+      totalCards: 1
+    });
+    expect(formatMultiChoiceReplyText(singleDraft, '本周上线')).toBe(
+      formatChoiceReplyText(card0, { selectedIds: ['B'], selectedNone: false }, '本周上线')
+    );
+
+    let multiDraft = updateChoiceDraft(null, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 2,
+      choice: card2,
+      selection: { selectedIds: [], selectedNone: true },
+      totalCards: 3
+    });
+    multiDraft = updateChoiceDraft(multiDraft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 0,
+      choice: card0,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 3
+    });
+    multiDraft = updateChoiceDraft(multiDraft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 1,
+      choice: card1,
+      selection: { selectedIds: ['C', 'A'], selectedNone: false },
+      totalCards: 3
+    });
+
+    const merged = formatMultiChoiceReplyText(multiDraft, '优先排期');
+    expect(merged).toBe(
+      [
+        '> [选择题] 选择部署节奏',
+        '已选择：A. 先上网页版',
+        '',
+        '> [选择题] 需要支持的端',
+        '已选择（多选）：',
+        '- A. Web 网页端',
+        '- C. Android 端',
+        '',
+        '> [选择题] 是否需要消息推送',
+        '已选择：以上都不选',
+        '',
+        '补充说明：优先排期'
+      ].join('\n')
+    );
+  });
+
+  it('accurately infers every card answer from merged reply and preserves untouched cards after single-card reselect', () => {
+    let multiDraft = updateChoiceDraft(null, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 0,
+      choice: card0,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 3
+    });
+    multiDraft = updateChoiceDraft(multiDraft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 1,
+      choice: card1,
+      selection: { selectedIds: ['C', 'A'], selectedNone: false },
+      totalCards: 3
+    });
+    multiDraft = updateChoiceDraft(multiDraft, {
+      roomToken: 'r1',
+      msgId: 500,
+      blockIndex: 2,
+      choice: card2,
+      selection: { selectedIds: [], selectedNone: true },
+      totalCards: 3
+    });
+
+    const mergedReply = formatMultiChoiceReplyText(multiDraft, '整体按此执行');
+    const messages = [
+      { id: 500, content: 'multi choice message' },
+      { id: 501, reply_to_id: 500, content: mergedReply }
+    ];
+
+    expect(inferChoiceAnswerFromMessages(messages, 500, card0, { blockCount: 3, blockIndex: 0 })).toEqual({
+      selectedIds: ['A'],
+      selectedNone: false,
+      replyMsgId: 501
+    });
+    expect(inferChoiceAnswerFromMessages(messages, 500, card1, { blockCount: 3, blockIndex: 1 })).toEqual({
+      selectedIds: ['A', 'C'],
+      selectedNone: false,
+      replyMsgId: 501
+    });
+    expect(inferChoiceAnswerFromMessages(messages, 500, card2, { blockCount: 3, blockIndex: 2 })).toEqual({
+      selectedIds: [],
+      selectedNone: true,
+      replyMsgId: 501
+    });
+
+    // User later clicks 重选 on card 1 only and submits a single-card reply
+    const reselectCard1Reply = formatChoiceReplyText(card1, { selectedIds: ['B'], selectedNone: false });
+    const afterReselect = [...messages, { id: 502, reply_to_id: 500, content: reselectCard1Reply }];
+
+    // Card 0 and Card 2 retain their earlier answers while Card 1 updates to B
+    expect(inferChoiceAnswerFromMessages(afterReselect, 500, card0, { blockCount: 3, blockIndex: 0 })).toEqual({
+      selectedIds: ['A'],
+      selectedNone: false,
+      replyMsgId: 501
+    });
+    expect(inferChoiceAnswerFromMessages(afterReselect, 500, card1, { blockCount: 3, blockIndex: 1 })).toEqual({
+      selectedIds: ['B'],
+      selectedNone: false,
+      replyMsgId: 502
+    });
+    expect(inferChoiceAnswerFromMessages(afterReselect, 500, card2, { blockCount: 3, blockIndex: 2 })).toEqual({
+      selectedIds: [],
+      selectedNone: true,
+      replyMsgId: 501
+    });
+  });
+
+  it('disambiguates merged replies when multiple cards in one message share the same default title', () => {
+    const untitled0 = parseChoiceJson(JSON.stringify({ options: ['甲', '乙'] }));
+    const untitled1 = parseChoiceJson(JSON.stringify({ options: ['红', '蓝'] }));
+
+    let draft = updateChoiceDraft(null, {
+      roomToken: 'r1',
+      msgId: 700,
+      blockIndex: 0,
+      choice: untitled0,
+      selection: { selectedIds: ['A'], selectedNone: false },
+      totalCards: 2
+    });
+    draft = updateChoiceDraft(draft, {
+      roomToken: 'r1',
+      msgId: 700,
+      blockIndex: 1,
+      choice: untitled1,
+      selection: { selectedIds: ['B'], selectedNone: false },
+      totalCards: 2
+    });
+
+    const merged = formatMultiChoiceReplyText(draft);
+    expect(merged).toContain('> [选择题 #1] 请选择');
+    expect(merged).toContain('> [选择题 #2] 请选择');
+
+    const messages = [
+      { id: 700, content: 'two untitled choice blocks' },
+      { id: 701, reply_to_id: 700, content: merged }
+    ];
+
+    expect(inferChoiceAnswerFromMessages(messages, 700, untitled0, { blockCount: 2, blockIndex: 0 })).toEqual({
+      selectedIds: ['A'],
+      selectedNone: false,
+      replyMsgId: 701
+    });
+    expect(inferChoiceAnswerFromMessages(messages, 700, untitled1, { blockCount: 2, blockIndex: 1 })).toEqual({
+      selectedIds: ['B'],
+      selectedNone: false,
+      replyMsgId: 701
+    });
+
+    // Single-card reselect on card 1 with duplicate titles uses forceIndexTag to avoid overwriting card 0
+    const reselectCard1 = formatMultiChoiceReplyText(
+      [{ blockIndex: 1, choice: untitled1, selection: { selectedIds: ['A'], selectedNone: false } }],
+      '',
+      { forceIndexTag: true }
+    );
+    expect(reselectCard1).toBe('> [选择题 #2] 请选择\n\n已选择：A. 红');
+    const afterReselect = [...messages, { id: 702, reply_to_id: 700, content: reselectCard1 }];
+    expect(inferChoiceAnswerFromMessages(afterReselect, 700, untitled0, { blockCount: 2, blockIndex: 0 })).toEqual({
+      selectedIds: ['A'],
+      selectedNone: false,
+      replyMsgId: 701
+    });
+    expect(inferChoiceAnswerFromMessages(afterReselect, 700, untitled1, { blockCount: 2, blockIndex: 1 })).toEqual({
+      selectedIds: ['A'],
+      selectedNone: false,
+      replyMsgId: 702
+    });
   });
 });
