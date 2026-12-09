@@ -61,6 +61,7 @@ export async function fetchSessionState() {
   if (adminRes.ok && adminRes.data && adminRes.data.authenticated) {
     return {
       authenticated: true,
+      networkError: false,
       isAdmin: true,
       needNickname: false,
       staffName: adminRes.data.staff_name || '小旭',
@@ -78,6 +79,7 @@ export async function fetchSessionState() {
     const u = userRes.data.user || {};
     return {
       authenticated: true,
+      networkError: false,
       isAdmin: false,
       needNickname: Boolean(userRes.data.need_nickname),
       staffName: '',
@@ -93,6 +95,7 @@ export async function fetchSessionState() {
 
   return {
     authenticated: false,
+    networkError: adminRes.status === 0 && userRes.status === 0,
     isAdmin: false,
     needNickname: false,
     staffName: '',

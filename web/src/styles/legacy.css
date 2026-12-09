@@ -2944,6 +2944,65 @@ body.is-resizing-sidebar,
   }
 }
 
+/* Offline Read-Only Mode Top Banner (Issue #218) */
+.offline-mode-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  flex-shrink: 0;
+  min-width: 0;
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.28);
+  color: var(--text);
+}
+
+[data-theme='dark'] .offline-mode-banner {
+  background: rgba(245, 158, 11, 0.18);
+  border-bottom-color: rgba(251, 191, 36, 0.32);
+}
+
+.offline-mode-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.offline-reconnect-btn {
+  border: 0;
+  background: #d97706;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+
+.offline-reconnect-btn:hover:not(:disabled) {
+  background: #b45309;
+}
+
+.offline-reconnect-btn:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+@media (max-width: 768px) {
+  .offline-mode-banner {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+}
+
 /* Desktop In-App Auto-Update Banner (floating overlay, zero layout/scroll impact) */
 .desktop-update-banner {
   position: fixed;

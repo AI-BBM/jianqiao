@@ -45,6 +45,7 @@ import {
   TOP_LOAD_THRESHOLD_PX
 } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
+import { OFFLINE_SEND_TIP } from '../utils/offline.js';
 import { formatFileBytes, formatUploadStatusText } from '../utils/upload.js';
 import ChoiceCard from './ChoiceCard.vue';
 import ImageLightbox from './ImageLightbox.vue';
@@ -58,6 +59,7 @@ const props = defineProps({
   initialLoading: { type: Boolean, default: false },
   loadingMore: { type: Boolean, default: false },
   sending: { type: Boolean, default: false },
+  offlineMode: { type: Boolean, default: false },
   selfMentionNames: { type: Array, default: () => [] },
   otherRoomsUnread: { type: Number, default: 0 },
   sseStatus: { type: String, default: 'connected' },
@@ -628,6 +630,10 @@ function submitDraft() {
   const text = String(draft.value || '').trim();
   const choiceDraft = hasPendingChoiceDraft.value ? activeChoiceDraft.value : null;
   if ((!text && !choiceDraft) || props.sending || !props.room) return;
+  if (props.offlineMode) {
+    emit('notify', OFFLINE_SEND_TIP);
+    return;
+  }
 
   if (choiceDraft) {
     const content = formatChoiceReplyText(choiceDraft.choice, choiceDraft.selection, text);
@@ -689,6 +695,12 @@ function submitDraft() {
 function handleFileChosen(ev) {
   const files = ev.target?.files;
   if (!files || files.length === 0) return;
+  if (props.offlineMode) {
+    ev.target.value = '';
+    attachPanelOpen.value = false;
+    emit('notify', OFFLINE_SEND_TIP);
+    return;
+  }
   const picked = Array.from(files);
   attachPanelOpen.value = false;
   ev.target.value = '';
@@ -706,6 +718,10 @@ let unsubscribeNativePaste = null;
 
 function uploadPastedImageFile(file) {
   if (!file || !props.room || props.sending) return false;
+  if (props.offlineMode) {
+    emit('notify', OFFLINE_SEND_TIP);
+    return false;
+  }
   forceScrollForSend();
   emit('upload-file', { file, replyToId: quoteMsg.value?.id || 0 });
   quoteMsg.value = null;
@@ -811,6 +827,10 @@ function handleDrop(ev) {
   dragActive.value = false;
   const files = ev.dataTransfer?.files;
   if (!files || files.length === 0) return;
+  if (props.offlineMode) {
+    emit('notify', OFFLINE_SEND_TIP);
+    return;
+  }
   for (const f of Array.from(files)) {
     forceScrollForSend();
     emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0 });
@@ -1805,7 +1825,13 @@ defineExpose({
             v-model="draft"
             class="composer-input"
             rows="1"
-            :placeholder="hasPendingChoiceDraft ? '补充说明（选填），或直接点发送…' : '发消息…'"
+            :placeholder="
+              offlineMode
+                ? '当前处于离线状态，恢复网络后即可发送'
+                : hasPendingChoiceDraft
+                  ? '补充说明（选填），或直接点发送…'
+                  : '发消息…'
+            "
             @input="handleDraftInput"
             @focus="attachPanelOpen = false"
             @click="updateMentionState"
@@ -1821,8 +1847,8 @@ defineExpose({
             :class="{ 'is-panel-open': attachPanelOpen && composerMode === 'plus' }"
             :aria-label="composerMode === 'send' ? '发送消息' : '更多功能'"
             :aria-expanded="composerMode === 'plus' ? String(attachPanelOpen) : 'false'"
-            :title="composerMode === 'send' ? '发送消息' : '发送图片、视频或文件'"
-            :disabled="sending"
+            :title="offlineMode ? '当前处于离线状态' : composerMode === 'send' ? '发送消息' : '发送图片、视频或文件'"
+            :disabled="sending || offlineMode"
             @click="handleComposerAction"
           >
             <svg
