@@ -176,6 +176,8 @@ public final class Models {
         public String lastSeenAt = "";
         public long lastReadMsgId = 0L;
         public String readAt = "";
+        public final List<String> onlineClientTypes = new ArrayList<>();
+        public String lastClientType = "";
     }
 
     public static final class RoomMembersResult {

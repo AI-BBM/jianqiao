@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { resolveSenderAvatar } from '../utils/avatar.js';
 import {
   formatLastSeen,
+  getMemberClientTypeBadges,
   groupAndSortMembers,
   isOfficialMember
 } from '../utils/members.js';
@@ -75,6 +76,10 @@ function assistantAvatar(ai) {
 function formatOfflineMeta(member) {
   const rel = formatLastSeen(member?.lastSeenAt);
   return rel ? `${rel}活跃` : '离线';
+}
+
+function memberClientBadges(member) {
+  return getMemberClientTypeBadges(member, { isAdmin: props.isAdmin });
 }
 
 function handleKeydown(ev) {
@@ -254,7 +259,17 @@ onBeforeUnmount(() => {
                       <span v-if="isOfficialMember(m)" class="rmd-badge is-official">官方</span>
                       <span v-if="m.isSelf" class="rmd-badge is-self">我</span>
                     </div>
-                    <div class="rmd-member-sub is-online-text">在线</div>
+                    <div class="rmd-member-sub-row">
+                      <span class="rmd-member-sub is-online-text">在线</span>
+                      <span
+                        v-for="badge in memberClientBadges(m)"
+                        :key="badge.type"
+                        class="rmd-client-pill is-online"
+                        :data-client-type="badge.type"
+                      >
+                        {{ badge.label }}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -287,7 +302,17 @@ onBeforeUnmount(() => {
                       <span v-if="isOfficialMember(m)" class="rmd-badge is-official">官方</span>
                       <span v-if="m.isSelf" class="rmd-badge is-self">我</span>
                     </div>
-                    <div class="rmd-member-sub">{{ formatOfflineMeta(m) }}</div>
+                    <div class="rmd-member-sub-row">
+                      <span class="rmd-member-sub">{{ formatOfflineMeta(m) }}</span>
+                      <span
+                        v-for="badge in memberClientBadges(m)"
+                        :key="badge.type"
+                        class="rmd-client-pill is-offline"
+                        :data-client-type="badge.type"
+                      >
+                        {{ badge.label }}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -760,6 +785,14 @@ onBeforeUnmount(() => {
   color: var(--badge-ai-text);
 }
 
+.rmd-member-sub-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  min-width: 0;
+}
+
 .rmd-member-sub {
   font-size: 12px;
   color: var(--text-muted);
@@ -770,6 +803,30 @@ onBeforeUnmount(() => {
 
 .rmd-member-sub.is-online-text {
   color: var(--accent);
+}
+
+.rmd-client-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.rmd-client-pill.is-online {
+  background: rgba(7, 193, 96, 0.12);
+  color: var(--accent);
+  border: 1px solid rgba(7, 193, 96, 0.24);
+}
+
+.rmd-client-pill.is-offline {
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--divider);
 }
 
 .rmd-footer {

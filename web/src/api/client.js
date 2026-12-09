@@ -1,5 +1,9 @@
 import { extractRoomTokenFromInput, isFullRoomUrl } from '../utils/onboarding.js';
-import { normalizeRoomMembersPayload } from '../utils/members.js';
+import {
+  CLIENT_TYPE_HEADER,
+  detectClientType,
+  normalizeRoomMembersPayload
+} from '../utils/members.js';
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
   DEFAULT_MAX_UPLOAD_MB,
@@ -13,6 +17,7 @@ import {
 async function requestJson(url, options = {}) {
   const headers = {
     Accept: 'application/json',
+    [CLIENT_TYPE_HEADER]: detectClientType(),
     ...(options.headers || {})
   };
   let body = options.body;
@@ -426,6 +431,7 @@ function uploadAttachmentMultipart(
 
     xhr.open('POST', url, true);
     xhr.withCredentials = true;
+    xhr.setRequestHeader(CLIENT_TYPE_HEADER, detectClientType());
     xhr.timeout = Math.max(30000, Number(timeoutMs) || UPLOAD_TIMEOUT_MS);
 
     if (xhr.upload) {

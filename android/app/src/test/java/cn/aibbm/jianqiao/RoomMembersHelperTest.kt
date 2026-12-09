@@ -220,4 +220,139 @@ class RoomMembersHelperTest {
         assertEquals(6, room.memberCount)
         assertEquals(4, room.onlineCount)
     }
+
+    @Test
+    fun parseMembersJson_parsesOnlineClientTypesAndLastClientTypeWithOrderAndDedup() {
+        val raw = """
+            {
+              "ok": true,
+              "room_token": "tok_ct",
+              "total_count": 3,
+              "online_count": 2,
+              "offline_count": 1,
+              "members": [
+                {
+                  "member_id": "staff:小旭",
+                  "name": "小旭",
+                  "role": "staff",
+                  "online": true,
+                  "online_client_types": ["web_pc", "desktop", "android", "desktop", "unknown"],
+                  "last_client_type": "desktop"
+                },
+                {
+                  "member_id": "u_2",
+                  "name": "客户甲",
+                  "role": "customer",
+                  "online": true,
+                  "online_client_types": [],
+                  "last_client_type": "android"
+                },
+                {
+                  "member_id": "u_3",
+                  "name": "客户乙",
+                  "role": "customer",
+                  "online": false,
+                  "online_client_types": ["desktop"],
+                  "last_client_type": "web_mobile"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = RoomMembersHelper.parseMembersJson(raw)
+        assertTrue(result.ok)
+        assertEquals(3, result.members.size)
+
+        val staff = result.members[0]
+        assertEquals(listOf("desktop", "android", "web_pc"), staff.onlineClientTypes)
+        assertEquals("desktop", staff.lastClientType)
+
+        val onlineFallback = result.members[1]
+        assertTrue(onlineFallback.onlineClientTypes.isEmpty())
+        assertEquals("android", onlineFallback.lastClientType)
+
+        val offline = result.members[2]
+        assertEquals(listOf("desktop"), offline.onlineClientTypes)
+        assertEquals("web_mobile", offline.lastClientType)
+    }
+
+    @Test
+    fun resolveMemberClientTypeLabels_enforcesAdminOnlyGateAndOnlineOfflineRules() {
+        val multiOnline = Models.RoomMember().apply {
+            memberId = "u_1"
+            name = "客户A"
+            role = "customer"
+            online = true
+            onlineClientTypes.addAll(listOf("web_mobile", "desktop", "android", "desktop", "bad"))
+            lastClientType = "web_pc"
+        }
+        val fallbackOnline = Models.RoomMember().apply {
+            memberId = "u_2"
+            name = "客户B"
+            role = "customer"
+            online = true
+            lastClientType = "android"
+        }
+        val offlineWithLast = Models.RoomMember().apply {
+            memberId = "u_3"
+            name = "客户C"
+            role = "customer"
+            online = false
+            onlineClientTypes.add("desktop")
+            lastClientType = "web_mobile"
+        }
+        val offlineEmpty = Models.RoomMember().apply {
+            memberId = "u_4"
+            name = "客户D"
+            role = "customer"
+            online = false
+            lastClientType = ""
+        }
+        val ai = Models.RoomMember().apply {
+            memberId = "ai:assistant"
+            name = "项目助手"
+            role = "ai"
+            online = true
+            onlineClientTypes.add("desktop")
+            lastClientType = "desktop"
+        }
+
+        // Strict non-admin zero rendering
+        assertTrue(RoomMembersHelper.resolveMemberClientTypeLabels(multiOnline, false).isEmpty())
+        assertTrue(RoomMembersHelper.resolveMemberClientTypeLabels(offlineWithLast, false).isEmpty())
+
+        // Admin view
+        assertEquals(
+            listOf("PC EXE", "安卓端", "手机网页"),
+            RoomMembersHelper.resolveMemberClientTypeLabels(multiOnline, true)
+        )
+        assertEquals(
+            listOf("安卓端"),
+            RoomMembersHelper.resolveMemberClientTypeLabels(fallbackOnline, true)
+        )
+        assertEquals(
+            listOf("手机网页"),
+            RoomMembersHelper.resolveMemberClientTypeLabels(offlineWithLast, true)
+        )
+        assertTrue(RoomMembersHelper.resolveMemberClientTypeLabels(offlineEmpty, true).isEmpty())
+        assertTrue(RoomMembersHelper.resolveMemberClientTypeLabels(ai, true).isEmpty())
+    }
+
+    @Test
+    fun appendClientTypeQuery_appendsAndroidParamCleanly() {
+        assertEquals("X-Jianqiao-Client", RoomMembersHelper.CLIENT_TYPE_HEADER)
+        assertEquals("android", RoomMembersHelper.CLIENT_TYPE_ANDROID)
+        assertEquals(
+            "https://chat.aibbm.cn/api/admin/events?client=android",
+            RoomMembersHelper.appendClientTypeQuery("https://chat.aibbm.cn/api/admin/events", RoomMembersHelper.CLIENT_TYPE_ANDROID)
+        )
+        assertEquals(
+            "https://chat.aibbm.cn/api/rooms/r1/events?after_id=9&client=android",
+            RoomMembersHelper.appendClientTypeQuery("https://chat.aibbm.cn/api/rooms/r1/events?after_id=9", RoomMembersHelper.CLIENT_TYPE_ANDROID)
+        )
+        assertEquals(
+            "https://chat.aibbm.cn/api/users/events?client=android",
+            RoomMembersHelper.appendClientTypeQuery("https://chat.aibbm.cn/api/users/events?client=old", RoomMembersHelper.CLIENT_TYPE_ANDROID)
+        )
+    }
 }

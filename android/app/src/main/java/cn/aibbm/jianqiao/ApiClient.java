@@ -419,7 +419,9 @@ public final class ApiClient {
     }
 
     public static void applyAuthHeaders(Context ctx, HttpURLConnection conn) {
-        if (ctx == null || conn == null) return;
+        if (conn == null) return;
+        conn.setRequestProperty(RoomMembersHelper.CLIENT_TYPE_HEADER, RoomMembersHelper.CLIENT_TYPE_ANDROID);
+        if (ctx == null) return;
         String cookies = getCookieHeader(ctx);
         if (cookies != null && !cookies.isEmpty()) {
             conn.setRequestProperty("Cookie", cookies);
