@@ -3,7 +3,9 @@ import { normalizeRoomMembersPayload } from '../utils/members.js';
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
   DEFAULT_MAX_UPLOAD_MB,
-  buildUploadErrorMessage
+  UPLOAD_TIMEOUT_MS,
+  buildUploadErrorMessage,
+  computeUploadProgress
 } from '../utils/upload.js';
 
 async function requestJson(url, options = {}) {
@@ -310,31 +312,127 @@ export async function fetchUploadLimitMb() {
   return DEFAULT_MAX_UPLOAD_MB;
 }
 
-export async function uploadAttachmentMessage(
+export function uploadAttachmentMessage(
   roomToken,
   file,
-  { caption = '', isAdmin = false, replyToId = 0, maxBytes = DEFAULT_MAX_UPLOAD_BYTES } = {}
+  {
+    caption = '',
+    isAdmin = false,
+    replyToId = 0,
+    maxBytes = DEFAULT_MAX_UPLOAD_BYTES,
+    onProgress = null,
+    signal = null,
+    timeoutMs = UPLOAD_TIMEOUT_MS
+  } = {}
 ) {
-  const fd = new FormData();
-  fd.append('file', file);
-  if (caption) fd.append('content', caption);
-  fd.append('as_staff', isAdmin ? '1' : '0');
-  if (replyToId > 0) fd.append('reply_to_id', String(replyToId));
-  const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/messages`, {
-    method: 'POST',
-    body: fd
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error('已取消上传'), { aborted: true }));
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append('file', file);
+    if (caption) fd.append('content', caption);
+    fd.append('as_staff', isAdmin ? '1' : '0');
+    if (replyToId > 0) fd.append('reply_to_id', String(replyToId));
+
+    const xhr = new XMLHttpRequest();
+    const url = `/api/rooms/${encodeURIComponent(roomToken)}/messages`;
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const succeed = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const handleAbort = () => {
+      try {
+        xhr.abort();
+      } catch {}
+      fail(Object.assign(new Error('已取消上传'), { aborted: true }));
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    xhr.open('POST', url, true);
+    xhr.withCredentials = true;
+    xhr.timeout = Math.max(30000, Number(timeoutMs) || UPLOAD_TIMEOUT_MS);
+
+    if (xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        if (settled) return;
+        const total = ev?.lengthComputable ? ev.total : 0;
+        const loaded = Number(ev?.loaded) || 0;
+        onProgress?.(computeUploadProgress(loaded, total, 'uploading'));
+      };
+      xhr.upload.onload = () => {
+        if (settled) return;
+        const fileSize = Math.max(0, Number(file?.size) || 0);
+        onProgress?.(computeUploadProgress(fileSize, fileSize, 'processing'));
+      };
+    }
+
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+      const status = Number(xhr.status) || 0;
+      if (status === 401) {
+        fail(Object.assign(new Error('登录状态已过期'), { status: 401 }));
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        const message = buildUploadErrorMessage({
+          status,
+          serverError: data?.error || data?.message || '',
+          file,
+          maxBytes
+        });
+        fail(Object.assign(new Error(message), { status }));
+        return;
+      }
+      succeed(data?.message || data);
+    };
+
+    xhr.onerror = () => {
+      fail(Object.assign(new Error('网络中断，请检查网络后重试'), { status: 0 }));
+    };
+
+    xhr.ontimeout = () => {
+      fail(Object.assign(new Error('上传超时，请检查网络后重试'), { status: 0, timeout: true }));
+    };
+
+    xhr.onabort = () => {
+      fail(Object.assign(new Error('已取消上传'), { aborted: true }));
+    };
+
+    try {
+      xhr.send(fd);
+    } catch (err) {
+      fail(Object.assign(new Error(err?.message || '上传附件失败，请检查网络后重试'), { status: 0 }));
+    }
   });
-  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) {
-    const message = buildUploadErrorMessage({
-      status: res.status,
-      serverError: res.data?.error || res.data?.message || '',
-      file,
-      maxBytes
-    });
-    throw Object.assign(new Error(message), { status: res.status });
-  }
-  return res.data?.message || res.data;
 }
 
 export function buildAttachmentUrl(roomToken, attachmentId, download = false) {
