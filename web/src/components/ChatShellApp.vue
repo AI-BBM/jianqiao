@@ -90,6 +90,17 @@ import {
   mergeMessagesWithPendingUploads,
   validateUploadFileSize
 } from '../utils/upload.js';
+import {
+  WEB_UPDATE_POLL_INTERVAL_MS,
+  WEB_UPDATE_THROTTLE_MS,
+  canAutoReloadForAsset,
+  checkForNewWebAssets,
+  consumeRestoreRoomToken,
+  isSafeToAutoReload,
+  markAutoReloadedAsset,
+  readCurrentEntryAssets,
+  saveRestoreRoomToken
+} from '../utils/webUpdate.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
 
 const chatCache = createChatLocalCache();
@@ -162,8 +173,17 @@ const clientInstallGuide = ref(detectClientInstallGuide());
 const installGuideDismissed = ref(
   clientInstallGuide.value ? isInstallGuideDismissed(clientInstallGuide.value.kind) : true
 );
+const webUpdateAvailableKey = ref('');
+const webUpdateDismissedKey = ref('');
 const showDesktopUpdateBanner = computed(() =>
   shouldShowUpdateBanner(desktopUpdateState.value, dismissedUpdateVersion.value)
+);
+const showWebUpdateBanner = computed(() =>
+  Boolean(
+    auth.value.authenticated &&
+      webUpdateAvailableKey.value &&
+      webUpdateAvailableKey.value !== webUpdateDismissedKey.value
+  )
 );
 const showClientInstallGuide = computed(() =>
   Boolean(auth.value.authenticated && clientInstallGuide.value && !installGuideDismissed.value)
@@ -171,6 +191,11 @@ const showClientInstallGuide = computed(() =>
 let toastTimer = null;
 let presenceRefreshTimer = null;
 let darkMediaQuery = null;
+let webUpdatePollTimer = null;
+let lastWebUpdateCheckAt = 0;
+let webUpdateCheckInFlight = false;
+let pendingRestoreRoomToken = '';
+let currentWebEntryAssets = { js: '', css: '' };
 
 const routeRoomToken = computed(() => String(route.params?.token || '').trim());
 const accountKey = computed(() => (auth.value.authenticated ? resolveAccountKey(auth.value) : ''));
@@ -517,6 +542,84 @@ function handleDismissInstallGuide() {
   installGuideDismissed.value = true;
 }
 
+function hasAnyPendingUploads() {
+  return Object.values(pendingUploadsByRoom.value).some((list) => Array.isArray(list) && list.length > 0);
+}
+
+function isIdleForWebAutoReload() {
+  const hasActiveUploads = hasAnyPendingUploads();
+  const hasDraftText = Boolean(workspaceRef.value?.hasDraftText?.());
+  const hasOpenModal = Boolean(
+    membersDrawerOpen.value ||
+      readReceiptModalMessage.value ||
+      joinModalOpen.value ||
+      iosGuideOpen.value ||
+      editNicknameModalOpen.value ||
+      showMandatoryNicknameModal.value ||
+      workspaceRef.value?.hasOpenLightbox?.()
+  );
+  return isSafeToAutoReload({ hasActiveUploads, hasDraftText, hasOpenModal });
+}
+
+function triggerWebHotReload(assetKey) {
+  if (activeRoomToken.value) {
+    saveRestoreRoomToken(activeRoomToken.value);
+  }
+  if (assetKey) {
+    markAutoReloadedAsset(assetKey);
+  }
+  try {
+    window.location.reload();
+  } catch {}
+}
+
+function handleManualWebUpdateReload() {
+  if (hasAnyPendingUploads()) {
+    const ok = window.confirm('当前还有未完成的文件上传，确定立即刷新升级界面吗？');
+    if (!ok) return;
+  }
+  triggerWebHotReload(webUpdateAvailableKey.value);
+}
+
+function handleDismissWebUpdateBanner() {
+  webUpdateDismissedKey.value = webUpdateAvailableKey.value;
+}
+
+async function checkWebAppUpdate({ force = false } = {}) {
+  if (typeof window === 'undefined' || !auth.value.authenticated || !currentWebEntryAssets.js) return;
+
+  // If a newer web version was already detected while busy, auto-reload cleanly once idle
+  if (webUpdateAvailableKey.value) {
+    if (isIdleForWebAutoReload() && canAutoReloadForAsset(webUpdateAvailableKey.value)) {
+      triggerWebHotReload(webUpdateAvailableKey.value);
+    }
+    return;
+  }
+
+  const now = Date.now();
+  if (!force && now - lastWebUpdateCheckAt < WEB_UPDATE_THROTTLE_MS) {
+    return;
+  }
+  if (webUpdateCheckInFlight) return;
+
+  webUpdateCheckInFlight = true;
+  lastWebUpdateCheckAt = now;
+  try {
+    const res = await checkForNewWebAssets({
+      currentAssets: currentWebEntryAssets,
+      nowMs: now
+    });
+    if (!res.hasUpdate || !res.assetKey) return;
+
+    webUpdateAvailableKey.value = res.assetKey;
+    if (isIdleForWebAutoReload() && canAutoReloadForAsset(res.assetKey)) {
+      triggerWebHotReload(res.assetKey);
+    }
+  } finally {
+    webUpdateCheckInFlight = false;
+  }
+}
+
 function clearDesktopIncomingAlert() {
   try {
     window.jianqiaoDesktop?.clearIncomingAlert?.();
@@ -557,7 +660,11 @@ function maybeNotifyIncoming(msg, targetToken) {
 
 const sseManager = createSseManager({
   onStatusChange(status) {
+    const prev = sseStatus.value;
     sseStatus.value = status;
+    if (status === 'connected' && prev === 'reconnecting') {
+      checkWebAppUpdate();
+    }
   },
   onMessage(payload) {
     const msg = payload?.message || payload;
@@ -1237,7 +1344,15 @@ function handleBackFromSettings() {
 }
 
 function applyPostAuthLanding(preferredToken = '') {
-  const targetToken = preferredToken || routeRoomToken.value;
+  const restoreTok =
+    pendingRestoreRoomToken &&
+    (rooms.value.length === 0 || rooms.value.some((r) => r.token === pendingRestoreRoomToken))
+      ? pendingRestoreRoomToken
+      : '';
+  const targetToken = preferredToken || routeRoomToken.value || restoreTok;
+  if (restoreTok) {
+    pendingRestoreRoomToken = '';
+  }
   const landing = resolvePostLoginLanding({
     isAdmin: auth.value.isAdmin,
     needNickname: auth.value.needNickname,
@@ -1494,6 +1609,17 @@ function handleSidebarResizeKeydown(ev) {
 
 function onWindowFocus() {
   clearDesktopIncomingAlert();
+  checkWebAppUpdate();
+}
+
+function onDocumentVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    checkWebAppUpdate();
+  }
+}
+
+function onWindowOnline() {
+  checkWebAppUpdate();
 }
 
 watch(
@@ -1550,8 +1676,17 @@ onMounted(() => {
     soundEnabled.value = localStorage.getItem(SOUND_STORAGE_KEY) !== 'off';
   } catch {}
   applyThemePreference(savedTheme, false);
+  currentWebEntryAssets = readCurrentEntryAssets();
+  pendingRestoreRoomToken = consumeRestoreRoomToken();
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('focus', onWindowFocus);
+  window.addEventListener('online', onWindowOnline);
+  document.addEventListener('visibilitychange', onDocumentVisibilityChange);
+  webUpdatePollTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      checkWebAppUpdate();
+    }
+  }, WEB_UPDATE_POLL_INTERVAL_MS);
   if (typeof window.jianqiaoDesktop?.onScreenshotCopied === 'function') {
     unsubscribeScreenshotCopied = window.jianqiaoDesktop.onScreenshotCopied(() => {
       if (auth.value.authenticated && activeRoomToken.value) {
@@ -1595,6 +1730,12 @@ onBeforeUnmount(() => {
   cleanupSidebarResizeListeners();
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('focus', onWindowFocus);
+  window.removeEventListener('online', onWindowOnline);
+  document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
+  if (webUpdatePollTimer) {
+    clearInterval(webUpdatePollTimer);
+    webUpdatePollTimer = null;
+  }
   if (typeof unsubscribeScreenshotCopied === 'function') {
     unsubscribeScreenshotCopied();
     unsubscribeScreenshotCopied = null;
@@ -1652,6 +1793,31 @@ onBeforeUnmount(() => {
       @open-settings="handleOpenSettings('desktop')"
     >
       <template #mobile-top-banner>
+        <div
+          v-if="!isDesktop && navState.view === 'list' && showWebUpdateBanner"
+          id="webUpdateMobileBanner"
+          class="web-update-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="web-update-text">发现界面新版本，点击即可升级</span>
+          <div class="web-update-actions">
+            <button
+              type="button"
+              class="web-update-cta"
+              @click="handleManualWebUpdateReload"
+            >
+              立即刷新
+            </button>
+            <button
+              type="button"
+              class="web-update-dismiss"
+              @click="handleDismissWebUpdateBanner"
+            >
+              稍后
+            </button>
+          </div>
+        </div>
         <div
           v-if="!isDesktop && navState.view === 'list' && showClientInstallGuide"
           id="clientInstallGuideMobileBanner"
@@ -1730,6 +1896,33 @@ onBeforeUnmount(() => {
       @notify="showToast"
     >
       <template #top-banner>
+        <div
+          v-if="(isDesktop || navState.view === 'chat') && showWebUpdateBanner"
+          id="webUpdateBanner"
+          class="web-update-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="web-update-text">发现界面新版本，点击即可升级</span>
+          <div class="web-update-actions">
+            <button
+              id="webUpdateReloadBtn"
+              type="button"
+              class="web-update-cta"
+              @click="handleManualWebUpdateReload"
+            >
+              立即刷新
+            </button>
+            <button
+              id="webUpdateDismissBtn"
+              type="button"
+              class="web-update-dismiss"
+              @click="handleDismissWebUpdateBanner"
+            >
+              稍后
+            </button>
+          </div>
+        </div>
         <div
           v-if="(isDesktop || navState.view === 'chat') && showClientInstallGuide"
           id="clientInstallGuideBanner"

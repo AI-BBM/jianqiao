@@ -2861,6 +2861,89 @@ body.is-resizing-sidebar,
   }
 }
 
+/* Web Hot-Update Non-Blocking Top Banner (Issue #210) */
+.web-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  flex-shrink: 0;
+  min-width: 0;
+  background: rgba(59, 130, 246, 0.09);
+  border-bottom: 1px solid rgba(59, 130, 246, 0.24);
+  color: var(--text);
+}
+
+[data-theme='dark'] .web-update-banner {
+  background: rgba(59, 130, 246, 0.16);
+  border-bottom-color: rgba(96, 165, 250, 0.3);
+}
+
+.web-update-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.web-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.web-update-cta {
+  border: 0;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease;
+}
+
+.web-update-cta:hover {
+  background: #1d4ed8;
+}
+
+.web-update-dismiss {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.web-update-dismiss:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+@media (max-width: 768px) {
+  .web-update-banner {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .web-update-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
 /* Desktop In-App Auto-Update Banner (floating overlay, zero layout/scroll impact) */
 .desktop-update-banner {
   position: fixed;

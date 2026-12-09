@@ -1291,11 +1291,25 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', handleForegroundResume);
 });
 
+function hasDraftText() {
+  return (
+    String(draft.value || '').trim().length > 0 ||
+    Boolean(quoteMsg.value) ||
+    Boolean(activeChoiceDraft.value)
+  );
+}
+
+function hasOpenLightbox() {
+  return Boolean(lightboxState.value);
+}
+
 defineExpose({
   scrollToBottom,
   forceScrollForSend,
   resetScrollForRoom,
-  focusInput
+  focusInput,
+  hasDraftText,
+  hasOpenLightbox
 });
 </script>
 
