@@ -2164,7 +2164,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         boolean isSelfOrStaffOwn = (authState.isAdmin && "staff".equalsIgnoreCase(message.senderRole))
                 || (!authState.isAdmin && "customer".equalsIgnoreCase(message.senderRole) && !authState.userId.isEmpty() && message.senderId.equals(authState.userId));
         boolean alreadyRead = message.id > 0L && message.id <= target.lastReadMsgId;
-        if (!viewingThisRoom && !isSelfOrStaffOwn && !alreadyRead) {
+        if (RoomListSortHelper.shouldIncrementUnreadForMessage(viewingThisRoom, isSelfOrStaffOwn, alreadyRead, message)) {
             target.unreadCount += 1;
         } else if (viewingThisRoom) {
             target.applyReadMonotonic(message.id, 0);

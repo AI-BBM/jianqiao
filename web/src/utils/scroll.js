@@ -102,15 +102,17 @@ export function createScrollController({
     };
   }
 
-  function afterAppendMessage({ shouldScroll, isOwnMessage = false, count = 1 } = {}) {
+  function afterAppendMessage({ shouldScroll, isOwnMessage = false, count = 1, silent = false } = {}) {
     const effectiveScroll = Boolean(shouldScroll || isOwnMessage || pinnedToBottom);
     if (effectiveScroll) {
       pinnedToBottom = true;
       unreadBelowCount = 0;
       distanceFromBottom = 0;
-    } else {
+    } else if (!silent) {
       const increment = Math.max(1, Number(count) || 1);
       unreadBelowCount += increment;
+      pinnedToBottom = false;
+    } else {
       pinnedToBottom = false;
     }
     return {

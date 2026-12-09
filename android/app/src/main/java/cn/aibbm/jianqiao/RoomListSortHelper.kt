@@ -207,30 +207,51 @@ object RoomListSortHelper {
     }
 
     @JvmStatic
+    fun shouldIncrementUnreadForMessage(
+        viewingThisRoom: Boolean,
+        isSelfOrStaffOwn: Boolean,
+        alreadyRead: Boolean,
+        message: Models.ChatMessage?
+    ): Boolean {
+        if (message == null) return false
+        if (viewingThisRoom || isSelfOrStaffOwn || alreadyRead) return false
+        if (message.isSystemNotice() || KeepAliveHelper.isSystemNoticeEvent(message.senderRole, message.msgType)) {
+            return false
+        }
+        return true
+    }
+
+    @JvmStatic
     fun applyMessageUpdate(
         target: Models.RoomInfo?,
         message: Models.ChatMessage?,
         nowMs: Long
     ) {
         if (target == null || message == null) return
-        val contentTrimmed = message.content?.trim().orEmpty()
-        val preview = when {
-            contentTrimmed.isNotEmpty() -> contentTrimmed
-            message.hasAttachment() -> if (message.isImageAttachment()) "[图片]" else "[文件] ${message.attachmentName ?: "附件"}"
-            else -> "新消息"
+        val isSystem = message.isSystemNotice() ||
+            KeepAliveHelper.isSystemNoticeEvent(message.senderRole, message.msgType)
+        val preserveUnreadPreview = isSystem && target.unreadCount > 0
+
+        if (!preserveUnreadPreview) {
+            val contentTrimmed = message.content?.trim().orEmpty()
+            val preview = when {
+                contentTrimmed.isNotEmpty() -> contentTrimmed
+                message.hasAttachment() -> if (message.isImageAttachment()) "[图片]" else "[文件] ${message.attachmentName ?: "附件"}"
+                else -> "新消息"
+            }
+            target.lastPreview = preview
+            if (!message.senderName.isNullOrEmpty()) {
+                target.lastSenderName = message.senderName
+            }
+            if (!message.senderRole.isNullOrEmpty()) {
+                target.lastSenderRole = message.senderRole
+            }
+            if (!message.senderId.isNullOrEmpty()) {
+                target.lastSenderId = message.senderId
+            }
+            val created = message.createdAt?.trim().orEmpty()
+            target.lastMessageAt = if (created.isNotEmpty()) created else formatUtcIso(nowMs)
         }
-        target.lastPreview = preview
-        if (!message.senderName.isNullOrEmpty()) {
-            target.lastSenderName = message.senderName
-        }
-        if (!message.senderRole.isNullOrEmpty()) {
-            target.lastSenderRole = message.senderRole
-        }
-        if (!message.senderId.isNullOrEmpty()) {
-            target.lastSenderId = message.senderId
-        }
-        val created = message.createdAt?.trim().orEmpty()
-        target.lastMessageAt = if (created.isNotEmpty()) created else formatUtcIso(nowMs)
         if (message.id > target.lastMessageId) {
             target.lastMessageId = message.id
         }

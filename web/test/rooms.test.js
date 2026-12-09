@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeTotalUnread } from '../src/utils/navigation.js';
 import {
   applyMessageToRoomList,
   filterAndSortRooms,
@@ -199,5 +200,65 @@ describe('WeChat-Style Multi-Pin Ordering, Live Float & Room Previews', () => {
     expect(formatRoomTime('2026-12-04 09:05:00', now)).toBe('09:05');
     expect(formatRoomTime('2026-12-03 18:00:00', now)).toBe('昨天');
     expect(formatRoomTime('2026-11-20 12:00:00', now)).toBe('11-20');
+  });
+
+  it('keeps system notices completely silent: never increments unread_count or total unread and preserves real unread preview (Issue #228)', () => {
+    const beforeTotal = computeTotalUnread(baseRooms, 'D').total;
+
+    // 1. Room C (unread_count = 0) receives a system notice (msg_type="system") while not viewing -> stays 0
+    const afterSysByType = applyMessageToRoomList(
+      baseRooms,
+      'C',
+      {
+        id: 2001,
+        msg_type: 'system',
+        sender_role: 'system',
+        sender_name: '系统通知',
+        content: '项目进展：已完成部署',
+        created_at: '2026-12-04T15:00:00Z'
+      },
+      { isViewingActive: false }
+    );
+    const roomC = afterSysByType.find((r) => r.token === 'C');
+    expect(roomC.unread_count).toBe(0);
+    expect(roomC.last_message_id).toBe(2001);
+    expect(computeTotalUnread(afterSysByType, 'D').total).toBe(beforeTotal);
+
+    // 2. Room A (unread_count = 3, with real unread preview) receives a system notice (sender_role="system") -> stays 3 and preserves real unread preview
+    const afterSysByRole = applyMessageToRoomList(
+      afterSysByType,
+      'A',
+      {
+        id: 2002,
+        msg_type: 'text',
+        sender_role: 'system',
+        sender_name: '系统通知',
+        content: '系统提示：@小旭 请留意',
+        created_at: '2026-12-04T15:01:00Z'
+      },
+      { isViewingActive: false }
+    );
+    const roomA = afterSysByRole.find((r) => r.token === 'A');
+    expect(roomA.unread_count).toBe(3);
+    expect(roomA.last_preview).toBe('项目助手: @小旭 **已完成** `v2.4.2`');
+    expect(roomA.last_sender_name).toBe('项目助手');
+    expect(computeTotalUnread(afterSysByRole, 'D').total).toBe(beforeTotal);
+
+    // 3. Normal customer message on Room C still increments unread_count from 0 -> 1 cleanly
+    const afterNormal = applyMessageToRoomList(
+      afterSysByRole,
+      'C',
+      {
+        id: 2003,
+        msg_type: 'text',
+        sender_role: 'customer',
+        sender_name: '客户王总',
+        content: '你好，麻烦看一下这个方案',
+        created_at: '2026-12-04T15:02:00Z'
+      },
+      { isViewingActive: false }
+    );
+    expect(afterNormal.find((r) => r.token === 'C').unread_count).toBe(1);
+    expect(computeTotalUnread(afterNormal, 'D').total).toBe(beforeTotal + 1);
   });
 });
