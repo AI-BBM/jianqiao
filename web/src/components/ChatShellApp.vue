@@ -91,6 +91,14 @@ import {
   validateUploadFileSize
 } from '../utils/upload.js';
 import {
+  OFFLINE_BANNER_TEXT,
+  OFFLINE_SEND_TIP,
+  clearOfflineAuthSnapshot,
+  loadOfflineAuthSnapshot,
+  resolveOfflineBootstrapAction,
+  saveOfflineAuthSnapshot
+} from '../utils/offline.js';
+import {
   WEB_UPDATE_POLL_INTERVAL_MS,
   WEB_UPDATE_THROTTLE_MS,
   canAutoReloadForAsset,
@@ -129,6 +137,8 @@ const hasMore = ref(false);
 const initialLoading = ref(false);
 const loadingMore = ref(false);
 const sending = ref(false);
+const offlineMode = ref(false);
+const reconnectingOffline = ref(false);
 const maxUploadBytes = ref(DEFAULT_MAX_UPLOAD_BYTES);
 const directUploadEnabled = ref(false);
 const pendingUploadsByRoom = ref({});
@@ -587,7 +597,14 @@ function handleDismissWebUpdateBanner() {
 }
 
 async function checkWebAppUpdate({ force = false } = {}) {
-  if (typeof window === 'undefined' || !auth.value.authenticated || !currentWebEntryAssets.js) return;
+  if (
+    typeof window === 'undefined' ||
+    !auth.value.authenticated ||
+    offlineMode.value ||
+    !currentWebEntryAssets.js
+  ) {
+    return;
+  }
 
   // If a newer web version was already detected while busy, auto-reload cleanly once idle
   if (webUpdateAvailableKey.value) {
@@ -800,7 +817,7 @@ async function openRoom(token, { pushRoute = true } = {}) {
   syncNavState(viewNav.openChat(clean));
   loadingMore.value = false;
 
-  if (auth.value.isAdmin) {
+  if (auth.value.isAdmin && !offlineMode.value) {
     // Non-blocking background prefetch of room members & customer read cursors
     loadRoomMembers(clean, { silent: true });
   }
@@ -826,6 +843,31 @@ async function openRoom(token, { pushRoute = true } = {}) {
 
   if (pushRoute && route.path !== `/r/${clean}`) {
     router.push(`/r/${clean}`).catch(() => {});
+  }
+
+  // Offline read-only mode: hydrate strictly from local L1/IndexedDB cache without network error toasts
+  if (offlineMode.value) {
+    try {
+      if (!displayedFromCache && key) {
+        const l2Snap = await chatCache.getRecentMessages(key, clean, ROOM_MESSAGE_PAGE_SIZE);
+        if (seq !== roomLoadSeq || activeRoomToken.value !== clean) return;
+        if (l2Snap && l2Snap.messages.length > 0) {
+          messages.value = l2Snap.messages;
+          hasMore.value = Boolean(l2Snap.hasOlderLocal);
+          initialLoading.value = false;
+          displayedFromCache = true;
+          await nextTick();
+          if (seq === roomLoadSeq && activeRoomToken.value === clean) {
+            workspaceRef.value?.resetScrollForRoom?.();
+          }
+        }
+      }
+    } finally {
+      if (seq === roomLoadSeq) {
+        initialLoading.value = false;
+      }
+    }
+    return;
   }
 
   // Decouple room detail metadata fetch from message rendering/sync so neither blocks the other
@@ -929,6 +971,10 @@ async function openRoom(token, { pushRoute = true } = {}) {
 }
 
 async function handleJoinRoom(token) {
+  if (offlineMode.value) {
+    showToast('当前处于离线状态，恢复网络后即可加入会话');
+    return;
+  }
   joinModalOpen.value = false;
   await openRoom(token, { pushRoute: true });
   refreshRoomList(false);
@@ -966,8 +1012,10 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
       ROOM_MESSAGE_PAGE_SIZE,
       localOlder.hasMoreHistory
     );
-    if (loadSource === 'local_only') {
-      const nextHasMore = localOlder.remainingOlderCount > 0 || localOlder.hasMoreHistory;
+    if (loadSource === 'local_only' || offlineMode.value) {
+      const nextHasMore = offlineMode.value
+        ? localOlder.remainingOlderCount > 0
+        : localOlder.remainingOlderCount > 0 || localOlder.hasMoreHistory;
       const merged = mergeOlderMessagesPage(messages.value, localOlder.messages, nextHasMore);
       if (merged.prependedCount > 0) {
         beforePrepend?.();
@@ -1011,6 +1059,11 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
 }
 
 async function handleSendText({ content, replyToId, onSuccess, onError }) {
+  if (offlineMode.value) {
+    showToast(OFFLINE_SEND_TIP);
+    onError?.(new Error(OFFLINE_SEND_TIP));
+    return;
+  }
   if (!activeRoomToken.value || sending.value) {
     onError?.(new Error('当前正在发送，请稍候重试'));
     return;
@@ -1196,6 +1249,10 @@ async function runPendingUploadTask(clientTempId) {
 }
 
 async function handleUploadFile({ file, replyToId }) {
+  if (offlineMode.value) {
+    showToast(OFFLINE_SEND_TIP);
+    return;
+  }
   const targetRoom = activeRoomToken.value;
   if (!targetRoom || !file) return;
   const check = validateUploadFileSize(file, { maxBytes: maxUploadBytes.value });
@@ -1300,6 +1357,10 @@ function handleTogglePin(token) {
 
 async function handleRemoveRoom(room) {
   if (!room?.token || auth.value.isAdmin) return;
+  if (offlineMode.value) {
+    showToast('当前处于离线状态，恢复网络后可管理会话');
+    return;
+  }
   if (!window.confirm(`确定将「${room.name || room.token}」移出会话列表吗？`)) return;
   const ok = await removeUserRoom(room.token);
   if (ok) {
@@ -1398,27 +1459,32 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
   bootstrapping.value = true;
   try {
     const st = await fetchSessionState();
-    if (st.authenticated) {
-      if (loginResult?.needNickname && !st.isAdmin) {
-        st.needNickname = true;
-      }
-      auth.value = st;
-      asStaff.value = Boolean(st.isAdmin);
-      const key = resolveAccountKey(st);
+    const action = resolveOfflineBootstrapAction(st, loadOfflineAuthSnapshot());
 
-      if (!st.isAdmin && st.rooms.length > 0) {
-        rooms.value = st.rooms;
-        chatCache.saveRooms(key, st.rooms).catch(() => {});
-        sseManager.startGlobal(st.isAdmin);
+    if (action.mode === 'online') {
+      offlineMode.value = false;
+      const authedState = action.auth;
+      if (loginResult?.needNickname && !authedState.isAdmin) {
+        authedState.needNickname = true;
+      }
+      auth.value = authedState;
+      asStaff.value = Boolean(authedState.isAdmin);
+      saveOfflineAuthSnapshot(authedState);
+      const key = resolveAccountKey(authedState);
+
+      if (!authedState.isAdmin && authedState.rooms.length > 0) {
+        rooms.value = authedState.rooms;
+        chatCache.saveRooms(key, authedState.rooms).catch(() => {});
+        sseManager.startGlobal(authedState.isAdmin);
         applyPostAuthLanding(preferredToken);
       } else {
         // Hydrate cached rooms immediately after confirmed authentication, then refresh in background
         const cachedRooms = await chatCache.getRooms(key);
         if (cachedRooms.length > 0) {
           rooms.value = cachedRooms;
-          sseManager.startGlobal(st.isAdmin);
+          sseManager.startGlobal(authedState.isAdmin);
           applyPostAuthLanding(preferredToken);
-          fetchRooms(st.isAdmin)
+          fetchRooms(authedState.isAdmin)
             .then((freshRooms) => {
               if (!auth.value.authenticated || resolveAccountKey(auth.value) !== key) return;
               rooms.value = freshRooms;
@@ -1431,14 +1497,27 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
               if (err?.status === 401) handleSessionExpired();
             });
         } else {
-          const freshRooms = await fetchRooms(st.isAdmin).catch(() => []);
+          const freshRooms = await fetchRooms(authedState.isAdmin).catch(() => []);
           rooms.value = freshRooms;
           chatCache.saveRooms(key, freshRooms).catch(() => {});
-          sseManager.startGlobal(st.isAdmin);
+          sseManager.startGlobal(authedState.isAdmin);
           applyPostAuthLanding(preferredToken);
         }
       }
+    } else if (action.mode === 'offline') {
+      offlineMode.value = true;
+      auth.value = action.auth;
+      asStaff.value = Boolean(action.auth.isAdmin);
+      const key = resolveAccountKey(action.auth);
+      const cachedRooms = key ? await chatCache.getRooms(key) : [];
+      rooms.value = cachedRooms;
+      sseManager.stop();
+      applyPostAuthLanding(preferredToken);
     } else {
+      offlineMode.value = false;
+      if (action.shouldClearSnapshot) {
+        clearOfflineAuthSnapshot();
+      }
       auth.value = st;
       rooms.value = [];
       activeRoomToken.value = '';
@@ -1469,6 +1548,8 @@ function handleNicknameSaved({ nickname }) {
 }
 
 function handleSessionExpired() {
+  offlineMode.value = false;
+  clearOfflineAuthSnapshot();
   sseManager.stop();
   cleanupAllPendingUploads();
   chatCache.clearMemoryCache();
@@ -1502,6 +1583,8 @@ function handleSessionExpired() {
 
 async function handleLogout() {
   const wasAdmin = auth.value.isAdmin;
+  offlineMode.value = false;
+  clearOfflineAuthSnapshot();
   sseManager.stop();
   cleanupAllPendingUploads();
   chatCache.clearMemoryCache();
@@ -1631,7 +1714,89 @@ function refreshUploadCapabilities() {
     .catch(() => {});
 }
 
+async function handleReconnectOnline({ manual = false } = {}) {
+  if (reconnectingOffline.value) return;
+  reconnectingOffline.value = true;
+  try {
+    const st = await fetchSessionState();
+    if (st.authenticated) {
+      offlineMode.value = false;
+      auth.value = st;
+      asStaff.value = Boolean(st.isAdmin);
+      saveOfflineAuthSnapshot(st);
+      sseManager.startGlobal(st.isAdmin);
+      refreshUploadCapabilities();
+      checkWebAppUpdate();
+      refreshRoomList(false);
+
+      const curRoom = activeRoomToken.value;
+      const key = resolveAccountKey(st);
+      if (curRoom) {
+        if (st.isAdmin) {
+          loadRoomMembers(curRoom, { silent: true });
+        }
+        const seq = roomLoadSeq;
+        chatCache
+          .syncRoomMessages({
+            accountKey: key,
+            roomToken: curRoom,
+            fetchRoomMessages,
+            initialLimit: ROOM_MESSAGE_PAGE_SIZE
+          })
+          .then((syncRes) => {
+            if (seq !== roomLoadSeq || activeRoomToken.value !== curRoom) return;
+            if (syncRes.replaced) {
+              messages.value = syncRes.messages;
+              hasMore.value = syncRes.hasMoreHistory;
+            } else if (syncRes.addedMessages.length > 0) {
+              messages.value = mergeMessagesById(messages.value, syncRes.addedMessages);
+              hasMore.value = hasMore.value || syncRes.hasMoreHistory;
+            }
+            const latestId = messages.value.length > 0 ? messages.value[messages.value.length - 1].id : 0;
+            if (latestId > 0) {
+              markRoomRead(st.isAdmin, curRoom, latestId).catch(() => {});
+            }
+          })
+          .catch((err) => {
+            if (err?.status === 401) handleSessionExpired();
+          });
+      } else if (rooms.value.length === 0) {
+        applyPostAuthLanding();
+      }
+
+      if (manual) {
+        showToast('网络已恢复，已同步最新消息');
+      }
+      return;
+    }
+
+    if (!st.networkError) {
+      clearOfflineAuthSnapshot();
+      handleSessionExpired();
+      return;
+    }
+
+    offlineMode.value = true;
+    if (manual) {
+      showToast('网络仍未恢复，请稍后重试');
+    }
+  } finally {
+    reconnectingOffline.value = false;
+  }
+}
+
+function onWindowOffline() {
+  if (auth.value.authenticated) {
+    offlineMode.value = true;
+    sseManager.stop();
+  }
+}
+
 function onWindowOnline() {
+  if (auth.value.authenticated && offlineMode.value) {
+    handleReconnectOnline({ manual: false });
+    return;
+  }
   checkWebAppUpdate();
   refreshUploadCapabilities();
 }
@@ -1695,6 +1860,7 @@ onMounted(() => {
   window.addEventListener('resize', onWindowResize);
   window.addEventListener('focus', onWindowFocus);
   window.addEventListener('online', onWindowOnline);
+  window.addEventListener('offline', onWindowOffline);
   document.addEventListener('visibilitychange', onDocumentVisibilityChange);
   webUpdatePollTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -1739,6 +1905,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize);
   window.removeEventListener('focus', onWindowFocus);
   window.removeEventListener('online', onWindowOnline);
+  window.removeEventListener('offline', onWindowOffline);
   document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
   if (webUpdatePollTimer) {
     clearInterval(webUpdatePollTimer);
@@ -1801,6 +1968,23 @@ onBeforeUnmount(() => {
       @open-settings="handleOpenSettings('desktop')"
     >
       <template #mobile-top-banner>
+        <div
+          v-if="!isDesktop && navState.view === 'list' && offlineMode"
+          id="offlineMobileBanner"
+          class="offline-mode-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="offline-mode-text">{{ OFFLINE_BANNER_TEXT }}</span>
+          <button
+            type="button"
+            class="offline-reconnect-btn"
+            :disabled="reconnectingOffline"
+            @click="handleReconnectOnline({ manual: true })"
+          >
+            {{ reconnectingOffline ? '重连中…' : '立即重连' }}
+          </button>
+        </div>
         <div
           v-if="!isDesktop && navState.view === 'list' && showWebUpdateBanner"
           id="webUpdateMobileBanner"
@@ -1887,6 +2071,7 @@ onBeforeUnmount(() => {
       :initial-loading="initialLoading"
       :loading-more="loadingMore"
       :sending="sending"
+      :offline-mode="offlineMode"
       :self-mention-names="selfMentionNames"
       :other-rooms-unread="unreadSummary.otherRooms"
       :sse-status="sseStatus"
@@ -1904,6 +2089,24 @@ onBeforeUnmount(() => {
       @notify="showToast"
     >
       <template #top-banner>
+        <div
+          v-if="(isDesktop || navState.view === 'chat') && offlineMode"
+          id="offlineBanner"
+          class="offline-mode-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="offline-mode-text">{{ OFFLINE_BANNER_TEXT }}</span>
+          <button
+            id="offlineReconnectBtn"
+            type="button"
+            class="offline-reconnect-btn"
+            :disabled="reconnectingOffline"
+            @click="handleReconnectOnline({ manual: true })"
+          >
+            {{ reconnectingOffline ? '重连中…' : '立即重连' }}
+          </button>
+        </div>
         <div
           v-if="(isDesktop || navState.view === 'chat') && showWebUpdateBanner"
           id="webUpdateBanner"
