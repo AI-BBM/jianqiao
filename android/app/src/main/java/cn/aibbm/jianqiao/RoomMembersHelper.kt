@@ -109,6 +109,8 @@ object RoomMembersHelper {
             isSelf = obj.optBoolean("is_self", false)
             joinedAt = obj.optString("joined_at", "").trim()
             lastSeenAt = obj.optString("last_seen_at", "").trim()
+            lastReadMsgId = max(0L, obj.optLong("last_read_msg_id", obj.optLong("lastReadMsgId", 0L)))
+            readAt = obj.optString("read_at", obj.optString("readAt", "")).trim()
         }
     }
 

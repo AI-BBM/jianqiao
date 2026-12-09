@@ -21,6 +21,7 @@ import IosGuideModal from './IosGuideModal.vue';
 import JoinRoomModal from './JoinRoomModal.vue';
 import LoginScreen from './LoginScreen.vue';
 import NicknameModal from './NicknameModal.vue';
+import ReadReceiptModal from './ReadReceiptModal.vue';
 import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
@@ -32,6 +33,10 @@ import {
   isInstallGuideDismissed
 } from '../utils/installGuide.js';
 import { dispatchIncomingNotification, isDesktopClient } from '../utils/notifications.js';
+import {
+  applyReadReceiptToMembers,
+  mergeRoomMembersReadCursors
+} from '../utils/readReceipts.js';
 import { stripMarkdownToPreview } from '../utils/markdown.js';
 import {
   computeTotalUnread,
@@ -138,6 +143,8 @@ const membersDrawerOpen = ref(false);
 const membersLoading = ref(false);
 const membersError = ref('');
 const roomMembersData = ref(null);
+const roomMembersMap = ref({});
+const readReceiptModalMessage = ref(null);
 const notificationPermission = ref(
   typeof Notification !== 'undefined' ? Notification.permission : 'denied'
 );
@@ -207,6 +214,14 @@ const activeRoomDisplayName = computed(() =>
   activeRoomSummary.value ? getRoomDisplayName(activeRoomSummary.value) : '舰桥'
 );
 
+const activeRoomMembersList = computed(() => {
+  if (!auth.value.isAdmin) return [];
+  const tok = activeRoomToken.value;
+  if (!tok) return [];
+  const data = roomMembersMap.value[tok] || roomMembersData.value;
+  return Array.isArray(data?.members) ? data.members : [];
+});
+
 function clearPresenceRefreshTimer() {
   if (presenceRefreshTimer) {
     clearTimeout(presenceRefreshTimer);
@@ -251,13 +266,27 @@ async function loadRoomMembers(token, { silent = false } = {}) {
   }
   try {
     const data = await fetchRoomMembers(tok);
+    const prevCached = roomMembersMap.value[tok]?.members;
+    const mergedData =
+      auth.value.isAdmin && Array.isArray(prevCached)
+        ? {
+            ...data,
+            members: mergeRoomMembersReadCursors(prevCached, data.members)
+          }
+        : data;
+    if (auth.value.isAdmin) {
+      roomMembersMap.value = {
+        ...roomMembersMap.value,
+        [tok]: mergedData
+      };
+    }
     if (activeRoomToken.value !== tok) return;
-    roomMembersData.value = data;
+    roomMembersData.value = mergedData;
     membersError.value = '';
     applyPresenceCounts(tok, {
-      memberCount: data.totalCount,
-      onlineCount: data.onlineCount,
-      offlineCount: data.offlineCount
+      memberCount: mergedData.totalCount,
+      onlineCount: mergedData.onlineCount,
+      offlineCount: mergedData.offlineCount
     });
   } catch (err) {
     if (activeRoomToken.value !== tok) return;
@@ -286,6 +315,14 @@ function handleOpenRoomInfo() {
   }
   membersDrawerOpen.value = true;
   loadRoomMembers(activeRoomToken.value, { silent: false });
+}
+
+function handleOpenReadReceipt(msg) {
+  if (!auth.value.isAdmin || !msg || !msg.id) return;
+  readReceiptModalMessage.value = msg;
+  if (activeRoomToken.value && !roomMembersMap.value[activeRoomToken.value]) {
+    loadRoomMembers(activeRoomToken.value, { silent: true });
+  }
 }
 
 function handleOpenSettingsFromDrawer() {
@@ -565,6 +602,34 @@ const sseManager = createSseManager({
       rooms.value = copy;
     }
   },
+  onReadReceipt(payload) {
+    if (!auth.value.isAdmin || !payload || typeof payload !== 'object') return;
+    const tok = String(payload.room_token || '').trim();
+    if (!tok) return;
+    const existing = roomMembersMap.value[tok] || (activeRoomToken.value === tok ? roomMembersData.value : null);
+    if (existing && Array.isArray(existing.members)) {
+      const applied = applyReadReceiptToMembers(existing.members, payload);
+      if (applied.changed) {
+        const nextData = {
+          ...existing,
+          members: applied.members,
+          totalCount: Math.max(Number(existing.totalCount || 0), applied.members.length)
+        };
+        roomMembersMap.value = {
+          ...roomMembersMap.value,
+          [tok]: nextData
+        };
+        if (activeRoomToken.value === tok) {
+          roomMembersData.value = nextData;
+        }
+      }
+      if (!applied.matched && activeRoomToken.value === tok) {
+        loadRoomMembers(tok, { silent: true });
+      }
+    } else if (activeRoomToken.value === tok) {
+      loadRoomMembers(tok, { silent: true });
+    }
+  },
   onPresence(payload) {
     const tok = String(payload?.room_token || '').trim();
     if (!tok) return;
@@ -608,13 +673,19 @@ async function openRoom(token, { pushRoute = true } = {}) {
   const key = accountKey.value;
   if (activeRoomToken.value !== clean) {
     membersDrawerOpen.value = false;
-    roomMembersData.value = null;
+    readReceiptModalMessage.value = null;
+    roomMembersData.value = auth.value.isAdmin ? roomMembersMap.value[clean] || null : null;
     membersError.value = '';
     clearPresenceRefreshTimer();
   }
   activeRoomToken.value = clean;
   syncNavState(viewNav.openChat(clean));
   loadingMore.value = false;
+
+  if (auth.value.isAdmin) {
+    // Non-blocking background prefetch of room members & customer read cursors
+    loadRoomMembers(clean, { silent: true });
+  }
 
   // L1 memory hot-cache hit: 0ms synchronous instant display without clearing screen or spinner
   const l1Snap = key ? chatCache.getRecentMessagesSync(key, clean, ROOM_MESSAGE_PAGE_SIZE) : null;
@@ -1081,7 +1152,9 @@ function handleSessionExpired() {
   sseManager.stop();
   chatCache.clearMemoryCache();
   membersDrawerOpen.value = false;
+  readReceiptModalMessage.value = null;
   roomMembersData.value = null;
+  roomMembersMap.value = {};
   membersError.value = '';
   clearPresenceRefreshTimer();
   auth.value = {
@@ -1111,7 +1184,9 @@ async function handleLogout() {
   sseManager.stop();
   chatCache.clearMemoryCache();
   membersDrawerOpen.value = false;
+  readReceiptModalMessage.value = null;
   roomMembersData.value = null;
+  roomMembersMap.value = {};
   membersError.value = '';
   clearPresenceRefreshTimer();
   await logoutSession(wasAdmin);
@@ -1435,12 +1510,14 @@ onBeforeUnmount(() => {
       :self-mention-names="selfMentionNames"
       :other-rooms-unread="unreadSummary.otherRooms"
       :sse-status="sseStatus"
+      :room-members="activeRoomMembersList"
       @back="handleBackToList"
       @load-more="handleLoadMore"
       @send-text="handleSendText"
       @upload-file="handleUploadFile"
       @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
       @open-room-info="handleOpenRoomInfo"
+      @open-read-receipt="handleOpenReadReceipt"
       @notify="showToast"
     >
       <template #top-banner>
@@ -1589,6 +1666,14 @@ onBeforeUnmount(() => {
       @refresh="loadRoomMembers(activeRoomToken, { silent: false })"
       @open-settings="handleOpenSettingsFromDrawer"
       @copy-room-url="handleCopyRoomUrl"
+    />
+
+    <ReadReceiptModal
+      v-if="auth.isAdmin"
+      :open="Boolean(readReceiptModalMessage)"
+      :message="readReceiptModalMessage"
+      :members="activeRoomMembersList"
+      @close="readReceiptModalMessage = null"
     />
   </div>
 

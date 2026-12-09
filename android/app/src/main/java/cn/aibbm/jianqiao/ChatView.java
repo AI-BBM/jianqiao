@@ -57,6 +57,7 @@ public final class ChatView extends LinearLayout {
         void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
         void onFailedMessageClick(Models.ChatMessage msg);
+        void onReadReceiptClick(Models.ChatMessage msg);
     }
 
     private static final class RoundedOutlineProvider extends ViewOutlineProvider {
@@ -235,6 +236,7 @@ public final class ChatView extends LinearLayout {
     private final Map<String, ChatChoiceHelper.ChoiceSelection> submittedChoiceAnswers = new HashMap<>();
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
+    private final List<Models.RoomMember> roomMembers = new ArrayList<>();
     private final Set<String> expandedSystemNoticeIds = new HashSet<>();
     private final List<String> selfMentionNames = new ArrayList<>();
     private final List<ChatMentionHelper.MentionCandidate> allMentionCandidates = new ArrayList<>();
@@ -992,6 +994,7 @@ public final class ChatView extends LinearLayout {
         this.roomBotName = ChatMentionHelper.DEFAULT_BOT_NAME;
         this.roomBaseTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "会话";
         this.roomMemberCount = 0;
+        this.roomMembers.clear();
         expandedSystemNoticeIds.clear();
         activeChoiceDraft = null;
         reEditingChoiceKeys.clear();
@@ -1053,6 +1056,14 @@ public final class ChatView extends LinearLayout {
     public void updateRoomMemberCount(int memberCount) {
         roomMemberCount = Math.max(0, memberCount);
         applyTitleDisplay();
+    }
+
+    public void setRoomMembers(List<Models.RoomMember> members) {
+        roomMembers.clear();
+        if (isAdmin && members != null) {
+            roomMembers.addAll(members);
+        }
+        adapter.notifyDataSetChanged();
     }
 
     public String getRoomBaseTitle() {
@@ -2040,15 +2051,71 @@ public final class ChatView extends LinearLayout {
                 }
             }
 
-            // Subtle "引用回复" action below delivered messages only
+            // Subtle "引用回复" + admin-only read receipt badge below delivered messages only
             if (!msg.isLocalPendingOrFailed()) {
+                LinearLayout footerRow = new LinearLayout(ctx);
+                footerRow.setOrientation(LinearLayout.HORIZONTAL);
+                footerRow.setGravity(Gravity.CENTER_VERTICAL);
+                LayoutParams frLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                frLp.topMargin = UiTheme.dp(ctx, 2);
+
                 TextView quoteBtn = new TextView(ctx);
                 quoteBtn.setText("引用回复");
                 quoteBtn.setTextSize(12);
                 quoteBtn.setTextColor(theme.textMuted);
                 quoteBtn.setPadding(UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2));
                 quoteBtn.setOnClickListener(new QuoteClickListener(owner, msg));
-                contentCol.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                TextView receiptBadge = null;
+                if (owner.isAdmin && ReadReceiptHelper.shouldShowMessageReadStatus(true, msg, owner.roomMembers)) {
+                    ReadReceiptHelper.MessageReadSummary summary =
+                            ReadReceiptHelper.computeMessageReadSummary(msg, owner.roomMembers);
+                    if (summary.getTotal() > 0 && !summary.getLabel().isEmpty()) {
+                        receiptBadge = new TextView(ctx);
+                        receiptBadge.setText(summary.getLabel());
+                        receiptBadge.setTextSize(11);
+                        receiptBadge.setTypeface(Typeface.DEFAULT_BOLD);
+                        int bgColor;
+                        int fgColor;
+                        if (summary.getStatus() == ReadReceiptHelper.ReadStatus.ALL) {
+                            bgColor = theme.night ? Color.parseColor("#133A29") : Color.parseColor("#E6F8EE");
+                            fgColor = theme.night ? Color.parseColor("#34D399") : Color.parseColor("#07C160");
+                        } else if (summary.getStatus() == ReadReceiptHelper.ReadStatus.PARTIAL) {
+                            bgColor = theme.night ? Color.parseColor("#133A29") : Color.parseColor("#ECFDF5");
+                            fgColor = theme.night ? Color.parseColor("#34D399") : Color.parseColor("#059669");
+                        } else {
+                            bgColor = theme.night ? Color.parseColor("#252B33") : Color.parseColor("#EEF2F6");
+                            fgColor = theme.night ? Color.parseColor("#94A3B8") : Color.parseColor("#64748B");
+                        }
+                        receiptBadge.setTextColor(fgColor);
+                        receiptBadge.setBackground(UiTheme.rounded(bgColor, UiTheme.dp(ctx, 10)));
+                        receiptBadge.setPadding(UiTheme.dp(ctx, 7), UiTheme.dp(ctx, 2), UiTheme.dp(ctx, 7), UiTheme.dp(ctx, 2));
+                        receiptBadge.setContentDescription("消息已读状态：" + summary.getLabel() + "，点击查看详情");
+                        receiptBadge.setOnClickListener(v -> {
+                            if (owner.callback != null) {
+                                owner.callback.onReadReceiptClick(msg);
+                            }
+                        });
+                    }
+                }
+
+                if (mine) {
+                    footerRow.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    if (receiptBadge != null) {
+                        LayoutParams rbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        rbLp.leftMargin = UiTheme.dp(ctx, 8);
+                        footerRow.addView(receiptBadge, rbLp);
+                    }
+                } else {
+                    if (receiptBadge != null) {
+                        LayoutParams rbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                        rbLp.rightMargin = UiTheme.dp(ctx, 8);
+                        footerRow.addView(receiptBadge, rbLp);
+                    }
+                    footerRow.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+
+                contentCol.addView(footerRow, frLp);
             }
 
             return row;

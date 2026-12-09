@@ -38,7 +38,9 @@ import android.widget.Toast;
 import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -245,6 +247,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         public void onFailedMessageClick(Models.ChatMessage msg) {
             act.showFailedMessageActionDialog(msg);
         }
+
+        @Override
+        public void onReadReceiptClick(Models.ChatMessage msg) {
+            act.openReadReceiptDialog(msg);
+        }
     }
 
     private UiTheme theme;
@@ -275,6 +282,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private boolean inChatScreen = false;
     private boolean authBootstrapped = false;
     private RoomMembersDialog roomMembersDialog;
+    private ReadReceiptDialog readReceiptDialog;
+    private final Map<String, List<Models.RoomMember>> roomMembersByToken = new HashMap<>();
     private Runnable pendingPresenceRefreshTask;
     private IncomingShareHelper.StagedSharePayload pendingSharePayload;
     private ShareTargetDialog activeShareTargetDialog;
@@ -563,6 +572,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         pendingInvitePhone = "";
         pendingInviteInput = "";
         AppState.activeRoomToken = "";
+        dismissRoomMembersDialog();
+        dismissReadReceiptDialog();
+        roomMembersByToken.clear();
         sseClient.stop();
         loginView.setVisibility(View.VISIBLE);
         mainShell.setVisibility(View.GONE);
@@ -1148,7 +1160,14 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             }
         }
         dismissRoomMembersDialog();
+        dismissReadReceiptDialog();
         chatView.configure(roomToken, title != null && !title.isEmpty() ? title : "会话", subtitle, authState.isAdmin);
+        if (authState.isAdmin) {
+            List<Models.RoomMember> cachedMembers = roomMembersByToken.get(roomToken);
+            if (cachedMembers != null) {
+                chatView.setRoomMembers(cachedMembers);
+            }
+        }
         if (cachedMemberCount > 0) {
             chatView.updateRoomMemberCount(cachedMemberCount);
         }
@@ -1189,12 +1208,17 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
             } catch (Exception ignored) {}
         });
         syncRoomMessagesIncremental(roomToken, false);
+        if (authState.isAdmin) {
+            // Non-blocking background prefetch of customer read cursors for admin read-receipt badges
+            loadRoomMembersAsync(roomToken, true);
+        }
     }
 
     private void closeChatToRoomList() {
         inChatScreen = false;
         AppState.activeRoomToken = "";
         dismissRoomMembersDialog();
+        dismissReadReceiptDialog();
         chatView.hideMentionPanel();
         chatView.hidePlusPanel();
         chatView.clearActiveChoiceDraft();
@@ -1226,6 +1250,38 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         if (roomMembersDialog != null) {
             roomMembersDialog.dismiss();
             roomMembersDialog = null;
+        }
+    }
+
+    private void dismissReadReceiptDialog() {
+        if (readReceiptDialog != null) {
+            readReceiptDialog.dismiss();
+            readReceiptDialog = null;
+        }
+    }
+
+    private void openReadReceiptDialog(Models.ChatMessage msg) {
+        if (!authState.isAdmin || msg == null || msg.id <= 0L || isFinishing() || isDestroyed()) return;
+        String token = chatView.getRoomToken();
+        if (token == null || token.isEmpty()) return;
+        dismissReadReceiptDialog();
+        ReadReceiptDialog dlg = new ReadReceiptDialog(
+                this,
+                theme,
+                token,
+                msg,
+                () -> {
+                    if (readReceiptDialog != null && token.equals(readReceiptDialog.getRoomToken())) {
+                        readReceiptDialog = null;
+                    }
+                }
+        );
+        readReceiptDialog = dlg;
+        List<Models.RoomMember> members = roomMembersByToken.get(token);
+        dlg.updateMembers(members != null ? members : new ArrayList<>());
+        dlg.show();
+        if (members == null) {
+            loadRoomMembersAsync(token, true);
         }
     }
 
@@ -1283,6 +1339,20 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     if (res.ok) {
+                        if (authState.isAdmin) {
+                            List<Models.RoomMember> prevMembers = roomMembersByToken.get(roomToken);
+                            List<Models.RoomMember> membersCopy = new ArrayList<>(
+                                    ReadReceiptHelper.mergeRoomMembersReadCursors(prevMembers, res.members)
+                            );
+                            roomMembersByToken.put(roomToken, membersCopy);
+                            if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                                chatView.setRoomMembers(membersCopy);
+                            }
+                            if (readReceiptDialog != null && readReceiptDialog.isShowing()
+                                    && roomToken.equals(readReceiptDialog.getRoomToken())) {
+                                readReceiptDialog.updateMembers(membersCopy);
+                            }
+                        }
                         applyRoomMemberCountsToCache(roomToken, res.totalCount, res.onlineCount);
                         if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
                             chatView.updateRoomMemberCount(res.totalCount);
@@ -2106,6 +2176,34 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 }
                 return;
             }
+        }
+    }
+
+    @Override
+    public void onReadReceiptEvent(Models.ReadReceiptEvent event) {
+        if (isFinishing() || isDestroyed() || !authState.isAdmin || event == null) return;
+        String roomToken = event.roomToken != null ? event.roomToken.trim() : "";
+        if (roomToken.isEmpty()) return;
+
+        List<Models.RoomMember> existing = roomMembersByToken.get(roomToken);
+        if (existing != null) {
+            ReadReceiptHelper.ApplyResult applied = ReadReceiptHelper.applyReadReceiptToMembers(existing, event);
+            if (applied.getChanged()) {
+                List<Models.RoomMember> updated = new ArrayList<>(applied.getMembers());
+                roomMembersByToken.put(roomToken, updated);
+                if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                    chatView.setRoomMembers(updated);
+                }
+                if (readReceiptDialog != null && readReceiptDialog.isShowing()
+                        && roomToken.equals(readReceiptDialog.getRoomToken())) {
+                    readReceiptDialog.updateMembers(updated);
+                }
+            }
+            if (!applied.getMatched() && inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                loadRoomMembersAsync(roomToken, true);
+            }
+        } else if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+            loadRoomMembersAsync(roomToken, true);
         }
     }
 

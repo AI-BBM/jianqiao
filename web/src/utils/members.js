@@ -73,7 +73,9 @@ export function normalizeSingleMember(raw) {
     online: Boolean(raw.online),
     isSelf: Boolean(raw.is_self ?? raw.isSelf),
     joinedAt: String(raw.joined_at ?? raw.joinedAt ?? '').trim(),
-    lastSeenAt: String(raw.last_seen_at ?? raw.lastSeenAt ?? '').trim()
+    lastSeenAt: String(raw.last_seen_at ?? raw.lastSeenAt ?? '').trim(),
+    lastReadMsgId: toSafeCount(raw.last_read_msg_id ?? raw.lastReadMsgId ?? 0),
+    readAt: String(raw.read_at ?? raw.readAt ?? '').trim()
   };
 }
 
