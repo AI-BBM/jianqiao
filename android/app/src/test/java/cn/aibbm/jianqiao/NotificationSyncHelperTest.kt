@@ -212,6 +212,22 @@ class NotificationSyncHelperTest {
             )
         )
 
+        // Read receipt event from customer MUST NOT cancel admin's room notification
+        assertEquals(
+            "",
+            NotificationSyncHelper.parseReadEventRoomToCancel(
+                "read_receipt",
+                """{"room_token":"room_alpha","member_id":"u_1","role":"customer","name":"王总","last_read_msg_id":109,"read_at":"2026-12-09T03:54:00Z"}"""
+            )
+        )
+        assertEquals(
+            "",
+            NotificationSyncHelper.parseReadEventRoomToCancel(
+                "message",
+                """{"room_token":"room_alpha","member_id":"u_1","role":"customer","name":"王总","last_read_msg_id":109,"read_at":"2026-12-09T03:54:00Z"}"""
+            )
+        )
+
         // Missing room_token or malformed JSON
         assertEquals(
             "",

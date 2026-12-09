@@ -16,6 +16,7 @@ public final class ForegroundSseClient {
     public interface Listener {
         void onMessageEvent(String roomToken, String roomName, Models.ChatMessage message);
         void onReadEvent(String roomToken, long lastReadMsgId, int unreadCount);
+        void onReadReceiptEvent(Models.ReadReceiptEvent event);
         void onPresenceEvent(String roomToken, int totalCount, int onlineCount, int offlineCount);
         void onAuthExpired();
     }
@@ -149,6 +150,15 @@ public final class ForegroundSseClient {
                             presence.onlineCount,
                             presence.offlineCount
                     ));
+                }
+                return;
+            }
+
+            if ("read_receipt".equalsIgnoreCase(eventType)
+                    || (!ev.has("message") && ev.has("member_id") && ev.has("last_read_msg_id"))) {
+                Models.ReadReceiptEvent receipt = ReadReceiptHelper.parseReadReceiptEventJson(rawJson);
+                if (receipt != null && !receipt.roomToken.isEmpty() && listener != null) {
+                    mainHandler.post(() -> listener.onReadReceiptEvent(receipt));
                 }
                 return;
             }

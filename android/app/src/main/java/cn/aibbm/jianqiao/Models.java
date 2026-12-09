@@ -174,6 +174,8 @@ public final class Models {
         public boolean isSelf = false;
         public String joinedAt = "";
         public String lastSeenAt = "";
+        public long lastReadMsgId = 0L;
+        public String readAt = "";
     }
 
     public static final class RoomMembersResult {
@@ -193,6 +195,15 @@ public final class Models {
         public int totalCount = 0;
         public int onlineCount = 0;
         public int offlineCount = 0;
+    }
+
+    public static final class ReadReceiptEvent {
+        public String roomToken = "";
+        public String memberId = "";
+        public String role = "customer";
+        public String name = "";
+        public long lastReadMsgId = 0L;
+        public String readAt = "";
     }
 
     public static final class SmsSendResult {

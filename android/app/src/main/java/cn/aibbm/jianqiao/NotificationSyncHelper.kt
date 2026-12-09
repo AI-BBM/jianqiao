@@ -91,6 +91,9 @@ object NotificationSyncHelper {
         return try {
             val ev = JSONObject(rawJson)
             val type = eventType?.trim().orEmpty()
+            if (type.equals("read_receipt", ignoreCase = true) || ev.has("member_id")) {
+                return ""
+            }
             val isReadEvent = type.equals("read", ignoreCase = true) ||
                 (!ev.has("message") && ev.has("last_read_msg_id"))
             if (!isReadEvent) return ""

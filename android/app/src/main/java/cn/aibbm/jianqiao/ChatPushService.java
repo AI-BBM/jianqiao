@@ -384,7 +384,9 @@ public final class ChatPushService extends Service {
                 cancelRoomNotification(this, cancelRoomToken);
                 return;
             }
-            if ("read".equalsIgnoreCase(eventType) || "presence".equalsIgnoreCase(eventType)) {
+            if ("read".equalsIgnoreCase(eventType)
+                    || "read_receipt".equalsIgnoreCase(eventType)
+                    || "presence".equalsIgnoreCase(eventType)) {
                 return;
             }
 

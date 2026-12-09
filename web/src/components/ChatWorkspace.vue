@@ -28,6 +28,7 @@ import {
 } from '../utils/mentions.js';
 import { getComposerActionMode } from '../utils/navigation.js';
 import { extractRoomMemberCounts, formatRoomTitleWithCount } from '../utils/members.js';
+import { computeMessageReadSummary, shouldShowMessageReadStatus } from '../utils/readReceipts.js';
 import {
   formatFileSize,
   formatMessageTime,
@@ -58,7 +59,8 @@ const props = defineProps({
   sending: { type: Boolean, default: false },
   selfMentionNames: { type: Array, default: () => [] },
   otherRoomsUnread: { type: Number, default: 0 },
-  sseStatus: { type: String, default: 'connected' }
+  sseStatus: { type: String, default: 'connected' },
+  roomMembers: { type: Array, default: () => [] }
 });
 
 const emit = defineEmits([
@@ -68,8 +70,39 @@ const emit = defineEmits([
   'upload-file',
   'open-settings',
   'open-room-info',
+  'open-read-receipt',
   'notify'
 ]);
+
+const messageReadSummaryMap = computed(() => {
+  const map = new Map();
+  if (!props.auth?.isAdmin || !Array.isArray(props.messages) || !Array.isArray(props.roomMembers)) {
+    return map;
+  }
+  for (const msg of props.messages) {
+    if (
+      !msg ||
+      !msg.id ||
+      !shouldShowMessageReadStatus({
+        isAdmin: true,
+        message: msg,
+        members: props.roomMembers
+      })
+    ) {
+      continue;
+    }
+    const summary = computeMessageReadSummary(msg, props.roomMembers);
+    if (summary.total > 0 && summary.label) {
+      map.set(msg.id, summary);
+    }
+  }
+  return map;
+});
+
+function getMessageReadSummary(msg) {
+  if (!msg || !msg.id) return null;
+  return messageReadSummaryMap.value.get(msg.id) || null;
+}
 
 const listRef = ref(null);
 const contentWrapRef = ref(null);
@@ -1539,8 +1572,20 @@ defineExpose({
                   </div>
                 </template>
 
-                <div class="msg-actions">
-                  <button type="button" class="mini-link" @click="setQuote(msg)">引用回复</button>
+                <div class="msg-footer">
+                  <button
+                    v-if="getMessageReadSummary(msg)"
+                    type="button"
+                    class="msg-read-badge"
+                    :class="`is-${getMessageReadSummary(msg).status}`"
+                    title="点击查看客户已读/未读名单"
+                    @click="emit('open-read-receipt', msg)"
+                  >
+                    {{ getMessageReadSummary(msg).label }}
+                  </button>
+                  <div class="msg-actions">
+                    <button type="button" class="mini-link" @click="setQuote(msg)">引用回复</button>
+                  </div>
                 </div>
               </div>
             </div>
