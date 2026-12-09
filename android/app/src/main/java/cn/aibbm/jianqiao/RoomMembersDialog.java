@@ -19,6 +19,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -36,6 +37,7 @@ public final class RoomMembersDialog {
 
     private final Context ctx;
     private final UiTheme theme;
+    private final boolean isAdmin;
     private final Listener listener;
     private final Dialog dialog;
 
@@ -54,8 +56,13 @@ public final class RoomMembersDialog {
     private String roomToken = "";
 
     public RoomMembersDialog(Context ctx, UiTheme theme, String roomToken, String roomName, Listener listener) {
+        this(ctx, theme, roomToken, roomName, false, listener);
+    }
+
+    public RoomMembersDialog(Context ctx, UiTheme theme, String roomToken, String roomName, boolean isAdmin, Listener listener) {
         this.ctx = ctx;
         this.theme = theme;
+        this.isAdmin = isAdmin;
         this.roomToken = roomToken != null ? roomToken : "";
         this.listener = listener;
 
@@ -508,13 +515,147 @@ public final class RoomMembersDialog {
         subTv.setTextSize(12f);
         subTv.setSingleLine(true);
         subTv.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = UiTheme.dp(ctx, 2);
-        infoCol.addView(subTv, subLp);
+
+        List<String> clientLabels = isAssistant
+                ? Collections.emptyList()
+                : RoomMembersHelper.resolveMemberClientTypeLabels(member, isAdmin);
+        if (clientLabels.isEmpty()) {
+            LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            subLp.topMargin = UiTheme.dp(ctx, 2);
+            infoCol.addView(subTv, subLp);
+        } else {
+            FlowRowLayout subFlow = new FlowRowLayout(ctx, UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 4));
+            subFlow.addView(subTv, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            for (String label : clientLabels) {
+                subFlow.addView(makeClientPill(label, isOnline), new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            LinearLayout.LayoutParams flowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            flowLp.topMargin = UiTheme.dp(ctx, 3);
+            infoCol.addView(subFlow, flowLp);
+        }
 
         row.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         return row;
+    }
+
+    private TextView makeClientPill(String label, boolean isOnline) {
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextSize(10.5f);
+        tv.setSingleLine(true);
+        if (isOnline) {
+            int bg = Color.argb(32, Color.red(theme.accentGreen), Color.green(theme.accentGreen), Color.blue(theme.accentGreen));
+            int border = Color.argb(72, Color.red(theme.accentGreen), Color.green(theme.accentGreen), Color.blue(theme.accentGreen));
+            tv.setTextColor(theme.accentGreen);
+            tv.setBackground(UiTheme.roundedBordered(bg, border, 1, UiTheme.dp(ctx, 10)));
+        } else {
+            tv.setTextColor(theme.textMuted);
+            tv.setBackground(UiTheme.roundedBordered(theme.bgSection, theme.divider, 1, UiTheme.dp(ctx, 10)));
+        }
+        tv.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 1));
+        return tv;
+    }
+
+    private static final class FlowRowLayout extends ViewGroup {
+        private final int hGap;
+        private final int vGap;
+
+        FlowRowLayout(Context context, int hGap, int vGap) {
+            super(context);
+            this.hGap = hGap;
+            this.vGap = vGap;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+            int maxWidth = widthMode == MeasureSpec.UNSPECIFIED
+                    ? Integer.MAX_VALUE
+                    : Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
+
+            int x = 0;
+            int y = 0;
+            int rowHeight = 0;
+            int measuredWidth = 0;
+            int count = getChildCount();
+
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int childWSpec = widthMode == MeasureSpec.UNSPECIFIED
+                        ? MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                        : MeasureSpec.makeMeasureSpec(maxWidth, MeasureSpec.AT_MOST);
+                child.measure(childWSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + hGap + cw > maxWidth) {
+                    y += rowHeight + vGap;
+                    x = cw;
+                    rowHeight = ch;
+                } else {
+                    if (x > 0) x += hGap;
+                    x += cw;
+                    rowHeight = Math.max(rowHeight, ch);
+                }
+                measuredWidth = Math.max(measuredWidth, x);
+            }
+
+            int totalHeight = y + rowHeight + getPaddingTop() + getPaddingBottom();
+            int finalWidth = widthMode == MeasureSpec.EXACTLY
+                    ? MeasureSpec.getSize(widthMeasureSpec)
+                    : Math.min(measuredWidth + getPaddingLeft() + getPaddingRight(),
+                            widthMode == MeasureSpec.AT_MOST ? MeasureSpec.getSize(widthMeasureSpec) : Integer.MAX_VALUE);
+            setMeasuredDimension(finalWidth, resolveSize(totalHeight, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int maxWidth = Math.max(0, (r - l) - getPaddingLeft() - getPaddingRight());
+            int startX = getPaddingLeft();
+            int x = 0;
+            int y = getPaddingTop();
+            int rowStart = 0;
+            int rowHeight = 0;
+            int count = getChildCount();
+
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + hGap + cw > maxWidth) {
+                    layoutRow(rowStart, i, startX, y, rowHeight);
+                    y += rowHeight + vGap;
+                    x = cw;
+                    rowHeight = ch;
+                    rowStart = i;
+                } else {
+                    if (x > 0) x += hGap;
+                    x += cw;
+                    rowHeight = Math.max(rowHeight, ch);
+                }
+            }
+            if (rowStart < count) {
+                layoutRow(rowStart, count, startX, y, rowHeight);
+            }
+        }
+
+        private void layoutRow(int from, int to, int startX, int rowTop, int rowHeight) {
+            int curX = startX;
+            for (int i = from; i < to; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                int childTop = rowTop + Math.max(0, (rowHeight - ch) / 2);
+                child.layout(curX, childTop, curX + cw, childTop + ch);
+                curX += cw + hGap;
+            }
+        }
     }
 
     private TextView makeBadge(String text, int bgColor, int textColor) {

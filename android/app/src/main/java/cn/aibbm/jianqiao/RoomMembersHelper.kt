@@ -16,10 +16,89 @@ import kotlin.math.max
  */
 object RoomMembersHelper {
 
+    const val CLIENT_TYPE_HEADER = "X-Jianqiao-Client"
+    const val CLIENT_TYPE_ANDROID = "android"
+
+    private val CLIENT_TYPE_ORDER = listOf("desktop", "android", "web_pc", "web_mobile")
+    private val CLIENT_TYPE_LABELS = mapOf(
+        "desktop" to "PC EXE",
+        "android" to "安卓端",
+        "web_pc" to "PC 网页",
+        "web_mobile" to "手机网页"
+    )
+
     data class GroupedMembers(
         val onlineMembers: List<Models.RoomMember>,
         val offlineMembers: List<Models.RoomMember>
     )
+
+    @JvmStatic
+    fun normalizeClientType(raw: String?): String {
+        val value = raw?.trim()?.lowercase(Locale.ROOT) ?: ""
+        return if (CLIENT_TYPE_LABELS.containsKey(value)) value else ""
+    }
+
+    @JvmStatic
+    fun normalizeClientTypes(rawList: Collection<String>?): List<String> {
+        if (rawList.isNullOrEmpty()) return emptyList()
+        val present = HashSet<String>()
+        for (item in rawList) {
+            val norm = normalizeClientType(item)
+            if (norm.isNotEmpty()) {
+                present.add(norm)
+            }
+        }
+        return CLIENT_TYPE_ORDER.filter { present.contains(it) }
+    }
+
+    @JvmStatic
+    fun clientTypeLabel(clientType: String?): String {
+        val norm = normalizeClientType(clientType)
+        return if (norm.isNotEmpty()) CLIENT_TYPE_LABELS[norm] ?: "" else ""
+    }
+
+    @JvmStatic
+    fun resolveMemberClientTypeLabels(member: Models.RoomMember?, isAdmin: Boolean): List<String> {
+        if (!isAdmin || member == null || isAiRole(member.role)) return emptyList()
+        val types = if (member.online) {
+            val online = normalizeClientTypes(member.onlineClientTypes)
+            if (online.isNotEmpty()) {
+                online
+            } else {
+                val fallback = normalizeClientType(member.lastClientType)
+                if (fallback.isNotEmpty()) listOf(fallback) else emptyList()
+            }
+        } else {
+            val last = normalizeClientType(member.lastClientType)
+            if (last.isNotEmpty()) listOf(last) else emptyList()
+        }
+        return types.mapNotNull { CLIENT_TYPE_LABELS[it] }
+    }
+
+    @JvmStatic
+    fun appendClientTypeQuery(url: String?, clientType: String?): String {
+        val baseUrl = url?.trim().orEmpty()
+        val norm = normalizeClientType(clientType)
+        if (baseUrl.isEmpty() || norm.isEmpty()) return baseUrl
+        val qIdx = baseUrl.indexOf('?')
+        if (qIdx < 0) {
+            return "$baseUrl?client=$norm"
+        }
+        val path = baseUrl.substring(0, qIdx)
+        val rawQuery = baseUrl.substring(qIdx + 1)
+        val kept = ArrayList<String>()
+        if (rawQuery.isNotEmpty()) {
+            for (part in rawQuery.split('&')) {
+                if (part.isEmpty()) continue
+                val key = part.substringBefore('=').lowercase(Locale.ROOT)
+                if (key != "client") {
+                    kept.add(part)
+                }
+            }
+        }
+        kept.add("client=$norm")
+        return "$path?${kept.joinToString("&")}"
+    }
 
     @JvmStatic
     fun isAiRole(role: String?): Boolean {
@@ -113,6 +192,18 @@ object RoomMembersHelper {
             lastSeenAt = obj.optString("last_seen_at", "").trim()
             lastReadMsgId = max(0L, obj.optLong("last_read_msg_id", obj.optLong("lastReadMsgId", 0L)))
             readAt = obj.optString("read_at", obj.optString("readAt", "")).trim()
+            val rawTypes = ArrayList<String>()
+            val typesArr = obj.optJSONArray("online_client_types") ?: obj.optJSONArray("onlineClientTypes")
+            if (typesArr != null) {
+                for (i in 0 until typesArr.length()) {
+                    rawTypes.add(typesArr.optString(i, ""))
+                }
+            }
+            onlineClientTypes.clear()
+            onlineClientTypes.addAll(normalizeClientTypes(rawTypes))
+            lastClientType = normalizeClientType(
+                obj.optString("last_client_type", obj.optString("lastClientType", ""))
+            )
         }
     }
 

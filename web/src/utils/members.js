@@ -1,3 +1,84 @@
+export const CLIENT_TYPE_HEADER = 'X-Jianqiao-Client';
+
+export const CLIENT_TYPE_ORDER = Object.freeze(['desktop', 'android', 'web_pc', 'web_mobile']);
+
+export const CLIENT_TYPE_LABELS = Object.freeze({
+  desktop: 'PC EXE',
+  android: '安卓端',
+  web_pc: 'PC 网页',
+  web_mobile: '手机网页'
+});
+
+const VALID_CLIENT_TYPE_SET = new Set(CLIENT_TYPE_ORDER);
+const DESKTOP_UA_RE = /JianqiaoDesktop|\bElectron\b/i;
+const MOBILE_UA_RE = /Android|iPhone|iPad|iPod|Mobile|MicroMessenger|HarmonyOS|Windows Phone/i;
+
+export function normalizeClientType(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  return VALID_CLIENT_TYPE_SET.has(val) ? val : '';
+}
+
+export function normalizeClientTypes(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+  const present = new Set();
+  for (const item of rawList) {
+    const norm = normalizeClientType(item);
+    if (norm) present.add(norm);
+  }
+  return CLIENT_TYPE_ORDER.filter((type) => present.has(type));
+}
+
+export function detectClientType(options = {}) {
+  const win = typeof window !== 'undefined' ? window : null;
+  const hasDesktopBridge =
+    options.hasDesktopBridge !== undefined
+      ? Boolean(options.hasDesktopBridge)
+      : Boolean(win?.jianqiaoDesktop);
+  const ua =
+    options.userAgent !== undefined
+      ? String(options.userAgent || '')
+      : String(win?.navigator?.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : '') || '');
+
+  if (hasDesktopBridge || DESKTOP_UA_RE.test(ua)) {
+    return 'desktop';
+  }
+  if (MOBILE_UA_RE.test(ua)) {
+    return 'web_mobile';
+  }
+  return 'web_pc';
+}
+
+export function appendClientTypeQuery(url, clientType = detectClientType()) {
+  const baseUrl = String(url || '');
+  const norm = normalizeClientType(clientType);
+  if (!baseUrl || !norm) return baseUrl;
+  const [pathPart, queryPart = ''] = baseUrl.split('?');
+  const params = new URLSearchParams(queryPart);
+  params.set('client', norm);
+  return `${pathPart}?${params.toString()}`;
+}
+
+export function getMemberClientTypeBadges(member, { isAdmin = false } = {}) {
+  if (!isAdmin || !member || typeof member !== 'object' || isAiMember(member)) {
+    return [];
+  }
+  let types = [];
+  if (member.online) {
+    types = normalizeClientTypes(member.onlineClientTypes ?? member.online_client_types);
+    if (types.length === 0) {
+      const fallback = normalizeClientType(member.lastClientType ?? member.last_client_type);
+      if (fallback) types = [fallback];
+    }
+  } else {
+    const last = normalizeClientType(member.lastClientType ?? member.last_client_type);
+    if (last) types = [last];
+  }
+  return types.map((type) => ({
+    type,
+    label: CLIENT_TYPE_LABELS[type]
+  }));
+}
+
 export function isAiMember(member) {
   if (!member || typeof member !== 'object') return false;
   const role = String(member.role || '').trim().toLowerCase();
@@ -75,7 +156,9 @@ export function normalizeSingleMember(raw) {
     joinedAt: String(raw.joined_at ?? raw.joinedAt ?? '').trim(),
     lastSeenAt: String(raw.last_seen_at ?? raw.lastSeenAt ?? '').trim(),
     lastReadMsgId: toSafeCount(raw.last_read_msg_id ?? raw.lastReadMsgId ?? 0),
-    readAt: String(raw.read_at ?? raw.readAt ?? '').trim()
+    readAt: String(raw.read_at ?? raw.readAt ?? '').trim(),
+    onlineClientTypes: normalizeClientTypes(raw.online_client_types ?? raw.onlineClientTypes),
+    lastClientType: normalizeClientType(raw.last_client_type ?? raw.lastClientType)
   };
 }
 

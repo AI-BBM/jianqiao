@@ -1,3 +1,5 @@
+import { appendClientTypeQuery, detectClientType } from '../utils/members.js';
+
 /**
  * Reconnecting SSE client supporting global (`/api/admin/events`, `/api/users/events`)
  * and single-room (`/api/rooms/{token}/events`) streams.
@@ -109,7 +111,8 @@ export function createSseManager({
 
   return {
     startGlobal(isAdmin) {
-      const nextUrl = isAdmin ? '/api/admin/events' : '/api/users/events';
+      const baseUrl = isAdmin ? '/api/admin/events' : '/api/users/events';
+      const nextUrl = appendClientTypeQuery(baseUrl, detectClientType());
       stopped = false;
       currentUrl = nextUrl;
       retryDelayMs = 1500;
@@ -119,7 +122,8 @@ export function createSseManager({
     startRoomFallback(roomToken, afterId = 0) {
       if (!roomToken) return;
       const suffix = afterId > 0 ? `?after_id=${encodeURIComponent(String(afterId))}` : '';
-      const nextUrl = `/api/rooms/${encodeURIComponent(roomToken)}/events${suffix}`;
+      const baseUrl = `/api/rooms/${encodeURIComponent(roomToken)}/events${suffix}`;
+      const nextUrl = appendClientTypeQuery(baseUrl, detectClientType());
       stopped = false;
       currentUrl = nextUrl;
       retryDelayMs = 1500;

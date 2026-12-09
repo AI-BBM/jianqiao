@@ -309,6 +309,7 @@ public final class ChatPushService extends Service {
                     sseUrl = AppState.BASE_URL + "/api/users/events";
                 }
 
+                sseUrl = RoomMembersHelper.appendClientTypeQuery(sseUrl, RoomMembersHelper.CLIENT_TYPE_ANDROID);
                 backoffMs = KeepAliveHelper.INITIAL_RECONNECT_BACKOFF_MS;
                 streamSSE(sseUrl, isAdmin, myStaffName, myUserID);
             } catch (Exception ignored) {

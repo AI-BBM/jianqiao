@@ -74,7 +74,8 @@ public final class ForegroundSseClient {
                     sleepQuiet(3000L);
                     continue;
                 }
-                String url = AppState.BASE_URL + (isAdmin ? "/api/admin/events" : "/api/users/events");
+                String baseUrl = AppState.BASE_URL + (isAdmin ? "/api/admin/events" : "/api/users/events");
+                String url = RoomMembersHelper.appendClientTypeQuery(baseUrl, RoomMembersHelper.CLIENT_TYPE_ANDROID);
                 backoffMs = 2000L;
                 stream(url);
             } catch (Exception ignored) {}

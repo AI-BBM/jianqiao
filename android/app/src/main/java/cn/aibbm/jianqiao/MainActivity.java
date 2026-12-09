@@ -1303,6 +1303,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 theme,
                 token,
                 chatView.getRoomBaseTitle(),
+                authState != null && authState.isAdmin,
                 new RoomMembersDialog.Listener() {
                     @Override
                     public void onRefreshMembersOnly() {
