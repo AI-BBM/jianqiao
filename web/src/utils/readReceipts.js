@@ -32,6 +32,7 @@ export function extractCustomerMembers(members) {
 export function shouldShowMessageReadStatus({ isAdmin, message, members, customerMembers } = {}) {
   if (!isAdmin) return false;
   if (!message || typeof message !== 'object') return false;
+  if (message.localUpload) return false;
   const msgId = toSafeMsgId(message.id);
   if (msgId <= 0) return false;
   if (isSystemNotice(message)) return false;

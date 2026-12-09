@@ -85,6 +85,9 @@ import {
 import {
   BYTES_PER_MB,
   DEFAULT_MAX_UPLOAD_BYTES,
+  createOptimisticUploadMessage,
+  isImageUploadFile,
+  mergeMessagesWithPendingUploads,
   validateUploadFileSize
 } from '../utils/upload.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
@@ -116,7 +119,9 @@ const initialLoading = ref(false);
 const loadingMore = ref(false);
 const sending = ref(false);
 const maxUploadBytes = ref(DEFAULT_MAX_UPLOAD_BYTES);
-let activeUploadCount = 0;
+const pendingUploadsByRoom = ref({});
+const uploadTasks = new Map();
+let uploadSeq = 0;
 let roomLoadSeq = 0;
 const sseStatus = ref('disconnected');
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200);
@@ -220,6 +225,11 @@ const activeRoomMembersList = computed(() => {
   if (!tok) return [];
   const data = roomMembersMap.value[tok] || roomMembersData.value;
   return Array.isArray(data?.members) ? data.members : [];
+});
+
+const displayMessages = computed(() => {
+  const pending = pendingUploadsByRoom.value[activeRoomToken.value] || [];
+  return mergeMessagesWithPendingUploads(messages.value, pending);
 });
 
 function clearPresenceRefreshTimer() {
@@ -932,23 +942,111 @@ async function handleSendText({ content, replyToId, onSuccess, onError }) {
   }
 }
 
-async function handleUploadFile({ file, replyToId }) {
-  const targetRoom = activeRoomToken.value;
-  if (!targetRoom || !file) return;
-  const check = validateUploadFileSize(file, { maxBytes: maxUploadBytes.value });
-  if (!check.ok) {
-    showToast(check.message, 4500);
-    return;
-  }
+function revokeUploadPreviewUrl(url) {
+  if (!url) return;
+  try {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  } catch {}
+}
 
-  activeUploadCount += 1;
-  sending.value = true;
+function updatePendingUpload(roomToken, clientTempId, patch) {
+  const list = pendingUploadsByRoom.value[roomToken];
+  if (!Array.isArray(list) || list.length === 0) return;
+  const idx = list.findIndex((item) => item.clientTempId === clientTempId);
+  if (idx < 0) return;
+  const nextList = [...list];
+  nextList[idx] = { ...nextList[idx], ...patch };
+  pendingUploadsByRoom.value = {
+    ...pendingUploadsByRoom.value,
+    [roomToken]: nextList
+  };
+}
+
+function removePendingUpload(roomToken, clientTempId) {
+  const task = uploadTasks.get(clientTempId);
+  if (task) {
+    revokeUploadPreviewUrl(task.previewUrl);
+    uploadTasks.delete(clientTempId);
+  }
+  const list = pendingUploadsByRoom.value[roomToken];
+  if (!Array.isArray(list) || list.length === 0) return;
+  const nextList = list.filter((item) => item.clientTempId !== clientTempId);
+  const nextMap = { ...pendingUploadsByRoom.value };
+  if (nextList.length > 0) {
+    nextMap[roomToken] = nextList;
+  } else {
+    delete nextMap[roomToken];
+  }
+  pendingUploadsByRoom.value = nextMap;
+}
+
+function cleanupRoomPendingUploads(roomToken) {
+  const list = pendingUploadsByRoom.value[roomToken];
+  if (!Array.isArray(list) || list.length === 0) return;
+  for (const item of list) {
+    const task = uploadTasks.get(item.clientTempId);
+    if (task) {
+      try {
+        task.controller?.abort?.();
+      } catch {}
+      revokeUploadPreviewUrl(task.previewUrl);
+      uploadTasks.delete(item.clientTempId);
+    }
+  }
+  const nextMap = { ...pendingUploadsByRoom.value };
+  delete nextMap[roomToken];
+  pendingUploadsByRoom.value = nextMap;
+}
+
+function cleanupAllPendingUploads() {
+  for (const task of uploadTasks.values()) {
+    try {
+      task.controller?.abort?.();
+    } catch {}
+    revokeUploadPreviewUrl(task.previewUrl);
+  }
+  uploadTasks.clear();
+  pendingUploadsByRoom.value = {};
+}
+
+async function runPendingUploadTask(clientTempId) {
+  const task = uploadTasks.get(clientTempId);
+  if (!task || task.inFlight) return;
+  const { roomToken: targetRoom, file, isAdmin, replyToId } = task;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  task.controller = controller;
+  task.inFlight = true;
+  let lastProgressKey = '';
+
   try {
     const sent = await uploadAttachmentMessage(targetRoom, file, {
-      isAdmin: auth.value.isAdmin && asStaff.value,
+      isAdmin,
       replyToId,
-      maxBytes: maxUploadBytes.value
+      maxBytes: maxUploadBytes.value,
+      signal: controller ? controller.signal : null,
+      onProgress(progress) {
+        if (!uploadTasks.has(clientTempId)) return;
+        const progressKey = `${progress.phase}:${progress.percent}:${progress.indeterminate}:${Math.floor(
+          (progress.loaded || 0) / 65536
+        )}`;
+        if (progressKey === lastProgressKey) return;
+        lastProgressKey = progressKey;
+        updatePendingUpload(targetRoom, clientTempId, {
+          uploadStatus: 'uploading',
+          uploadPhase: progress.phase,
+          uploadPercent: progress.percent,
+          uploadLoaded: progress.loaded,
+          uploadTotal: progress.total,
+          uploadIndeterminate: progress.indeterminate
+        });
+      }
     });
+
+    if (!uploadTasks.has(clientTempId)) return;
+    removePendingUpload(targetRoom, clientTempId);
+
     if (sent && sent.id) {
       const stillViewingTarget = activeRoomToken.value === targetRoom;
       if (stillViewingTarget) {
@@ -966,18 +1064,122 @@ async function handleUploadFile({ file, replyToId }) {
         chatCache.appendMessage(accountKey.value, targetRoom, sent).catch(() => {});
         chatCache.saveRooms(accountKey.value, nextRooms).catch(() => {});
       }
-      if (stillViewingTarget) {
-        await nextTick();
-        workspaceRef.value?.forceScrollForSend?.();
-      }
     }
   } catch (err) {
-    if (err?.status === 401) handleSessionExpired();
-    else showToast(err?.message || '上传附件失败，请检查网络后重试', 4500);
-  } finally {
-    activeUploadCount = Math.max(0, activeUploadCount - 1);
-    sending.value = activeUploadCount > 0;
+    if (err?.aborted) {
+      removePendingUpload(targetRoom, clientTempId);
+      return;
+    }
+    if (err?.status === 401) {
+      cleanupAllPendingUploads();
+      handleSessionExpired();
+      return;
+    }
+    if (!uploadTasks.has(clientTempId)) return;
+    task.controller = null;
+    task.inFlight = false;
+    updatePendingUpload(targetRoom, clientTempId, {
+      uploadStatus: 'failed',
+      uploadPhase: 'uploading',
+      uploadError: err?.message || '上传附件失败，请检查网络后重试'
+    });
   }
+}
+
+async function handleUploadFile({ file, replyToId }) {
+  const targetRoom = activeRoomToken.value;
+  if (!targetRoom || !file) return;
+  const check = validateUploadFileSize(file, { maxBytes: maxUploadBytes.value });
+  if (!check.ok) {
+    showToast(check.message, 4500);
+    return;
+  }
+
+  const clientTempId = `upload_${++uploadSeq}_${Date.now()}`;
+  let previewUrl = '';
+  if (isImageUploadFile(file) && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    try {
+      previewUrl = URL.createObjectURL(file);
+    } catch {
+      previewUrl = '';
+    }
+  }
+
+  const useAdminStaff = Boolean(auth.value.isAdmin && asStaff.value);
+  const optimistic = createOptimisticUploadMessage({
+    clientTempId,
+    roomToken: targetRoom,
+    file,
+    auth: auth.value,
+    asStaff: useAdminStaff,
+    replyToId,
+    previewUrl
+  });
+
+  uploadTasks.set(clientTempId, {
+    clientTempId,
+    roomToken: targetRoom,
+    file,
+    isAdmin: useAdminStaff,
+    replyToId: Number(replyToId) > 0 ? Number(replyToId) : 0,
+    previewUrl,
+    controller: null,
+    inFlight: false
+  });
+
+  const existing = pendingUploadsByRoom.value[targetRoom] || [];
+  pendingUploadsByRoom.value = {
+    ...pendingUploadsByRoom.value,
+    [targetRoom]: [...existing, optimistic]
+  };
+
+  await nextTick();
+  if (activeRoomToken.value === targetRoom) {
+    workspaceRef.value?.forceScrollForSend?.();
+  }
+
+  runPendingUploadTask(clientTempId);
+}
+
+function handleCancelUpload(clientTempId) {
+  const task = uploadTasks.get(clientTempId);
+  if (!task) return;
+  const { roomToken, controller } = task;
+  removePendingUpload(roomToken, clientTempId);
+  try {
+    controller?.abort?.();
+  } catch {}
+}
+
+function handleRetryUpload(clientTempId) {
+  const task = uploadTasks.get(clientTempId);
+  if (!task || task.inFlight) return;
+  const size = Math.max(0, Number(task.file?.size) || 0);
+  updatePendingUpload(task.roomToken, clientTempId, {
+    uploadStatus: 'uploading',
+    uploadPhase: 'uploading',
+    uploadPercent: 0,
+    uploadLoaded: 0,
+    uploadTotal: size,
+    uploadIndeterminate: size <= 0,
+    uploadError: ''
+  });
+  runPendingUploadTask(clientTempId);
+}
+
+function handleRemoveUpload(clientTempId) {
+  const task = uploadTasks.get(clientTempId);
+  if (!task) {
+    // Defensive cleanup if task map was already cleared
+    for (const [tok, list] of Object.entries(pendingUploadsByRoom.value)) {
+      if (Array.isArray(list) && list.some((m) => m.clientTempId === clientTempId)) {
+        removePendingUpload(tok, clientTempId);
+        break;
+      }
+    }
+    return;
+  }
+  removePendingUpload(task.roomToken, clientTempId);
 }
 
 function handleTogglePin(token) {
@@ -992,6 +1194,7 @@ async function handleRemoveRoom(room) {
   if (!window.confirm(`确定将「${room.name || room.token}」移出会话列表吗？`)) return;
   const ok = await removeUserRoom(room.token);
   if (ok) {
+    cleanupRoomPendingUploads(room.token);
     if (accountKey.value) {
       chatCache.removeRoom(accountKey.value, room.token).catch(() => {});
     }
@@ -1150,6 +1353,7 @@ function handleNicknameSaved({ nickname }) {
 
 function handleSessionExpired() {
   sseManager.stop();
+  cleanupAllPendingUploads();
   chatCache.clearMemoryCache();
   membersDrawerOpen.value = false;
   readReceiptModalMessage.value = null;
@@ -1182,6 +1386,7 @@ function handleSessionExpired() {
 async function handleLogout() {
   const wasAdmin = auth.value.isAdmin;
   sseManager.stop();
+  cleanupAllPendingUploads();
   chatCache.clearMemoryCache();
   membersDrawerOpen.value = false;
   readReceiptModalMessage.value = null;
@@ -1402,6 +1607,7 @@ onBeforeUnmount(() => {
     darkMediaQuery?.removeEventListener?.('change', onSystemThemeChange);
   } catch {}
   sseManager.stop();
+  cleanupAllPendingUploads();
   clearPresenceRefreshTimer();
   if (toastTimer) clearTimeout(toastTimer);
 });
@@ -1502,7 +1708,7 @@ onBeforeUnmount(() => {
       ref="workspaceRef"
       :auth="auth"
       :room="activeRoomSummary"
-      :messages="messages"
+      :messages="displayMessages"
       :has-more="hasMore"
       :initial-loading="initialLoading"
       :loading-more="loadingMore"
@@ -1515,6 +1721,9 @@ onBeforeUnmount(() => {
       @load-more="handleLoadMore"
       @send-text="handleSendText"
       @upload-file="handleUploadFile"
+      @cancel-upload="handleCancelUpload"
+      @retry-upload="handleRetryUpload"
+      @remove-upload="handleRemoveUpload"
       @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
       @open-room-info="handleOpenRoomInfo"
       @open-read-receipt="handleOpenReadReceipt"

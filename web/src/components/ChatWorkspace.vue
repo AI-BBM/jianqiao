@@ -45,6 +45,7 @@ import {
   TOP_LOAD_THRESHOLD_PX
 } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
+import { formatFileBytes, formatUploadStatusText } from '../utils/upload.js';
 import ChoiceCard from './ChoiceCard.vue';
 import ImageLightbox from './ImageLightbox.vue';
 import SystemNoticeItem from './SystemNoticeItem.vue';
@@ -68,6 +69,9 @@ const emit = defineEmits([
   'load-more',
   'send-text',
   'upload-file',
+  'cancel-upload',
+  'retry-upload',
+  'remove-upload',
   'open-settings',
   'open-room-info',
   'open-read-receipt',
@@ -178,6 +182,7 @@ const mentionPickerVisible = computed(() => activeMention.value !== null && filt
 
 function isMineMessage(msg) {
   if (!msg || isSystemNotice(msg)) return false;
+  if (msg.localUpload) return true;
   const role = String(msg.sender_role || '').trim().toLowerCase();
   if (role === 'ai' || role === 'assistant' || role === 'bot') return false;
   if (props.auth.isAdmin) {
@@ -815,6 +820,7 @@ function handleDrop(ev) {
 
 function getMessageKey(msg) {
   if (!msg) return '';
+  if (msg.clientTempId) return `upload:${msg.clientTempId}`;
   if (msg.id) return `id:${msg.id}`;
   return `tmp:${msg.created_at || ''}:${String(msg.content || '').slice(0, 24)}`;
 }
@@ -1438,7 +1444,7 @@ defineExpose({
               在这里可以直接发文字、粘贴截图或上传需求文档，项目团队会第一时间响应。
             </div>
 
-          <template v-for="(msg, idx) in messages" :key="msg.id || `tmp-${idx}`">
+          <template v-for="(msg, idx) in messages" :key="msg.clientTempId || msg.id || `tmp-${idx}`">
             <SystemNoticeItem
               v-if="isSystemNotice(msg)"
               :message="msg"
@@ -1472,6 +1478,100 @@ defineExpose({
                   <span v-if="isMessageMentioningMe(msg)" class="at-me-badge">@提到了你</span>
                 </div>
 
+                <template v-if="msg.localUpload">
+                  <div class="msg-local-upload-wrap" :data-upload-status="msg.uploadStatus">
+                    <div v-if="msg.localPreviewUrl" class="msg-upload-preview-card">
+                      <img
+                        :src="msg.localPreviewUrl"
+                        :alt="msg.attachment_name || '图片'"
+                        class="msg-img upload-preview-img"
+                        :class="{ 'is-uploading': msg.uploadStatus === 'uploading' }"
+                        @load="onImageLoaded"
+                      />
+                    </div>
+                    <div v-else class="msg-file-card-rich is-local-upload">
+                      <div class="file-card-head">
+                        <div class="file-ext-badge" :class="getFileExtClass(msg.attachment_name)">
+                          {{ getFileExt(msg.attachment_name) }}
+                        </div>
+                        <div class="file-card-meta">
+                          <div class="file-card-name">{{ msg.attachment_name || '附件文件' }}</div>
+                          <div class="file-card-size">
+                            <span>{{ formatFileBytes(msg.attachment_size) }}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      class="msg-upload-progress-box"
+                      :class="{
+                        'is-failed': msg.uploadStatus === 'failed',
+                        'is-processing': msg.uploadStatus === 'uploading' && msg.uploadPhase === 'processing'
+                      }"
+                    >
+                      <div
+                        v-if="msg.uploadStatus === 'uploading'"
+                        class="upload-progress-track"
+                        role="progressbar"
+                        :aria-valuenow="msg.uploadIndeterminate ? undefined : msg.uploadPercent"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                      >
+                        <div
+                          class="upload-progress-bar"
+                          :class="{
+                            'is-indeterminate': msg.uploadIndeterminate,
+                            'is-processing': msg.uploadPhase === 'processing'
+                          }"
+                          :style="
+                            msg.uploadIndeterminate
+                              ? undefined
+                              : { width: `${Math.max(4, Math.min(99, Math.round(msg.uploadPercent || 0)))}%` }
+                          "
+                        />
+                      </div>
+
+                      <div class="upload-status-row">
+                        <span
+                          class="upload-status-text"
+                          :class="{ 'is-error': msg.uploadStatus === 'failed' }"
+                        >
+                          {{ formatUploadStatusText(msg) }}
+                        </span>
+
+                        <div class="upload-status-actions">
+                          <button
+                            v-if="msg.uploadStatus === 'uploading'"
+                            type="button"
+                            class="upload-action-btn is-cancel"
+                            @click="emit('cancel-upload', msg.clientTempId)"
+                          >
+                            取消
+                          </button>
+                          <template v-else>
+                            <button
+                              type="button"
+                              class="upload-action-btn is-retry"
+                              @click="emit('retry-upload', msg.clientTempId)"
+                            >
+                              重试
+                            </button>
+                            <button
+                              type="button"
+                              class="upload-action-btn is-remove"
+                              @click="emit('remove-upload', msg.clientTempId)"
+                            >
+                              移除
+                            </button>
+                          </template>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </template>
+
+                <template v-else>
                 <div
                   v-if="String(msg.content || '').trim() || !msg.attachment_id"
                   class="msg-bubble"
@@ -1587,6 +1687,7 @@ defineExpose({
                     <button type="button" class="mini-link" @click="setQuote(msg)">引用回复</button>
                   </div>
                 </div>
+                </template>
               </div>
             </div>
           </template>

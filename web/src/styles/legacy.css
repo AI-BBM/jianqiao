@@ -2685,6 +2685,182 @@ body.is-resizing-sidebar,
   white-space: nowrap;
 }
 
+/* Optimistic Upload Bubble & Real-time Progress Bar (Issue #206) */
+.msg-local-upload-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(360px, 100%);
+  min-width: 0;
+}
+
+.msg-upload-preview-card {
+  display: inline-flex;
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  max-width: 100%;
+}
+
+.upload-preview-img.is-uploading {
+  opacity: 0.86;
+  transition: opacity 0.2s ease;
+}
+
+.msg-file-card-rich.is-local-upload {
+  margin-top: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.msg-upload-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  min-width: 210px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.msg-upload-progress-box.is-failed {
+  border-color: rgba(239, 68, 68, 0.38);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+[data-theme='dark'] .msg-upload-progress-box.is-failed {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.upload-progress-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.upload-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.16s ease-out;
+}
+
+.upload-progress-bar.is-processing {
+  animation: uploadPulse 1.2s ease-in-out infinite;
+}
+
+.upload-progress-bar.is-indeterminate {
+  width: 38%;
+  animation: uploadIndeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes uploadPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes uploadIndeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.upload-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.upload-status-text {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.upload-status-text.is-error {
+  color: #dc2626;
+}
+
+[data-theme='dark'] .upload-status-text.is-error {
+  color: #f87171;
+}
+
+.upload-status-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.upload-action-btn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.upload-action-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.upload-action-btn.is-retry {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.upload-action-btn.is-retry:hover {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.upload-action-btn.is-remove:hover,
+.upload-action-btn.is-cancel:hover {
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #dc2626;
+}
+
+[data-theme='dark'] .upload-action-btn.is-remove:hover,
+[data-theme='dark'] .upload-action-btn.is-cancel:hover {
+  color: #f87171;
+}
+
+@media (max-width: 768px) {
+  .msg-local-upload-wrap {
+    max-width: 100%;
+  }
+
+  .msg-upload-progress-box {
+    min-width: 0;
+    width: 100%;
+  }
+}
+
 /* Desktop In-App Auto-Update Banner (floating overlay, zero layout/scroll impact) */
 .desktop-update-banner {
   position: fixed;
