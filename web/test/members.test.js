@@ -104,7 +104,9 @@ describe('room members utilities', () => {
       memberId: 'ai:assistant',
       name: '项目助手',
       role: 'ai',
-      online: true
+      online: true,
+      lastReadMsgId: 0,
+      readAt: ''
     });
   });
 

@@ -34,7 +34,8 @@ import {
 } from '../utils/installGuide.js';
 import { dispatchIncomingNotification, isDesktopClient } from '../utils/notifications.js';
 import {
-  applyReadReceiptToMembers,
+  applyReadReceiptToRoomMembersData,
+  mergeAssistantReadCursor,
   mergeRoomMembersReadCursors
 } from '../utils/readReceipts.js';
 import { stripMarkdownToPreview } from '../utils/markdown.js';
@@ -263,6 +264,14 @@ const activeRoomMembersList = computed(() => {
   return Array.isArray(data?.members) ? data.members : [];
 });
 
+const activeRoomAssistant = computed(() => {
+  if (!auth.value.isAdmin) return null;
+  const tok = activeRoomToken.value;
+  if (!tok) return null;
+  const data = roomMembersMap.value[tok] || roomMembersData.value;
+  return data?.assistant || null;
+});
+
 const displayMessages = computed(() => {
   const pending = pendingUploadsByRoom.value[activeRoomToken.value] || [];
   return mergeMessagesWithPendingUploads(messages.value, pending);
@@ -312,12 +321,15 @@ async function loadRoomMembers(token, { silent = false } = {}) {
   }
   try {
     const data = await fetchRoomMembers(tok);
-    const prevCached = roomMembersMap.value[tok]?.members;
+    const prevCached = roomMembersMap.value[tok];
     const mergedData =
-      auth.value.isAdmin && Array.isArray(prevCached)
+      auth.value.isAdmin && prevCached
         ? {
             ...data,
-            members: mergeRoomMembersReadCursors(prevCached, data.members)
+            members: Array.isArray(prevCached.members)
+              ? mergeRoomMembersReadCursors(prevCached.members, data.members)
+              : data.members,
+            assistant: mergeAssistantReadCursor(prevCached.assistant, data.assistant)
           }
         : data;
     if (auth.value.isAdmin) {
@@ -743,19 +755,14 @@ const sseManager = createSseManager({
     if (!tok) return;
     const existing = roomMembersMap.value[tok] || (activeRoomToken.value === tok ? roomMembersData.value : null);
     if (existing && Array.isArray(existing.members)) {
-      const applied = applyReadReceiptToMembers(existing.members, payload);
-      if (applied.changed) {
-        const nextData = {
-          ...existing,
-          members: applied.members,
-          totalCount: Math.max(Number(existing.totalCount || 0), applied.members.length)
-        };
+      const applied = applyReadReceiptToRoomMembersData(existing, payload);
+      if (applied.changed && applied.data) {
         roomMembersMap.value = {
           ...roomMembersMap.value,
-          [tok]: nextData
+          [tok]: applied.data
         };
         if (activeRoomToken.value === tok) {
-          roomMembersData.value = nextData;
+          roomMembersData.value = applied.data;
         }
       }
       if (!applied.matched && activeRoomToken.value === tok) {
@@ -2076,6 +2083,7 @@ onBeforeUnmount(() => {
       :other-rooms-unread="unreadSummary.otherRooms"
       :sse-status="sseStatus"
       :room-members="activeRoomMembersList"
+      :room-assistant="activeRoomAssistant"
       @back="handleBackToList"
       @load-more="handleLoadMore"
       @send-text="handleSendText"
@@ -2286,6 +2294,7 @@ onBeforeUnmount(() => {
       :open="Boolean(readReceiptModalMessage)"
       :message="readReceiptModalMessage"
       :members="activeRoomMembersList"
+      :assistant="activeRoomAssistant"
       @close="readReceiptModalMessage = null"
     />
   </div>

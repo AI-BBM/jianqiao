@@ -243,4 +243,129 @@ class ReadReceiptHelperTest {
         assertEquals("2026-12-09T04:01:00Z", liMerged.readAt)
         assertTrue(liMerged.online)
     }
+
+    @Test
+    fun parseMembersJson_parsesTopLevelAssistantReadCursorWithoutChangingTotalCount() {
+        val raw = """
+            {
+              "ok": true,
+              "room_token": "tok_r1",
+              "total_count": 1,
+              "online_count": 1,
+              "members": [
+                {
+                  "member_id": "staff:小旭",
+                  "name": "小旭",
+                  "role": "staff",
+                  "online": true
+                }
+              ],
+              "assistant": {
+                "member_id": "ai:assistant",
+                "name": "项目助手",
+                "role": "ai",
+                "online": true,
+                "last_read_msg_id": 5170,
+                "read_at": "2026-12-09T07:12:30Z"
+              }
+            }
+        """.trimIndent()
+
+        val parsed = RoomMembersHelper.parseMembersJson(raw)
+        assertTrue(parsed.ok)
+        assertEquals(1, parsed.totalCount)
+        assertEquals(1, parsed.members.size)
+        assertNotNull(parsed.assistant)
+        assertEquals("ai:assistant", parsed.assistant!!.memberId)
+        assertEquals(5170L, parsed.assistant!!.lastReadMsgId)
+        assertEquals("2026-12-09T07:12:30Z", parsed.assistant!!.readAt)
+    }
+
+    @Test
+    fun planC_assistantReadRulesAndMonotonicUpdatesWorkAcrossAllRoomTypes() {
+        val assistant = member("ai:assistant", "项目助手", "ai", 5170L, "2026-12-09T07:12:30Z", online = true)
+        val customerMembers = listOf(
+            member("staff:小旭", "小旭", "staff", 5200L, online = true),
+            member("u_1", "王总", "customer", 5180L, "2026-12-09T07:13:00Z", online = true),
+            member("u_2", "李经理", "customer", 5160L, "2026-12-09T07:10:00Z", online = false)
+        )
+        val internalOnly = listOf(member("staff:小旭", "小旭", "staff", 5200L, online = true))
+
+        val custReadMsg = msg(5170L, "customer")
+        val custUnreadMsg = msg(5171L, "customer")
+        val staffReadMsg = msg(5165L, "staff")
+        val staffUnreadMsg = msg(5175L, "admin")
+        val aiMsg = msg(5168L, "ai")
+
+        // Strict admin-only gate
+        assertFalse(ReadReceiptHelper.shouldShowMessageReadStatus(false, custReadMsg, customerMembers, assistant))
+        assertFalse(ReadReceiptHelper.shouldShowMessageReadStatus(false, staffReadMsg, internalOnly, assistant))
+
+        // Customer messages -> 助手已读 / 助手未读
+        assertTrue(ReadReceiptHelper.shouldShowMessageReadStatus(true, custReadMsg, customerMembers, assistant))
+        val custRead = ReadReceiptHelper.computeMessageReadSummary(custReadMsg, customerMembers, assistant)
+        assertEquals(ReadReceiptHelper.SummaryMode.ASSISTANT, custRead.mode)
+        assertEquals(ReadReceiptHelper.ReadStatus.ALL, custRead.status)
+        assertEquals("助手已读", custRead.label)
+        assertTrue(custRead.assistantStatus!!.isRead)
+
+        val custUnread = ReadReceiptHelper.computeMessageReadSummary(custUnreadMsg, customerMembers, assistant)
+        assertEquals(ReadReceiptHelper.SummaryMode.ASSISTANT, custUnread.mode)
+        assertEquals(ReadReceiptHelper.ReadStatus.UNREAD, custUnread.status)
+        assertEquals("助手未读", custUnread.label)
+        assertFalse(custUnread.assistantStatus!!.isRead)
+
+        // Internal-only room -> admin/staff messages show 助手已读 / 助手未读; AI messages stay hidden
+        assertTrue(ReadReceiptHelper.shouldShowMessageReadStatus(true, staffReadMsg, internalOnly, assistant))
+        assertFalse(ReadReceiptHelper.shouldShowMessageReadStatus(true, aiMsg, internalOnly, assistant))
+        assertEquals("助手已读", ReadReceiptHelper.computeMessageReadSummary(staffReadMsg, internalOnly, assistant).label)
+        assertEquals("助手未读", ReadReceiptHelper.computeMessageReadSummary(staffUnreadMsg, internalOnly, assistant).label)
+
+        // Customer room + staff message -> keeps customer progress AND includes assistantStatus
+        val staffInCust = ReadReceiptHelper.computeMessageReadSummary(staffUnreadMsg, customerMembers, assistant)
+        assertEquals(ReadReceiptHelper.SummaryMode.CUSTOMERS, staffInCust.mode)
+        assertEquals("1/2人已读", staffInCust.label)
+        assertNotNull(staffInCust.assistantStatus)
+        assertFalse(staffInCust.assistantStatus!!.isRead)
+
+        // Customer room + AI message -> customer progress only
+        val aiInCust = ReadReceiptHelper.computeMessageReadSummary(aiMsg, customerMembers, assistant)
+        assertEquals(ReadReceiptHelper.SummaryMode.CUSTOMERS, aiInCust.mode)
+        assertEquals("1/2人已读", aiInCust.label)
+        assertNull(aiInCust.assistantStatus)
+
+        // Monotonic AI SSE update + anti-rollback merge
+        val aiEvent = Models.ReadReceiptEvent().apply {
+            roomToken = "tok_r1"
+            memberId = "ai:assistant"
+            role = "ai"
+            name = "项目助手"
+            lastReadMsgId = 5190L
+            readAt = "2026-12-09T07:15:00Z"
+        }
+        val appliedAi = ReadReceiptHelper.applyReadReceiptToAssistant(assistant, aiEvent)
+        assertTrue(appliedAi.matched)
+        assertTrue(appliedAi.changed)
+        assertEquals(5190L, appliedAi.assistant!!.lastReadMsgId)
+
+        val staleAi = Models.ReadReceiptEvent().apply {
+            roomToken = "tok_r1"
+            memberId = "ai:assistant"
+            role = "ai"
+            name = "项目助手"
+            lastReadMsgId = 5100L
+            readAt = "2026-12-09T07:00:00Z"
+        }
+        val ignoredStale = ReadReceiptHelper.applyReadReceiptToAssistant(appliedAi.assistant, staleAi)
+        assertTrue(ignoredStale.matched)
+        assertFalse(ignoredStale.changed)
+        assertEquals(5190L, ignoredStale.assistant!!.lastReadMsgId)
+
+        val mergedAssistant = ReadReceiptHelper.mergeAssistantReadCursor(
+            appliedAi.assistant,
+            member("ai:assistant", "项目助手", "ai", 5170L, "2026-12-09T07:12:30Z", online = true)
+        )
+        assertEquals(5190L, mergedAssistant!!.lastReadMsgId)
+        assertEquals("2026-12-09T07:15:00Z", mergedAssistant.readAt)
+    }
 }

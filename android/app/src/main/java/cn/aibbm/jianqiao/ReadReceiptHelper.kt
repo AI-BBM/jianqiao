@@ -17,6 +17,17 @@ object ReadReceiptHelper {
         ALL
     }
 
+    enum class SummaryMode {
+        CUSTOMERS,
+        ASSISTANT
+    }
+
+    data class AssistantReadStatus(
+        val assistant: Models.RoomMember,
+        val isRead: Boolean,
+        val readAt: String
+    )
+
     data class MessageReadSummary(
         val total: Int,
         val readCount: Int,
@@ -24,11 +35,19 @@ object ReadReceiptHelper {
         val status: ReadStatus,
         val label: String,
         val readMembers: List<Models.RoomMember>,
-        val unreadMembers: List<Models.RoomMember>
+        val unreadMembers: List<Models.RoomMember>,
+        val mode: SummaryMode = SummaryMode.CUSTOMERS,
+        val assistantStatus: AssistantReadStatus? = null
     )
 
     data class ApplyResult(
         val members: List<Models.RoomMember>,
+        val matched: Boolean,
+        val changed: Boolean
+    )
+
+    data class AssistantApplyResult(
+        val assistant: Models.RoomMember?,
         val matched: Boolean,
         val changed: Boolean
     )
@@ -40,9 +59,20 @@ object ReadReceiptHelper {
     }
 
     @JvmStatic
-    fun isOfficialOrAiSenderRole(role: String?): Boolean {
+    fun isOfficialSenderRole(role: String?): Boolean {
         val r = role?.trim()?.lowercase(Locale.ROOT) ?: ""
-        return r == "staff" || r == "admin" || r == "ai" || r == "assistant" || r == "bot"
+        return r == "staff" || r == "admin"
+    }
+
+    @JvmStatic
+    fun isAiSenderRole(role: String?): Boolean {
+        val r = role?.trim()?.lowercase(Locale.ROOT) ?: ""
+        return r == "ai" || r == "assistant" || r == "bot"
+    }
+
+    @JvmStatic
+    fun isOfficialOrAiSenderRole(role: String?): Boolean {
+        return isOfficialSenderRole(role) || isAiSenderRole(role)
     }
 
     @JvmStatic
@@ -51,36 +81,109 @@ object ReadReceiptHelper {
         return members.filter { isCustomerRole(it.role) }
     }
 
+    private fun buildAssistantStatus(msgId: Long, assistant: Models.RoomMember?): AssistantReadStatus? {
+        if (msgId <= 0L || assistant == null) return null
+        val normalized = cloneMember(assistant).apply {
+            memberId = memberId?.trim().orEmpty().ifEmpty { "ai:assistant" }
+            name = name?.trim().orEmpty().ifEmpty { "项目助手" }
+            role = role?.trim()?.lowercase(Locale.ROOT).orEmpty().ifEmpty { "ai" }
+            lastReadMsgId = max(0L, lastReadMsgId)
+            readAt = readAt?.trim().orEmpty()
+        }
+        return AssistantReadStatus(
+            assistant = normalized,
+            isRead = normalized.lastReadMsgId >= msgId,
+            readAt = normalized.readAt ?: ""
+        )
+    }
+
     @JvmStatic
+    @JvmOverloads
     fun shouldShowMessageReadStatus(
         isAdmin: Boolean,
         msg: Models.ChatMessage?,
-        members: List<Models.RoomMember>?
+        members: List<Models.RoomMember>?,
+        assistant: Models.RoomMember? = null
     ): Boolean {
         if (!isAdmin || msg == null) return false
         if (!msg.isServerMessage()) return false
         if (msg.isSystemNotice()) return false
-        if (!isOfficialOrAiSenderRole(msg.senderRole)) return false
-        return extractCustomerMembers(members).isNotEmpty()
+
+        val hasCustomers = extractCustomerMembers(members).isNotEmpty()
+        val hasAssistant = assistant != null
+
+        if (isCustomerRole(msg.senderRole)) {
+            return hasAssistant
+        }
+        if (isOfficialSenderRole(msg.senderRole)) {
+            return hasCustomers || hasAssistant
+        }
+        if (isAiSenderRole(msg.senderRole)) {
+            return hasCustomers
+        }
+        return false
     }
 
     @JvmStatic
+    @JvmOverloads
     fun computeMessageReadSummary(
         msg: Models.ChatMessage?,
-        members: List<Models.RoomMember>?
+        members: List<Models.RoomMember>?,
+        assistant: Models.RoomMember? = null
     ): MessageReadSummary {
+        val empty = MessageReadSummary(
+            total = 0,
+            readCount = 0,
+            unreadCount = 0,
+            status = ReadStatus.UNREAD,
+            label = "",
+            readMembers = emptyList(),
+            unreadMembers = emptyList(),
+            mode = SummaryMode.CUSTOMERS,
+            assistantStatus = null
+        )
         val msgId = msg?.id ?: 0L
+        if (msg == null || msgId <= 0L || msg.isSystemNotice()) {
+            return empty
+        }
+
         val customers = extractCustomerMembers(members)
-        if (msgId <= 0L || customers.isEmpty()) {
+        val assistantStatus = buildAssistantStatus(msgId, assistant)
+
+        fun buildAssistantOnlySummary(): MessageReadSummary {
+            if (assistantStatus == null) return empty
+            val isRead = assistantStatus.isRead
             return MessageReadSummary(
-                total = 0,
-                readCount = 0,
-                unreadCount = 0,
-                status = ReadStatus.UNREAD,
-                label = "",
-                readMembers = emptyList(),
-                unreadMembers = emptyList()
+                total = 1,
+                readCount = if (isRead) 1 else 0,
+                unreadCount = if (isRead) 0 else 1,
+                status = if (isRead) ReadStatus.ALL else ReadStatus.UNREAD,
+                label = if (isRead) "助手已读" else "助手未读",
+                readMembers = if (isRead) listOf(assistantStatus.assistant) else emptyList(),
+                unreadMembers = if (isRead) emptyList() else listOf(assistantStatus.assistant),
+                mode = SummaryMode.ASSISTANT,
+                assistantStatus = assistantStatus
             )
+        }
+
+        // Plan C:
+        // 1) Customer message -> show assistant read/unread
+        if (isCustomerRole(msg.senderRole)) {
+            return buildAssistantOnlySummary()
+        }
+        // 2) Official/Admin message -> customers when customers exist (+ assistantStatus for modal),
+        //    else assistant read/unread for internal-only rooms
+        if (isOfficialSenderRole(msg.senderRole)) {
+            if (customers.isEmpty()) {
+                return buildAssistantOnlySummary()
+            }
+        } else if (isAiSenderRole(msg.senderRole)) {
+            // 3) AI message -> customers only when customers exist
+            if (customers.isEmpty()) {
+                return empty
+            }
+        } else {
+            return empty
         }
 
         val readMembers = ArrayList<Models.RoomMember>()
@@ -131,8 +234,94 @@ object ReadReceiptHelper {
             status = status,
             label = label,
             readMembers = readMembers,
-            unreadMembers = unreadMembers
+            unreadMembers = unreadMembers,
+            mode = SummaryMode.CUSTOMERS,
+            assistantStatus = if (isOfficialSenderRole(msg.senderRole)) assistantStatus else null
         )
+    }
+
+    @JvmStatic
+    fun applyReadReceiptToAssistant(
+        assistant: Models.RoomMember?,
+        receipt: Models.ReadReceiptEvent?
+    ): AssistantApplyResult {
+        if (receipt == null) {
+            return AssistantApplyResult(assistant, matched = false, changed = false)
+        }
+        val memberId = receipt.memberId?.trim().orEmpty()
+        val role = receipt.role?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (!RoomMembersHelper.isAiRole(role) && memberId != "ai:assistant") {
+            return AssistantApplyResult(assistant, matched = false, changed = false)
+        }
+
+        val incomingId = max(0L, receipt.lastReadMsgId)
+        val incomingReadAt = receipt.readAt?.trim().orEmpty()
+        val incomingName = receipt.name?.trim().orEmpty()
+
+        if (assistant == null) {
+            val created = Models.RoomMember().apply {
+                this.memberId = memberId.ifEmpty { "ai:assistant" }
+                this.name = incomingName.ifEmpty { "项目助手" }
+                this.role = role.ifEmpty { "ai" }
+                this.online = true
+                this.isSelf = false
+                this.lastReadMsgId = incomingId
+                this.readAt = incomingReadAt
+            }
+            return AssistantApplyResult(created, matched = false, changed = true)
+        }
+
+        val prevId = max(0L, assistant.lastReadMsgId)
+        val prevReadAt = assistant.readAt?.trim().orEmpty()
+        if (incomingId < prevId) {
+            return AssistantApplyResult(cloneMember(assistant), matched = true, changed = false)
+        }
+
+        var nextReadAt = prevReadAt
+        if (incomingId > prevId) {
+            if (incomingReadAt.isNotEmpty()) nextReadAt = incomingReadAt
+        } else if (incomingReadAt.isNotEmpty()) {
+            val prevTs = RoomMembersHelper.parseIsoTimestampMs(prevReadAt)
+            val nextTs = RoomMembersHelper.parseIsoTimestampMs(incomingReadAt)
+            if (prevReadAt.isEmpty() || (nextTs > 0L && nextTs > prevTs)) {
+                nextReadAt = incomingReadAt
+            }
+        }
+
+        val nextName = if (incomingName.isNotEmpty()) incomingName else (assistant.name ?: "项目助手")
+        val changed = incomingId != prevId || nextReadAt != prevReadAt || nextName != (assistant.name ?: "")
+        if (!changed) {
+            return AssistantApplyResult(cloneMember(assistant), matched = true, changed = false)
+        }
+
+        val updated = cloneMember(assistant).apply {
+            this.name = nextName
+            this.lastReadMsgId = incomingId
+            this.readAt = nextReadAt
+        }
+        return AssistantApplyResult(updated, matched = true, changed = true)
+    }
+
+    @JvmStatic
+    fun mergeAssistantReadCursor(
+        prevAssistant: Models.RoomMember?,
+        nextAssistant: Models.RoomMember?
+    ): Models.RoomMember? {
+        if (nextAssistant == null) return null
+        val cloned = cloneMember(nextAssistant)
+        if (prevAssistant == null) return cloned
+
+        val prevId = max(0L, prevAssistant.lastReadMsgId)
+        val nextId = max(0L, cloned.lastReadMsgId)
+        if (prevId > nextId) {
+            cloned.lastReadMsgId = prevId
+            if (!prevAssistant.readAt.isNullOrBlank()) {
+                cloned.readAt = prevAssistant.readAt.trim()
+            }
+        } else if (prevId == nextId && cloned.readAt.isNullOrBlank() && !prevAssistant.readAt.isNullOrBlank()) {
+            cloned.readAt = prevAssistant.readAt.trim()
+        }
+        return cloned
     }
 
     @JvmStatic

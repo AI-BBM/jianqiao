@@ -32,7 +32,10 @@ object ChatChoiceHelper {
         """```[ \t]*(?:jianqiao-choice|choice)\b""",
         setOf(RegexOption.IGNORE_CASE)
     )
-    private val TITLE_QUOTE_HEADER_REGEX = Regex("""^>\s*\[选择题\]\s*([^\n]+)""")
+    private val TITLE_QUOTE_HEADER_REGEX = Regex("""^>\s*\[选择题(?:\s*#(\d+))?\]\s*([^\n]+)""")
+    private val SECTION_SPLIT_REGEX = Regex("""(?m)(?=^>\s*\[选择题(?:\s*#\d+)?\])""")
+    private val TRAILING_NOTE_BLOCK_REGEX = Regex("""\n+补充说明[：:][\s\S]*$""")
+    private val GLOBAL_TRAILING_NOTE_REGEX = Regex("""\n\n补充说明[：:][\s\S]*$""")
     private val MULTI_HEADER_REGEX = Regex("""(?:^|\n)已选择（多选）[：:]\s*(?:\n|$)""")
     private val SINGLE_LINE_REGEX = Regex("""(?:^|\n)已选择[：:]\s*([^\n]+)""")
     private val NOTE_LINE_REGEX = Regex("""^补充说明[：:]""")
@@ -68,13 +71,40 @@ object ChatChoiceHelper {
         fun isActive(): Boolean = selectedNone || selectedIds.isNotEmpty()
     }
 
-    data class ActiveChoiceDraft(
-        val roomToken: String,
-        val msgId: Long,
+    data class ChoiceDraftEntry(
         val blockIndex: Int,
         val choice: ChoiceSpec,
         val selection: ChoiceSelection
     )
+
+    data class ActiveChoiceDraft(
+        val roomToken: String,
+        val msgId: Long,
+        val totalCards: Int,
+        val cards: Map<Int, ChoiceDraftEntry>
+    ) {
+        constructor(
+            roomToken: String,
+            msgId: Long,
+            blockIndex: Int,
+            choice: ChoiceSpec,
+            selection: ChoiceSelection
+        ) : this(
+            roomToken = roomToken,
+            msgId = msgId,
+            totalCards = 1,
+            cards = if (selection.isActive()) {
+                mapOf(blockIndex to ChoiceDraftEntry(blockIndex, choice, selection))
+            } else {
+                emptyMap()
+            }
+        )
+
+        fun orderedEntries(): List<ChoiceDraftEntry> =
+            cards.values.filter { it.selection.isActive() }.sortedBy { it.blockIndex }
+
+        fun isActive(): Boolean = orderedEntries().isNotEmpty()
+    }
 
     @JvmStatic
     fun indexToOptionId(index: Int): String {
@@ -280,9 +310,124 @@ object ChatChoiceHelper {
         return ChoiceSelection(selectedIds = emptyList(), selectedNone = true)
     }
 
+    @JvmStatic
+    fun getOrderedDraftEntries(draft: ActiveChoiceDraft?): List<ChoiceDraftEntry> {
+        return draft?.orderedEntries() ?: emptyList()
+    }
+
+    @JvmStatic
+    fun hasPendingDraftEntries(draft: ActiveChoiceDraft?): Boolean {
+        return draft != null && draft.isActive()
+    }
+
+    @JvmStatic
+    fun getDraftSelection(draft: ActiveChoiceDraft?, msgId: Long, blockIndex: Int): ChoiceSelection? {
+        if (draft == null || draft.msgId != msgId) return null
+        val entry = draft.cards[blockIndex] ?: return null
+        return if (entry.selection.isActive()) entry.selection else null
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun updateChoiceDraft(
+        currentDraft: ActiveChoiceDraft?,
+        roomToken: String?,
+        msgId: Long,
+        blockIndex: Int,
+        choice: ChoiceSpec,
+        selection: ChoiceSelection?,
+        totalCards: Int = 0
+    ): ActiveChoiceDraft? {
+        val isSameMsg = currentDraft != null && currentDraft.msgId == msgId
+
+        if (selection == null || !selection.isActive()) {
+            if (!isSameMsg) return currentDraft
+            val nextCards = LinkedHashMap<Int, ChoiceDraftEntry>()
+            for ((k, v) in currentDraft!!.cards) {
+                if (k != blockIndex && v.selection.isActive()) {
+                    nextCards[k] = v
+                }
+            }
+            if (nextCards.isEmpty()) return null
+            return currentDraft.copy(cards = nextCards)
+        }
+
+        val nextCards = LinkedHashMap<Int, ChoiceDraftEntry>()
+        if (isSameMsg) {
+            for ((k, v) in currentDraft!!.cards) {
+                if (v.selection.isActive()) {
+                    nextCards[k] = v
+                }
+            }
+        }
+        nextCards[blockIndex] = ChoiceDraftEntry(
+            blockIndex = blockIndex,
+            choice = choice,
+            selection = ChoiceSelection(
+                selectedIds = ArrayList(selection.selectedIds),
+                selectedNone = selection.selectedNone
+            )
+        )
+
+        val prevTotal = if (isSameMsg) currentDraft!!.totalCards else 0
+        val resolvedTotal = maxOf(prevTotal, totalCards, nextCards.size)
+        return ActiveChoiceDraft(
+            roomToken = roomToken ?: (if (isSameMsg) currentDraft!!.roomToken else ""),
+            msgId = msgId,
+            totalCards = resolvedTotal,
+            cards = nextCards
+        )
+    }
+
+    @JvmStatic
+    fun removeCardFromChoiceDraft(
+        currentDraft: ActiveChoiceDraft?,
+        msgId: Long,
+        blockIndex: Int
+    ): ActiveChoiceDraft? {
+        if (currentDraft == null || currentDraft.msgId != msgId) return currentDraft
+        val nextCards = LinkedHashMap<Int, ChoiceDraftEntry>()
+        for ((k, v) in currentDraft.cards) {
+            if (k != blockIndex && v.selection.isActive()) {
+                nextCards[k] = v
+            }
+        }
+        if (nextCards.isEmpty()) return null
+        return currentDraft.copy(cards = nextCards)
+    }
+
+    @JvmStatic
+    fun messageHasDuplicateChoiceTitles(rawContent: String?): Boolean {
+        if (rawContent.isNullOrBlank()) return false
+        val seen = HashSet<String>()
+        for (seg in parseMessageSegments(rawContent)) {
+            if (seg is MessageSegment.ChoiceSegment) {
+                val title = seg.choice.title.trim()
+                if (!seen.add(title)) return true
+            }
+        }
+        return false
+    }
+
     private fun resolveOrderedSelectedOptions(choice: ChoiceSpec, selectedIds: List<String>): List<ChoiceOption> {
         val idSet = selectedIds.toHashSet()
         return choice.options.filter { idSet.contains(it.id) }
+    }
+
+    private fun formatSingleChoiceBody(choice: ChoiceSpec, selection: ChoiceSelection): String {
+        if (!selection.isActive()) return ""
+        if (selection.selectedNone) {
+            val noneLabel = choice.noneLabel.trim().ifEmpty { DEFAULT_NONE_LABEL }
+            return "已选择：$noneLabel"
+        }
+        val ordered = resolveOrderedSelectedOptions(choice, selection.selectedIds)
+        if (ordered.isEmpty()) return ""
+        if (choice.isMultiple()) {
+            val lines = ordered.joinToString("\n") { "- ${it.id}. ${it.label}" }
+            return "已选择（多选）：\n$lines"
+        }
+        val first = ordered[0]
+        return "已选择：${first.id}. ${first.label}"
     }
 
     @JvmStatic
@@ -290,48 +435,108 @@ object ChatChoiceHelper {
     fun formatReplyText(
         choice: ChoiceSpec,
         selection: ChoiceSelection,
-        extraText: String? = null
+        extraText: String? = null,
+        blockNumber: Int = 0
     ): String {
         if (!selection.isActive()) return ""
+        val body = formatSingleChoiceBody(choice, selection)
+        if (body.isEmpty()) return ""
         val title = choice.title.trim()
-        val header = if (title.isNotEmpty()) "> [选择题] $title\n\n" else ""
+        val tag = if (blockNumber > 0) "[选择题 #$blockNumber]" else "[选择题]"
+        val header = if (title.isNotEmpty()) "> $tag $title\n\n" else ""
         val note = extraText?.trim().orEmpty()
         val noteSuffix = if (note.isNotEmpty()) "\n补充说明：$note" else ""
+        return "${header}${body}${noteSuffix}"
+    }
 
-        if (selection.selectedNone) {
-            val noneLabel = choice.noneLabel.trim().ifEmpty { DEFAULT_NONE_LABEL }
-            return "${header}已选择：${noneLabel}${noteSuffix}"
-        }
+    @JvmStatic
+    @JvmOverloads
+    fun formatMultiReplyText(
+        draft: ActiveChoiceDraft?,
+        extraText: String? = null,
+        forceIndexTag: Boolean = false
+    ): String {
+        return formatMultiReplyText(getOrderedDraftEntries(draft), extraText, forceIndexTag)
+    }
 
-        val ordered = resolveOrderedSelectedOptions(choice, selection.selectedIds)
+    @JvmStatic
+    @JvmOverloads
+    fun formatMultiReplyText(
+        entries: List<ChoiceDraftEntry>?,
+        extraText: String? = null,
+        forceIndexTag: Boolean = false
+    ): String {
+        val ordered = entries?.filter { it.selection.isActive() }?.sortedBy { it.blockIndex } ?: emptyList()
         if (ordered.isEmpty()) return ""
-
-        if (choice.isMultiple()) {
-            val lines = ordered.joinToString("\n") { "- ${it.id}. ${it.label}" }
-            return "${header}已选择（多选）：\n${lines}${noteSuffix}"
+        if (ordered.size == 1) {
+            val only = ordered[0]
+            return formatReplyText(
+                only.choice,
+                only.selection,
+                extraText,
+                blockNumber = if (forceIndexTag) only.blockIndex + 1 else 0
+            )
         }
 
-        val first = ordered[0]
-        return "${header}已选择：${first.id}. ${first.label}${noteSuffix}"
+        val titleCounts = HashMap<String, Int>()
+        for (e in ordered) {
+            val t = e.choice.title.trim().ifEmpty { DEFAULT_CHOICE_TITLE }
+            titleCounts[t] = (titleCounts[t] ?: 0) + 1
+        }
+        val hasDuplicateTitles = titleCounts.values.any { it > 1 }
+        val useIndexTag = forceIndexTag || hasDuplicateTitles
+
+        val blocks = ArrayList<String>(ordered.size)
+        for (e in ordered) {
+            val body = formatSingleChoiceBody(e.choice, e.selection)
+            if (body.isEmpty()) continue
+            val title = e.choice.title.trim().ifEmpty { DEFAULT_CHOICE_TITLE }
+            val tag = if (useIndexTag) "[选择题 #${e.blockIndex + 1}]" else "[选择题]"
+            blocks.add("> $tag $title\n$body")
+        }
+        if (blocks.isEmpty()) return ""
+        val joined = blocks.joinToString("\n\n")
+        val note = extraText?.trim().orEmpty()
+        return if (note.isNotEmpty()) "$joined\n\n补充说明：$note" else joined
     }
 
     @JvmStatic
     fun formatDraftBanner(draft: ActiveChoiceDraft?): String {
-        if (draft == null || !draft.selection.isActive()) return ""
-        val choice = draft.choice
-        val title = choice.title.trim().ifEmpty { DEFAULT_CHOICE_TITLE }
-        if (draft.selection.selectedNone) {
-            val noneLabel = choice.noneLabel.trim().ifEmpty { DEFAULT_NONE_LABEL }
-            return "已选 [选择题] $title：$noneLabel"
+        val entries = getOrderedDraftEntries(draft)
+        if (entries.isEmpty()) return ""
+        if (entries.size == 1) {
+            val only = entries[0]
+            val choice = only.choice
+            val title = choice.title.trim().ifEmpty { DEFAULT_CHOICE_TITLE }
+            if (only.selection.selectedNone) {
+                val noneLabel = choice.noneLabel.trim().ifEmpty { DEFAULT_NONE_LABEL }
+                return "已选 [选择题] $title：$noneLabel"
+            }
+            val ordered = resolveOrderedSelectedOptions(choice, only.selection.selectedIds)
+            if (ordered.isEmpty()) return ""
+            if (choice.isMultiple()) {
+                val idsText = ordered.joinToString("、") { it.id }
+                return "已选 [选择题] $title：$idsText（已选 ${ordered.size} 项）"
+            }
+            val first = ordered[0]
+            return "已选 [选择题] $title：${first.id}. ${first.label}"
         }
-        val ordered = resolveOrderedSelectedOptions(choice, draft.selection.selectedIds)
-        if (ordered.isEmpty()) return ""
-        if (choice.isMultiple()) {
-            val idsText = ordered.joinToString("、") { it.id }
-            return "已选 [选择题] $title：$idsText（已选 ${ordered.size} 项）"
+
+        val parts = ArrayList<String>(entries.size)
+        for (entry in entries) {
+            val picked = if (entry.selection.selectedNone) {
+                entry.choice.noneLabel.trim().ifEmpty { DEFAULT_NONE_LABEL }
+            } else {
+                val ordered = resolveOrderedSelectedOptions(entry.choice, entry.selection.selectedIds)
+                if (ordered.isEmpty()) continue
+                ordered.joinToString("、") { it.id }
+            }
+            parts.add("${entry.blockIndex + 1}. $picked")
         }
-        val first = ordered[0]
-        return "已选 [选择题] $title：${first.id}. ${first.label}"
+        if (parts.isEmpty()) return ""
+        val totalCards = draft?.totalCards ?: 0
+        val countLabel = if (totalCards > parts.size) "${parts.size}/$totalCards" else "${parts.size}"
+        return "已选 $countLabel 题：${parts.joinToString(" · ")}"
     }
 
     private fun matchOptionFromText(rawItem: String, options: List<ChoiceOption>): ChoiceOption? {
@@ -349,27 +554,35 @@ object ChatChoiceHelper {
         return null
     }
 
-    @JvmStatic
-    @JvmOverloads
-    fun parseReplyContent(
-        content: String?,
+    private fun parseSingleReplySection(
+        sectionText: String,
         choice: ChoiceSpec,
-        requireTitleMatch: Boolean = false
+        requireTitleMatch: Boolean,
+        blockIndex: Int
     ): ChoiceSelection? {
-        val text = (content ?: "").replace("\r\n", "\n").replace('\r', '\n').trim()
+        val text = sectionText.trim()
         if (text.isEmpty()) return null
 
         val titleMatch = TITLE_QUOTE_HEADER_REGEX.find(text)
-        if (requireTitleMatch) {
-            if (titleMatch == null) return null
-            if (titleMatch.groupValues[1].trim() != choice.title.trim()) return null
-        } else if (titleMatch != null && choice.rawTitle.isNotEmpty() && titleMatch.groupValues[1].trim() != choice.rawTitle) {
+        val explicitCardNum = titleMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val matchedTitle = titleMatch?.groupValues?.getOrNull(2)?.trim().orEmpty()
+
+        if (explicitCardNum > 0 && blockIndex >= 0 && explicitCardNum != blockIndex + 1) {
             return null
         }
 
-        val multiMatch = MULTI_HEADER_REGEX.find(text)
+        if (requireTitleMatch) {
+            if (titleMatch == null) return null
+            if (matchedTitle != choice.title.trim()) return null
+        } else if (titleMatch != null && choice.rawTitle.isNotEmpty() && matchedTitle != choice.rawTitle) {
+            return null
+        }
+
+        val body = text.replace(TRAILING_NOTE_BLOCK_REGEX, "")
+
+        val multiMatch = MULTI_HEADER_REGEX.find(body)
         if (multiMatch != null) {
-            val after = text.substring(multiMatch.range.last + 1)
+            val after = body.substring(multiMatch.range.last + 1)
             val matchedIds = ArrayList<String>()
             for (line in after.split('\n')) {
                 val trimmed = line.trim()
@@ -386,7 +599,7 @@ object ChatChoiceHelper {
             }
         }
 
-        val singleMatch = SINGLE_LINE_REGEX.find(text)
+        val singleMatch = SINGLE_LINE_REGEX.find(body)
         if (singleMatch != null) {
             val picked = singleMatch.groupValues[1].trim()
             val noneLabel = choice.noneLabel.trim()
@@ -404,11 +617,43 @@ object ChatChoiceHelper {
 
     @JvmStatic
     @JvmOverloads
+    fun parseReplyContent(
+        content: String?,
+        choice: ChoiceSpec,
+        requireTitleMatch: Boolean = false,
+        blockIndex: Int = -1
+    ): ChoiceSelection? {
+        val text = (content ?: "").replace("\r\n", "\n").replace('\r', '\n').trim()
+        if (text.isEmpty()) return null
+
+        val withoutTrailingNote = text.replace(GLOBAL_TRAILING_NOTE_REGEX, "")
+        val sections = withoutTrailingNote
+            .split(SECTION_SPLIT_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        if (sections.size <= 1) {
+            return parseSingleReplySection(text, choice, requireTitleMatch, blockIndex)
+        }
+
+        var matched: ChoiceSelection? = null
+        for (section in sections) {
+            val parsed = parseSingleReplySection(section, choice, requireTitleMatch = true, blockIndex = blockIndex)
+            if (parsed != null) {
+                matched = parsed
+            }
+        }
+        return matched
+    }
+
+    @JvmStatic
+    @JvmOverloads
     fun inferAnswerFromMessages(
         messages: List<Models.ChatMessage>?,
         sourceMsgId: Long,
         choice: ChoiceSpec,
-        blockCount: Int = 1
+        blockCount: Int = 1,
+        blockIndex: Int = -1
     ): ChoiceSelection? {
         if (messages.isNullOrEmpty() || sourceMsgId <= 0L) return null
         var latest: ChoiceSelection? = null
@@ -425,7 +670,12 @@ object ChatChoiceHelper {
             if (!matchesReplyId && !matchesTitleFallback) continue
 
             val requireTitle = !matchesReplyId || blockCount > 1
-            val parsed = parseReplyContent(msg.content, choice, requireTitleMatch = requireTitle)
+            val parsed = parseReplyContent(
+                msg.content,
+                choice,
+                requireTitleMatch = requireTitle,
+                blockIndex = blockIndex
+            )
             if (parsed != null) {
                 latest = parsed.copy(replyMsgId = msg.id)
             }

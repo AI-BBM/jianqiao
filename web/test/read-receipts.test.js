@@ -4,11 +4,14 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { normalizeRoomMembersPayload } from '../src/utils/members.js';
 import {
+  applyReadReceiptToAssistant,
   applyReadReceiptToMembers,
+  applyReadReceiptToRoomMembersData,
   computeMessageReadSummary,
   formatReadReceiptTime,
   isCustomerMember,
   isOfficialOrAiMessage,
+  mergeAssistantReadCursor,
   mergeRoomMembersReadCursors,
   shouldShowMessageReadStatus
 } from '../src/utils/readReceipts.js';
@@ -262,5 +265,228 @@ describe('Admin-only Message Read Receipts (Issue #201)', () => {
     const shellSrc = fs.readFileSync(path.join(webSrc, 'components', 'ChatShellApp.vue'), 'utf8');
     expect(shellSrc).toContain('onReadReceipt');
     expect(shellSrc).toContain('ReadReceiptModal');
+    expect(shellSrc).toContain('applyReadReceiptToRoomMembersData');
+    expect(shellSrc).toContain('mergeAssistantReadCursor');
+    expect(shellSrc).toContain('activeRoomAssistant');
+
+    const modalSrc = fs.readFileSync(path.join(webSrc, 'components', 'ReadReceiptModal.vue'), 'utf8');
+    expect(modalSrc).toContain('assistant');
+  });
+});
+
+describe('Admin-only Assistant Read Receipts — Plan C (Issue #224)', () => {
+  const sampleAssistant = {
+    memberId: 'ai:assistant',
+    name: '项目助手',
+    role: 'ai',
+    online: true,
+    lastReadMsgId: 5170,
+    readAt: '2026-12-09T07:12:30Z'
+  };
+
+  const customerRoomMembers = [
+    { memberId: 'staff:小旭', name: '小旭', role: 'staff', online: true, lastReadMsgId: 5200, readAt: '' },
+    { memberId: 'u_1', name: '王总', role: 'customer', online: true, lastReadMsgId: 5180, readAt: '2026-12-09T07:13:00Z' },
+    { memberId: 'u_2', name: '李经理', role: 'customer', online: false, lastReadMsgId: 5160, readAt: '2026-12-09T07:10:00Z' }
+  ];
+
+  const internalRoomMembers = [
+    { memberId: 'staff:小旭', name: '小旭', role: 'staff', online: true, lastReadMsgId: 5200, readAt: '' }
+  ];
+
+  it('parses top-level assistant last_read_msg_id and read_at without altering human totalCount', () => {
+    const adminPayload = normalizeRoomMembersPayload({
+      ok: true,
+      room_token: 'tok_r1',
+      total_count: 2,
+      online_count: 1,
+      members: [
+        { member_id: 'staff:小旭', name: '小旭', role: 'staff', online: true },
+        { member_id: 'u_1', name: '王总', role: 'customer', online: false, last_read_msg_id: 5150 }
+      ],
+      assistant: {
+        member_id: 'ai:assistant',
+        name: '项目助手',
+        role: 'ai',
+        online: true,
+        last_read_msg_id: 5170,
+        read_at: '2026-12-09T07:12:30Z'
+      }
+    });
+
+    expect(adminPayload.totalCount).toBe(2);
+    expect(adminPayload.members).toHaveLength(2);
+    expect(adminPayload.assistant).toEqual({
+      memberId: 'ai:assistant',
+      name: '项目助手',
+      role: 'ai',
+      online: true,
+      lastReadMsgId: 5170,
+      readAt: '2026-12-09T07:12:30Z'
+    });
+
+    // Customer payload omits assistant read fields -> defaults cleanly to 0 / ''
+    const customerPayload = normalizeRoomMembersPayload({
+      ok: true,
+      room_token: 'tok_r1',
+      members: [],
+      assistant: { member_id: 'ai:assistant', name: '项目助手', role: 'ai', online: true }
+    });
+    expect(customerPayload.assistant?.lastReadMsgId).toBe(0);
+    expect(customerPayload.assistant?.readAt).toBe('');
+  });
+
+  it('applies Plan C rules across customer, internal-room admin, customer-room admin, and AI messages with strict admin-only gate', () => {
+    const custReadMsg = { id: 5170, sender_role: 'customer', content: '请帮我查一下' };
+    const custUnreadMsg = { id: 5171, sender_role: 'customer', content: '新问题' };
+    const staffReadMsg = { id: 5165, sender_role: 'staff', content: '内部同步' };
+    const staffUnreadMsg = { id: 5175, sender_role: 'admin', content: '最新指令' };
+    const aiMsg = { id: 5168, sender_role: 'ai', content: '已收到' };
+    const sysMsg = { id: 5169, sender_role: 'system', msg_type: 'system', content: '系统通知' };
+
+    // Non-admin customer MUST NEVER see any read status (including assistant read)
+    expect(
+      shouldShowMessageReadStatus({ isAdmin: false, message: custReadMsg, members: customerRoomMembers, assistant: sampleAssistant })
+    ).toBe(false);
+    expect(
+      shouldShowMessageReadStatus({ isAdmin: false, message: staffReadMsg, members: internalRoomMembers, assistant: sampleAssistant })
+    ).toBe(false);
+
+    // 1. Customer message -> 助手已读 / 助手未读
+    expect(
+      shouldShowMessageReadStatus({ isAdmin: true, message: custReadMsg, members: customerRoomMembers, assistant: sampleAssistant })
+    ).toBe(true);
+    const custReadSummary = computeMessageReadSummary(custReadMsg, customerRoomMembers, sampleAssistant);
+    expect(custReadSummary).toMatchObject({
+      mode: 'assistant',
+      total: 1,
+      readCount: 1,
+      unreadCount: 0,
+      status: 'all',
+      label: '助手已读'
+    });
+    expect(custReadSummary.assistantStatus).toMatchObject({ isRead: true, readAt: '2026-12-09T07:12:30Z' });
+
+    const custUnreadSummary = computeMessageReadSummary(custUnreadMsg, customerRoomMembers, sampleAssistant);
+    expect(custUnreadSummary).toMatchObject({
+      mode: 'assistant',
+      total: 1,
+      readCount: 0,
+      unreadCount: 1,
+      status: 'unread',
+      label: '助手未读'
+    });
+    expect(custUnreadSummary.assistantStatus).toMatchObject({ isRead: false });
+
+    // 2. Internal-only room (no customers) -> admin/staff message shows 助手已读 / 助手未读; AI message stays hidden
+    expect(
+      shouldShowMessageReadStatus({ isAdmin: true, message: staffReadMsg, members: internalRoomMembers, assistant: sampleAssistant })
+    ).toBe(true);
+    expect(
+      shouldShowMessageReadStatus({ isAdmin: true, message: aiMsg, members: internalRoomMembers, assistant: sampleAssistant })
+    ).toBe(false);
+    expect(
+      shouldShowMessageReadStatus({ isAdmin: true, message: sysMsg, members: internalRoomMembers, assistant: sampleAssistant })
+    ).toBe(false);
+
+    expect(computeMessageReadSummary(staffReadMsg, internalRoomMembers, sampleAssistant)).toMatchObject({
+      mode: 'assistant',
+      status: 'all',
+      label: '助手已读'
+    });
+    expect(computeMessageReadSummary(staffUnreadMsg, internalRoomMembers, sampleAssistant)).toMatchObject({
+      mode: 'assistant',
+      status: 'unread',
+      label: '助手未读'
+    });
+
+    // 3. Customer room + admin/staff message -> primary badge keeps customer progress AND attaches assistantStatus for modal
+    const staffInCustRoom = computeMessageReadSummary(staffUnreadMsg, customerRoomMembers, sampleAssistant);
+    expect(staffInCustRoom).toMatchObject({
+      mode: 'customers',
+      total: 2,
+      readCount: 1,
+      unreadCount: 1,
+      status: 'partial',
+      label: '1/2人已读'
+    });
+    expect(staffInCustRoom.assistantStatus).toMatchObject({ isRead: false, readAt: '2026-12-09T07:12:30Z' });
+
+    // 4. Customer room + AI message -> customer progress only (no self-read assistantStatus)
+    const aiInCustRoom = computeMessageReadSummary(aiMsg, customerRoomMembers, sampleAssistant);
+    expect(aiInCustRoom).toMatchObject({
+      mode: 'customers',
+      total: 2,
+      readCount: 1,
+      unreadCount: 1,
+      status: 'partial',
+      label: '1/2人已读',
+      assistantStatus: null
+    });
+  });
+
+  it('updates assistant cursor monotonically on role="ai" SSE and prevents stale /members snapshot rollback', () => {
+    const advanced = applyReadReceiptToAssistant(sampleAssistant, {
+      room_token: 'tok_r1',
+      member_id: 'ai:assistant',
+      role: 'ai',
+      name: '项目助手',
+      last_read_msg_id: 5190,
+      read_at: '2026-12-09T07:15:00Z'
+    });
+    expect(advanced.matched).toBe(true);
+    expect(advanced.changed).toBe(true);
+    expect(advanced.assistant?.lastReadMsgId).toBe(5190);
+    expect(advanced.assistant?.readAt).toBe('2026-12-09T07:15:00Z');
+
+    // Out-of-order older AI receipt MUST NOT regress
+    const stale = applyReadReceiptToAssistant(advanced.assistant, {
+      room_token: 'tok_r1',
+      member_id: 'ai:assistant',
+      role: 'ai',
+      name: '项目助手',
+      last_read_msg_id: 5100,
+      read_at: '2026-12-09T07:00:00Z'
+    });
+    expect(stale.matched).toBe(true);
+    expect(stale.changed).toBe(false);
+    expect(stale.assistant?.lastReadMsgId).toBe(5190);
+    expect(stale.assistant?.readAt).toBe('2026-12-09T07:15:00Z');
+
+    // Stale HTTP /members snapshot MUST NOT roll back newer SSE assistant cursor
+    const mergedAssistant = mergeAssistantReadCursor(advanced.assistant, {
+      memberId: 'ai:assistant',
+      name: '项目助手',
+      role: 'ai',
+      online: true,
+      lastReadMsgId: 5170,
+      readAt: '2026-12-09T07:12:30Z'
+    });
+    expect(mergedAssistant?.lastReadMsgId).toBe(5190);
+    expect(mergedAssistant?.readAt).toBe('2026-12-09T07:15:00Z');
+
+    // applyReadReceiptToRoomMembersData routes role="ai" strictly to top-level assistant without touching members[] or totalCount
+    const roomData = {
+      ok: true,
+      roomToken: 'tok_r1',
+      totalCount: 1,
+      onlineCount: 1,
+      offlineCount: 0,
+      members: internalRoomMembers,
+      assistant: sampleAssistant
+    };
+    const routed = applyReadReceiptToRoomMembersData(roomData, {
+      room_token: 'tok_r1',
+      member_id: 'ai:assistant',
+      role: 'ai',
+      name: '项目助手',
+      last_read_msg_id: 5201,
+      read_at: '2026-12-09T07:18:00Z'
+    });
+    expect(routed.changed).toBe(true);
+    expect(routed.matched).toBe(true);
+    expect(routed.data.totalCount).toBe(1);
+    expect(routed.data.members).toHaveLength(1);
+    expect(routed.data.assistant?.lastReadMsgId).toBe(5201);
   });
 });
