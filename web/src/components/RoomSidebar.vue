@@ -253,6 +253,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <slot name="mobile-top-banner" />
+
     <div id="sidebarList" class="sidebar-list" @scroll="contextMenu = null">
       <div v-if="visibleRooms.length === 0" class="sidebar-empty">
         {{ searchQuery.trim() ? '未找到匹配的会话' : '暂无会话' }}
