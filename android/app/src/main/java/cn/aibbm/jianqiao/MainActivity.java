@@ -284,6 +284,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private RoomMembersDialog roomMembersDialog;
     private ReadReceiptDialog readReceiptDialog;
     private final Map<String, List<Models.RoomMember>> roomMembersByToken = new HashMap<>();
+    private final Map<String, Models.RoomMember> roomAssistantByToken = new HashMap<>();
     private Runnable pendingPresenceRefreshTask;
     private IncomingShareHelper.StagedSharePayload pendingSharePayload;
     private ShareTargetDialog activeShareTargetDialog;
@@ -575,6 +576,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         dismissRoomMembersDialog();
         dismissReadReceiptDialog();
         roomMembersByToken.clear();
+        roomAssistantByToken.clear();
         sseClient.stop();
         loginView.setVisibility(View.VISIBLE);
         mainShell.setVisibility(View.GONE);
@@ -1164,8 +1166,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         chatView.configure(roomToken, title != null && !title.isEmpty() ? title : "会话", subtitle, authState.isAdmin);
         if (authState.isAdmin) {
             List<Models.RoomMember> cachedMembers = roomMembersByToken.get(roomToken);
-            if (cachedMembers != null) {
-                chatView.setRoomMembers(cachedMembers);
+            Models.RoomMember cachedAssistant = roomAssistantByToken.get(roomToken);
+            if (cachedMembers != null || cachedAssistant != null) {
+                chatView.setRoomMembers(cachedMembers, cachedAssistant);
             }
         }
         if (cachedMemberCount > 0) {
@@ -1278,9 +1281,10 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         );
         readReceiptDialog = dlg;
         List<Models.RoomMember> members = roomMembersByToken.get(token);
-        dlg.updateMembers(members != null ? members : new ArrayList<>());
+        Models.RoomMember assistant = roomAssistantByToken.get(token);
+        dlg.updateMembers(members != null ? members : new ArrayList<>(), assistant);
         dlg.show();
-        if (members == null) {
+        if (members == null && assistant == null) {
             loadRoomMembersAsync(token, true);
         }
     }
@@ -1344,13 +1348,21 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                             List<Models.RoomMember> membersCopy = new ArrayList<>(
                                     ReadReceiptHelper.mergeRoomMembersReadCursors(prevMembers, res.members)
                             );
+                            Models.RoomMember prevAssistant = roomAssistantByToken.get(roomToken);
+                            Models.RoomMember mergedAssistant =
+                                    ReadReceiptHelper.mergeAssistantReadCursor(prevAssistant, res.assistant);
                             roomMembersByToken.put(roomToken, membersCopy);
+                            if (mergedAssistant != null) {
+                                roomAssistantByToken.put(roomToken, mergedAssistant);
+                            } else {
+                                roomAssistantByToken.remove(roomToken);
+                            }
                             if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
-                                chatView.setRoomMembers(membersCopy);
+                                chatView.setRoomMembers(membersCopy, mergedAssistant);
                             }
                             if (readReceiptDialog != null && readReceiptDialog.isShowing()
                                     && roomToken.equals(readReceiptDialog.getRoomToken())) {
-                                readReceiptDialog.updateMembers(membersCopy);
+                                readReceiptDialog.updateMembers(membersCopy, mergedAssistant);
                             }
                         }
                         applyRoomMemberCountsToCache(roomToken, res.totalCount, res.onlineCount);
@@ -2185,18 +2197,44 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         String roomToken = event.roomToken != null ? event.roomToken.trim() : "";
         if (roomToken.isEmpty()) return;
 
+        if (RoomMembersHelper.isAiRole(event.role) || "ai:assistant".equals(event.memberId)) {
+            Models.RoomMember prevAssistant = roomAssistantByToken.get(roomToken);
+            ReadReceiptHelper.AssistantApplyResult applied =
+                    ReadReceiptHelper.applyReadReceiptToAssistant(prevAssistant, event);
+            List<Models.RoomMember> existingMembers = roomMembersByToken.get(roomToken);
+            if (applied.getChanged() && applied.getAssistant() != null) {
+                Models.RoomMember updatedAssistant = applied.getAssistant();
+                roomAssistantByToken.put(roomToken, updatedAssistant);
+                if (existingMembers != null) {
+                    if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                        chatView.setRoomMembers(existingMembers, updatedAssistant);
+                    }
+                    if (readReceiptDialog != null && readReceiptDialog.isShowing()
+                            && roomToken.equals(readReceiptDialog.getRoomToken())) {
+                        readReceiptDialog.updateMembers(existingMembers, updatedAssistant);
+                    }
+                }
+            }
+            if ((!applied.getMatched() || existingMembers == null)
+                    && inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+                loadRoomMembersAsync(roomToken, true);
+            }
+            return;
+        }
+
         List<Models.RoomMember> existing = roomMembersByToken.get(roomToken);
         if (existing != null) {
             ReadReceiptHelper.ApplyResult applied = ReadReceiptHelper.applyReadReceiptToMembers(existing, event);
             if (applied.getChanged()) {
                 List<Models.RoomMember> updated = new ArrayList<>(applied.getMembers());
                 roomMembersByToken.put(roomToken, updated);
+                Models.RoomMember assistant = roomAssistantByToken.get(roomToken);
                 if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
-                    chatView.setRoomMembers(updated);
+                    chatView.setRoomMembers(updated, assistant);
                 }
                 if (readReceiptDialog != null && readReceiptDialog.isShowing()
                         && roomToken.equals(readReceiptDialog.getRoomToken())) {
-                    readReceiptDialog.updateMembers(updated);
+                    readReceiptDialog.updateMembers(updated, assistant);
                 }
             }
             if (!applied.getMatched() && inChatScreen && roomToken.equals(chatView.getRoomToken())) {

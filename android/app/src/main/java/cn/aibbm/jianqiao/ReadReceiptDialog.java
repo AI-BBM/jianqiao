@@ -175,8 +175,18 @@ public final class ReadReceiptDialog {
     }
 
     public void updateMembers(List<Models.RoomMember> members) {
-        ReadReceiptHelper.MessageReadSummary summary = ReadReceiptHelper.computeMessageReadSummary(message, members);
+        updateMembers(members, null);
+    }
+
+    public void updateMembers(List<Models.RoomMember> members, Models.RoomMember assistant) {
+        ReadReceiptHelper.MessageReadSummary summary =
+                ReadReceiptHelper.computeMessageReadSummary(message, members, assistant);
         sectionsContainer.removeAllViews();
+
+        if (summary.getMode() == ReadReceiptHelper.SummaryMode.ASSISTANT && summary.getAssistantStatus() != null) {
+            addAssistantSection("项目助手阅读状态", summary.getAssistantStatus());
+            return;
+        }
 
         addSection(
                 "已读 (" + summary.getReadCount() + ")",
@@ -192,6 +202,34 @@ public final class ReadReceiptDialog {
                 false,
                 "所有客户均已阅读"
         );
+        if (summary.getAssistantStatus() != null) {
+            addAssistantSection("项目助手", summary.getAssistantStatus());
+        }
+    }
+
+    private void addAssistantSection(String heading, ReadReceiptHelper.AssistantReadStatus st) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(UiTheme.roundedBordered(theme.bgCard, theme.divider, 1, UiTheme.dp(ctx, 12)));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.topMargin = UiTheme.dp(ctx, 12);
+
+        TextView headerTv = new TextView(ctx);
+        headerTv.setText(heading);
+        headerTv.setTextSize(13);
+        headerTv.setTypeface(Typeface.DEFAULT_BOLD);
+        headerTv.setTextColor(st.isRead() ? theme.accentGreen : theme.textSecondary);
+        headerTv.setPadding(UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 14), UiTheme.dp(ctx, 8));
+        card.addView(headerTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View div = new View(ctx);
+        div.setBackgroundColor(theme.divider);
+        card.addView(div, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        card.addView(buildMemberRow(st.getAssistant(), st.isRead()));
+        sectionsContainer.addView(card, cardLp);
     }
 
     private void addSection(

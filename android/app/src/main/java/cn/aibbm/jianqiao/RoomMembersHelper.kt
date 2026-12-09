@@ -72,6 +72,8 @@ object RoomMembersHelper {
                 ai.role = assistantObj.optString("role", "ai").trim().lowercase(Locale.ROOT).ifEmpty { "ai" }
                 ai.online = assistantObj.optBoolean("online", true)
                 ai.isSelf = false
+                ai.lastReadMsgId = max(0L, assistantObj.optLong("last_read_msg_id", assistantObj.optLong("lastReadMsgId", 0L)))
+                ai.readAt = assistantObj.optString("read_at", assistantObj.optString("readAt", "")).trim()
                 out.assistant = ai
             }
 

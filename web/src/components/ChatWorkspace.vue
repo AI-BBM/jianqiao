@@ -67,7 +67,8 @@ const props = defineProps({
   selfMentionNames: { type: Array, default: () => [] },
   otherRoomsUnread: { type: Number, default: 0 },
   sseStatus: { type: String, default: 'connected' },
-  roomMembers: { type: Array, default: () => [] }
+  roomMembers: { type: Array, default: () => [] },
+  roomAssistant: { type: Object, default: null }
 });
 
 const emit = defineEmits([
@@ -86,9 +87,11 @@ const emit = defineEmits([
 
 const messageReadSummaryMap = computed(() => {
   const map = new Map();
-  if (!props.auth?.isAdmin || !Array.isArray(props.messages) || !Array.isArray(props.roomMembers)) {
+  if (!props.auth?.isAdmin || !Array.isArray(props.messages)) {
     return map;
   }
+  const members = Array.isArray(props.roomMembers) ? props.roomMembers : [];
+  const assistant = props.roomAssistant || null;
   for (const msg of props.messages) {
     if (
       !msg ||
@@ -96,12 +99,13 @@ const messageReadSummaryMap = computed(() => {
       !shouldShowMessageReadStatus({
         isAdmin: true,
         message: msg,
-        members: props.roomMembers
+        members,
+        assistant
       })
     ) {
       continue;
     }
-    const summary = computeMessageReadSummary(msg, props.roomMembers);
+    const summary = computeMessageReadSummary(msg, members, assistant);
     if (summary.total > 0 && summary.label) {
       map.set(msg.id, summary);
     }
@@ -1756,7 +1760,11 @@ defineExpose({
                     type="button"
                     class="msg-read-badge"
                     :class="`is-${getMessageReadSummary(msg).status}`"
-                    title="点击查看客户已读/未读名单"
+                    :title="
+                      getMessageReadSummary(msg).mode === 'assistant'
+                        ? '点击查看项目助手阅读状态'
+                        : '点击查看已读/未读详情'
+                    "
                     @click="emit('open-read-receipt', msg)"
                   >
                     {{ getMessageReadSummary(msg).label }}

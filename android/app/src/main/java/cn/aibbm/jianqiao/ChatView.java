@@ -237,6 +237,7 @@ public final class ChatView extends LinearLayout {
 
     private final List<Models.ChatMessage> messages = new ArrayList<>();
     private final List<Models.RoomMember> roomMembers = new ArrayList<>();
+    private Models.RoomMember roomAssistant = null;
     private final Set<String> expandedSystemNoticeIds = new HashSet<>();
     private final List<String> selfMentionNames = new ArrayList<>();
     private final List<ChatMentionHelper.MentionCandidate> allMentionCandidates = new ArrayList<>();
@@ -657,11 +658,28 @@ public final class ChatView extends LinearLayout {
     }
 
     private boolean hasActiveChoiceDraft() {
-        return activeChoiceDraft != null && activeChoiceDraft.getSelection().isActive();
+        return ChatChoiceHelper.hasPendingDraftEntries(activeChoiceDraft);
     }
 
     private String makeChoiceCardKey(long msgId, int blockIndex) {
         return roomToken + ":" + msgId + ":" + blockIndex;
+    }
+
+    private int countChoiceBlocksForMessage(Models.ChatMessage msg) {
+        if (msg == null || msg.content == null || msg.content.isEmpty()) return 0;
+        int count = 0;
+        for (ChatChoiceHelper.MessageSegment seg : ChatChoiceHelper.parseMessageSegments(msg.content)) {
+            if (seg instanceof ChatChoiceHelper.MessageSegment.ChoiceSegment) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void clearReEditingKeysForMessage(long msgId) {
+        if (msgId <= 0L || reEditingChoiceKeys.isEmpty()) return;
+        String prefix = roomToken + ":" + msgId + ":";
+        reEditingChoiceKeys.removeIf(k -> k != null && k.startsWith(prefix));
     }
 
     private void syncChoiceDraftUi() {
@@ -681,7 +699,7 @@ public final class ChatView extends LinearLayout {
         ChatChoiceHelper.ActiveChoiceDraft prev = activeChoiceDraft;
         activeChoiceDraft = null;
         if (prev != null) {
-            reEditingChoiceKeys.remove(makeChoiceCardKey(prev.getMsgId(), prev.getBlockIndex()));
+            clearReEditingKeysForMessage(prev.getMsgId());
         }
         syncChoiceDraftUi();
         adapter.notifyDataSetChanged();
@@ -695,7 +713,7 @@ public final class ChatView extends LinearLayout {
                 optionId,
                 seg.getChoice().getMode()
         );
-        applyChoiceSelectionUpdate(msg.id, seg, next);
+        applyChoiceSelectionUpdate(msg, seg, next);
     }
 
     private void onChoiceNoneClicked(Models.ChatMessage msg, ChatChoiceHelper.MessageSegment.ChoiceSegment seg) {
@@ -705,42 +723,39 @@ public final class ChatView extends LinearLayout {
                 current,
                 seg.getChoice().getMode()
         );
-        applyChoiceSelectionUpdate(msg.id, seg, next);
+        applyChoiceSelectionUpdate(msg, seg, next);
     }
 
     private void applyChoiceSelectionUpdate(
-            long msgId,
+            Models.ChatMessage msg,
             ChatChoiceHelper.MessageSegment.ChoiceSegment seg,
             ChatChoiceHelper.ChoiceSelection next
     ) {
-        if (next == null || !next.isActive()) {
-            if (activeChoiceDraft != null
-                    && activeChoiceDraft.getMsgId() == msgId
-                    && activeChoiceDraft.getBlockIndex() == seg.getBlockIndex()) {
-                activeChoiceDraft = null;
-            }
-        } else {
+        long prevMsgId = activeChoiceDraft != null ? activeChoiceDraft.getMsgId() : 0L;
+        int totalCards = countChoiceBlocksForMessage(msg);
+        ChatChoiceHelper.ActiveChoiceDraft updated = ChatChoiceHelper.updateChoiceDraft(
+                activeChoiceDraft,
+                roomToken,
+                msg.id,
+                seg.getBlockIndex(),
+                seg.getChoice(),
+                next,
+                totalCards
+        );
+        if (prevMsgId > 0L && updated != null && updated.getMsgId() != prevMsgId) {
+            clearReEditingKeysForMessage(prevMsgId);
+        }
+        activeChoiceDraft = updated;
+        if (hasActiveChoiceDraft()) {
             clearQuote();
             hidePlusPanel();
-            activeChoiceDraft = new ChatChoiceHelper.ActiveChoiceDraft(
-                    roomToken,
-                    msgId,
-                    seg.getBlockIndex(),
-                    seg.getChoice(),
-                    next
-            );
         }
         syncChoiceDraftUi();
         adapter.notifyDataSetChanged();
     }
 
     private ChatChoiceHelper.ChoiceSelection getDraftSelectionForCard(long msgId, int blockIndex) {
-        if (activeChoiceDraft != null
-                && activeChoiceDraft.getMsgId() == msgId
-                && activeChoiceDraft.getBlockIndex() == blockIndex) {
-            return activeChoiceDraft.getSelection();
-        }
-        return null;
+        return ChatChoiceHelper.getDraftSelection(activeChoiceDraft, msgId, blockIndex);
     }
 
     private ChatChoiceHelper.ChoiceSelection getAnsweredSelectionForCard(
@@ -754,7 +769,8 @@ public final class ChatView extends LinearLayout {
                 messages,
                 msg.id,
                 seg.getChoice(),
-                totalChoiceBlocks
+                totalChoiceBlocks,
+                seg.getBlockIndex()
         );
         ChatChoiceHelper.ChoiceSelection localSubmitted = !storageKey.isEmpty()
                 ? submittedChoiceAnswers.get(storageKey)
@@ -774,8 +790,8 @@ public final class ChatView extends LinearLayout {
     private void startCardReselect(long msgId, int blockIndex) {
         String key = makeChoiceCardKey(msgId, blockIndex);
         reEditingChoiceKeys.add(key);
-        if (activeChoiceDraft != null
-                && (activeChoiceDraft.getMsgId() != msgId || activeChoiceDraft.getBlockIndex() != blockIndex)) {
+        if (activeChoiceDraft != null && activeChoiceDraft.getMsgId() != msgId) {
+            clearReEditingKeysForMessage(activeChoiceDraft.getMsgId());
             activeChoiceDraft = null;
         }
         syncChoiceDraftUi();
@@ -785,11 +801,7 @@ public final class ChatView extends LinearLayout {
     private void cancelCardReselect(long msgId, int blockIndex) {
         String key = makeChoiceCardKey(msgId, blockIndex);
         reEditingChoiceKeys.remove(key);
-        if (activeChoiceDraft != null
-                && activeChoiceDraft.getMsgId() == msgId
-                && activeChoiceDraft.getBlockIndex() == blockIndex) {
-            activeChoiceDraft = null;
-        }
+        activeChoiceDraft = ChatChoiceHelper.removeCardFromChoiceDraft(activeChoiceDraft, msgId, blockIndex);
         syncChoiceDraftUi();
         adapter.notifyDataSetChanged();
     }
@@ -799,20 +811,32 @@ public final class ChatView extends LinearLayout {
         String txt = inputEdit.getText().toString().trim();
         ChatChoiceHelper.ActiveChoiceDraft choiceDraft = hasActiveChoiceDraft() ? activeChoiceDraft : null;
         if (choiceDraft != null) {
-            String payload = ChatChoiceHelper.formatReplyText(choiceDraft.getChoice(), choiceDraft.getSelection(), txt);
+            List<ChatChoiceHelper.ChoiceDraftEntry> entries = ChatChoiceHelper.getOrderedDraftEntries(choiceDraft);
+            Models.ChatMessage sourceMsg = null;
+            for (Models.ChatMessage m : messages) {
+                if (m != null && m.id == choiceDraft.getMsgId()) {
+                    sourceMsg = m;
+                    break;
+                }
+            }
+            boolean forceIndexTag = sourceMsg != null
+                    && ChatChoiceHelper.messageHasDuplicateChoiceTitles(sourceMsg.content);
+            String payload = ChatChoiceHelper.formatMultiReplyText(choiceDraft, txt, forceIndexTag);
             if (payload.isEmpty()) return;
 
-            String storageKey = ChatChoiceHelper.buildStorageKey(
-                    roomToken,
-                    choiceDraft.getMsgId(),
-                    choiceDraft.getBlockIndex()
-            );
-            ChatChoiceHelper.ChoiceSelection committed = choiceDraft.getSelection();
-            if (!storageKey.isEmpty()) {
-                submittedChoiceAnswers.put(storageKey, committed);
-                ChatChoiceHelper.saveStoredAnswer(getContext(), storageKey, committed);
+            for (ChatChoiceHelper.ChoiceDraftEntry entry : entries) {
+                String storageKey = ChatChoiceHelper.buildStorageKey(
+                        roomToken,
+                        choiceDraft.getMsgId(),
+                        entry.getBlockIndex()
+                );
+                ChatChoiceHelper.ChoiceSelection committed = entry.getSelection();
+                if (!storageKey.isEmpty()) {
+                    submittedChoiceAnswers.put(storageKey, committed);
+                    ChatChoiceHelper.saveStoredAnswer(getContext(), storageKey, committed);
+                }
+                reEditingChoiceKeys.remove(makeChoiceCardKey(choiceDraft.getMsgId(), entry.getBlockIndex()));
             }
-            reEditingChoiceKeys.remove(makeChoiceCardKey(choiceDraft.getMsgId(), choiceDraft.getBlockIndex()));
             long replyId = choiceDraft.getMsgId();
             activeChoiceDraft = null;
             syncChoiceDraftUi();
@@ -995,6 +1019,7 @@ public final class ChatView extends LinearLayout {
         this.roomBaseTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "会话";
         this.roomMemberCount = 0;
         this.roomMembers.clear();
+        this.roomAssistant = null;
         expandedSystemNoticeIds.clear();
         activeChoiceDraft = null;
         reEditingChoiceKeys.clear();
@@ -1059,10 +1084,15 @@ public final class ChatView extends LinearLayout {
     }
 
     public void setRoomMembers(List<Models.RoomMember> members) {
+        setRoomMembers(members, this.roomAssistant);
+    }
+
+    public void setRoomMembers(List<Models.RoomMember> members, Models.RoomMember assistant) {
         roomMembers.clear();
         if (isAdmin && members != null) {
             roomMembers.addAll(members);
         }
+        roomAssistant = isAdmin ? assistant : null;
         adapter.notifyDataSetChanged();
     }
 
@@ -2067,9 +2097,10 @@ public final class ChatView extends LinearLayout {
                 quoteBtn.setOnClickListener(new QuoteClickListener(owner, msg));
 
                 TextView receiptBadge = null;
-                if (owner.isAdmin && ReadReceiptHelper.shouldShowMessageReadStatus(true, msg, owner.roomMembers)) {
+                if (owner.isAdmin
+                        && ReadReceiptHelper.shouldShowMessageReadStatus(true, msg, owner.roomMembers, owner.roomAssistant)) {
                     ReadReceiptHelper.MessageReadSummary summary =
-                            ReadReceiptHelper.computeMessageReadSummary(msg, owner.roomMembers);
+                            ReadReceiptHelper.computeMessageReadSummary(msg, owner.roomMembers, owner.roomAssistant);
                     if (summary.getTotal() > 0 && !summary.getLabel().isEmpty()) {
                         receiptBadge = new TextView(ctx);
                         receiptBadge.setText(summary.getLabel());

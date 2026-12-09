@@ -282,4 +282,109 @@ class ChatChoiceHelperTest {
         assertFalse(quote.contains("{"))
         assertFalse(quote.contains("options"))
     }
+
+    @Test
+    fun multiCardDraft_accumulatesIndependentlyMergesReplyAndInfersAccurately() {
+        val card0 = ChatChoiceHelper.parseChoiceJson(
+            """{"title":"选择部署节奏","mode":"single","options":[{"id":"A","label":"先上网页版"},{"id":"B","label":"三端齐发"}]}"""
+        )!!
+        val card1 = ChatChoiceHelper.parseChoiceJson(
+            """{"title":"需要支持的端","mode":"multiple","none_label":"暂不需要","options":[{"id":"A","label":"Web 网页端"},{"id":"B","label":"Windows 桌面端"},{"id":"C","label":"Android 端"}]}"""
+        )!!
+        val card2 = ChatChoiceHelper.parseChoiceJson(
+            """{"title":"是否需要消息推送","mode":"single","options":[{"id":"A","label":"需要"},{"id":"B","label":"不需要"}]}"""
+        )!!
+
+        var draft: ChatChoiceHelper.ActiveChoiceDraft? = null
+        draft = ChatChoiceHelper.updateChoiceDraft(
+            draft, "r1", 500L, 1, card1, ChatChoiceHelper.ChoiceSelection(listOf("C", "A"), false), 3
+        )
+        draft = ChatChoiceHelper.updateChoiceDraft(
+            draft, "r1", 500L, 0, card0, ChatChoiceHelper.ChoiceSelection(listOf("A"), false), 3
+        )
+        assertEquals("已选 2/3 题：1. A · 2. A、C", ChatChoiceHelper.formatDraftBanner(draft))
+
+        draft = ChatChoiceHelper.updateChoiceDraft(
+            draft, "r1", 500L, 2, card2, ChatChoiceHelper.ChoiceSelection(emptyList(), true), 3
+        )
+        assertEquals("已选 3 题：1. A · 2. A、C · 3. 以上都不选", ChatChoiceHelper.formatDraftBanner(draft))
+        assertEquals(listOf("A"), ChatChoiceHelper.getDraftSelection(draft, 500L, 0)!!.selectedIds)
+        assertEquals(listOf("C", "A"), ChatChoiceHelper.getDraftSelection(draft, 500L, 1)!!.selectedIds)
+        assertTrue(ChatChoiceHelper.getDraftSelection(draft, 500L, 2)!!.selectedNone)
+
+        // Merged reply text matches Web #221 format verbatim
+        val merged = ChatChoiceHelper.formatMultiReplyText(draft, "优先排期")
+        val expectedMerged = listOf(
+            "> [选择题] 选择部署节奏",
+            "已选择：A. 先上网页版",
+            "",
+            "> [选择题] 需要支持的端",
+            "已选择（多选）：",
+            "- A. Web 网页端",
+            "- C. Android 端",
+            "",
+            "> [选择题] 是否需要消息推送",
+            "已选择：以上都不选",
+            "",
+            "补充说明：优先排期"
+        ).joinToString("\n")
+        assertEquals(expectedMerged, merged)
+
+        // Inferring every card from merged reply restores distinct answers
+        val mSource = Models.ChatMessage().apply { id = 500L; content = "multi-card" }
+        val mMerged = Models.ChatMessage().apply { id = 501L; replyToId = 500L; content = merged }
+        val msgs = listOf(mSource, mMerged)
+
+        assertEquals(listOf("A"), ChatChoiceHelper.inferAnswerFromMessages(msgs, 500L, card0, 3, 0)!!.selectedIds)
+        assertEquals(listOf("A", "C"), ChatChoiceHelper.inferAnswerFromMessages(msgs, 500L, card1, 3, 1)!!.selectedIds)
+        assertTrue(ChatChoiceHelper.inferAnswerFromMessages(msgs, 500L, card2, 3, 2)!!.selectedNone)
+
+        // Single-card reselect on card 1 only updates card 1 without affecting card 0 or card 2
+        val mReselect = Models.ChatMessage().apply {
+            id = 502L
+            replyToId = 500L
+            content = ChatChoiceHelper.formatReplyText(card1, ChatChoiceHelper.ChoiceSelection(listOf("B"), false))
+        }
+        val afterReselect = listOf(mSource, mMerged, mReselect)
+        assertEquals(listOf("A"), ChatChoiceHelper.inferAnswerFromMessages(afterReselect, 500L, card0, 3, 0)!!.selectedIds)
+        assertEquals(listOf("B"), ChatChoiceHelper.inferAnswerFromMessages(afterReselect, 500L, card1, 3, 1)!!.selectedIds)
+        assertEquals(502L, ChatChoiceHelper.inferAnswerFromMessages(afterReselect, 500L, card1, 3, 1)!!.replyMsgId)
+        assertTrue(ChatChoiceHelper.inferAnswerFromMessages(afterReselect, 500L, card2, 3, 2)!!.selectedNone)
+
+        // Removing card 1 keeps card 0 and card 2; selecting another message replaces draft
+        draft = ChatChoiceHelper.removeCardFromChoiceDraft(draft, 500L, 1)
+        assertNull(ChatChoiceHelper.getDraftSelection(draft, 500L, 1))
+        assertNotNull(ChatChoiceHelper.getDraftSelection(draft, 500L, 0))
+        assertNotNull(ChatChoiceHelper.getDraftSelection(draft, 500L, 2))
+
+        draft = ChatChoiceHelper.updateChoiceDraft(
+            draft, "r1", 600L, 0, card2, ChatChoiceHelper.ChoiceSelection(listOf("A"), false), 1
+        )
+        assertEquals(600L, draft!!.msgId)
+        assertNull(ChatChoiceHelper.getDraftSelection(draft, 500L, 0))
+        assertEquals(listOf("A"), ChatChoiceHelper.getDraftSelection(draft, 600L, 0)!!.selectedIds)
+    }
+
+    @Test
+    fun multiCardDraft_disambiguatesDuplicateDefaultTitlesWithIndexTags() {
+        val u0 = ChatChoiceHelper.parseChoiceJson("""{"options":["甲","乙"]}""")!!
+        val u1 = ChatChoiceHelper.parseChoiceJson("""{"options":["红","蓝"]}""")!!
+
+        var draft = ChatChoiceHelper.updateChoiceDraft(
+            null, "r1", 700L, 0, u0, ChatChoiceHelper.ChoiceSelection(listOf("A"), false), 2
+        )
+        draft = ChatChoiceHelper.updateChoiceDraft(
+            draft, "r1", 700L, 1, u1, ChatChoiceHelper.ChoiceSelection(listOf("B"), false), 2
+        )
+
+        val merged = ChatChoiceHelper.formatMultiReplyText(draft)
+        assertTrue(merged.contains("> [选择题 #1] 请选择"))
+        assertTrue(merged.contains("> [选择题 #2] 请选择"))
+
+        val m0 = Models.ChatMessage().apply { id = 700L; content = "two untitled" }
+        val m1 = Models.ChatMessage().apply { id = 701L; replyToId = 700L; content = merged }
+        val msgs = listOf(m0, m1)
+        assertEquals(listOf("A"), ChatChoiceHelper.inferAnswerFromMessages(msgs, 700L, u0, 2, 0)!!.selectedIds)
+        assertEquals(listOf("B"), ChatChoiceHelper.inferAnswerFromMessages(msgs, 700L, u1, 2, 1)!!.selectedIds)
+    }
 }

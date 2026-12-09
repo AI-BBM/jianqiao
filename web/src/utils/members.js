@@ -110,7 +110,9 @@ export function normalizeRoomMembersPayload(raw) {
       memberId: String(a.member_id ?? a.memberId ?? 'ai:assistant').trim() || 'ai:assistant',
       name: String(a.name || '项目助手').trim() || '项目助手',
       role: String(a.role || 'ai').trim().toLowerCase() || 'ai',
-      online: a.online !== false
+      online: a.online !== false,
+      lastReadMsgId: toSafeCount(a.last_read_msg_id ?? a.lastReadMsgId ?? 0),
+      readAt: String(a.read_at ?? a.readAt ?? '').trim()
     };
   }
 
