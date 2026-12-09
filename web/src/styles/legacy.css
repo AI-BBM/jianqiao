@@ -2485,14 +2485,14 @@ body.is-resizing-sidebar,
   background: rgba(25, 25, 25, 0.92);
   color: #ffffff;
   padding: 9px 18px;
-  border-radius: 999px;
+  border-radius: 18px;
   font-size: 13px;
+  line-height: 1.45;
+  text-align: center;
   z-index: 80;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-  white-space: nowrap;
-  max-width: calc(100vw - 32px);
-  overflow: hidden;
-  text-overflow: ellipsis;
+  max-width: min(520px, calc(100vw - 32px));
+  word-break: break-word;
 }
 
 [data-theme='dark'] .toast {

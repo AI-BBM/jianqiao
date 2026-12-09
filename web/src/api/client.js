@@ -1,5 +1,10 @@
 import { extractRoomTokenFromInput, isFullRoomUrl } from '../utils/onboarding.js';
 import { normalizeRoomMembersPayload } from '../utils/members.js';
+import {
+  DEFAULT_MAX_UPLOAD_BYTES,
+  DEFAULT_MAX_UPLOAD_MB,
+  buildUploadErrorMessage
+} from '../utils/upload.js';
 
 async function requestJson(url, options = {}) {
   const headers = {
@@ -294,7 +299,22 @@ export async function sendTextMessage(roomToken, { content, isAdmin = false, rep
   return res.data?.message || res.data;
 }
 
-export async function uploadAttachmentMessage(roomToken, file, { caption = '', isAdmin = false, replyToId = 0 } = {}) {
+export async function fetchUploadLimitMb() {
+  try {
+    const res = await requestJson('/health');
+    const rawMb = Number(res.ok ? res.data?.max_upload_mb : NaN);
+    if (Number.isFinite(rawMb) && rawMb > 0) {
+      return rawMb;
+    }
+  } catch {}
+  return DEFAULT_MAX_UPLOAD_MB;
+}
+
+export async function uploadAttachmentMessage(
+  roomToken,
+  file,
+  { caption = '', isAdmin = false, replyToId = 0, maxBytes = DEFAULT_MAX_UPLOAD_BYTES } = {}
+) {
   const fd = new FormData();
   fd.append('file', file);
   if (caption) fd.append('content', caption);
@@ -305,7 +325,15 @@ export async function uploadAttachmentMessage(roomToken, file, { caption = '', i
     body: fd
   });
   if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) throw new Error(res.data?.error || '上传附件失败');
+  if (!res.ok) {
+    const message = buildUploadErrorMessage({
+      status: res.status,
+      serverError: res.data?.error || res.data?.message || '',
+      file,
+      maxBytes
+    });
+    throw Object.assign(new Error(message), { status: res.status });
+  }
   return res.data?.message || res.data;
 }
 

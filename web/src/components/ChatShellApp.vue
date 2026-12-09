@@ -7,6 +7,7 @@ import {
   fetchRoomMessages,
   fetchRooms,
   fetchSessionState,
+  fetchUploadLimitMb,
   logoutSession,
   markRoomRead,
   removeUserRoom,
@@ -71,6 +72,11 @@ import {
   resolveSidebarMaxWidth,
   saveSidebarWidth
 } from '../utils/sidebarWidth.js';
+import {
+  BYTES_PER_MB,
+  DEFAULT_MAX_UPLOAD_BYTES,
+  validateUploadFileSize
+} from '../utils/upload.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
 
 const chatCache = createChatLocalCache();
@@ -99,6 +105,8 @@ const hasMore = ref(false);
 const initialLoading = ref(false);
 const loadingMore = ref(false);
 const sending = ref(false);
+const maxUploadBytes = ref(DEFAULT_MAX_UPLOAD_BYTES);
+let activeUploadCount = 0;
 let roomLoadSeq = 0;
 const sseStatus = ref('disconnected');
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1200);
@@ -323,12 +331,13 @@ function syncNavState(next) {
   navState.value = next || viewNav.getState();
 }
 
-function showToast(msg) {
+function showToast(msg, durationMs = 2600) {
   toastText.value = msg;
   if (toastTimer) clearTimeout(toastTimer);
+  const safeDuration = Math.max(1500, Number(durationMs) || 2600);
   toastTimer = setTimeout(() => {
     toastText.value = '';
-  }, 2600);
+  }, safeDuration);
 }
 
 function applyThemePreference(pref, persist = true) {
@@ -834,36 +843,50 @@ async function handleSendText({ content, replyToId, onSuccess, onError }) {
 }
 
 async function handleUploadFile({ file, replyToId }) {
-  if (!activeRoomToken.value || !file) return;
+  const targetRoom = activeRoomToken.value;
+  if (!targetRoom || !file) return;
+  const check = validateUploadFileSize(file, { maxBytes: maxUploadBytes.value });
+  if (!check.ok) {
+    showToast(check.message, 4500);
+    return;
+  }
+
+  activeUploadCount += 1;
   sending.value = true;
   try {
-    const sent = await uploadAttachmentMessage(activeRoomToken.value, file, {
+    const sent = await uploadAttachmentMessage(targetRoom, file, {
       isAdmin: auth.value.isAdmin && asStaff.value,
-      replyToId
+      replyToId,
+      maxBytes: maxUploadBytes.value
     });
     if (sent && sent.id) {
-      const tok = activeRoomToken.value;
-      const exists = messages.value.some((m) => m.id === sent.id);
-      if (!exists) {
-        messages.value = [...messages.value, sent];
+      const stillViewingTarget = activeRoomToken.value === targetRoom;
+      if (stillViewingTarget) {
+        const exists = messages.value.some((m) => m.id === sent.id);
+        if (!exists) {
+          messages.value = [...messages.value, sent];
+        }
       }
-      const nextRooms = applyMessageToRoomList(rooms.value, tok, sent, {
-        isViewingActive: true,
+      const nextRooms = applyMessageToRoomList(rooms.value, targetRoom, sent, {
+        isViewingActive: stillViewingTarget,
         isSelfSent: true
       });
       rooms.value = nextRooms;
       if (accountKey.value) {
-        chatCache.appendMessage(accountKey.value, tok, sent).catch(() => {});
+        chatCache.appendMessage(accountKey.value, targetRoom, sent).catch(() => {});
         chatCache.saveRooms(accountKey.value, nextRooms).catch(() => {});
       }
-      await nextTick();
-      workspaceRef.value?.forceScrollForSend?.();
+      if (stillViewingTarget) {
+        await nextTick();
+        workspaceRef.value?.forceScrollForSend?.();
+      }
     }
   } catch (err) {
     if (err?.status === 401) handleSessionExpired();
-    else showToast(err?.message || '上传附件失败');
+    else showToast(err?.message || '上传附件失败，请检查网络后重试', 4500);
   } finally {
-    sending.value = false;
+    activeUploadCount = Math.max(0, activeUploadCount - 1);
+    sending.value = activeUploadCount > 0;
   }
 }
 
@@ -1257,6 +1280,13 @@ onMounted(() => {
       }
     });
   }
+  fetchUploadLimitMb()
+    .then((mb) => {
+      if (Number.isFinite(mb) && mb > 0) {
+        maxUploadBytes.value = Math.round(mb * BYTES_PER_MB);
+      }
+    })
+    .catch(() => {});
   bootstrapSession();
 });
 
