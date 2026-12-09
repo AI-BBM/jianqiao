@@ -1096,14 +1096,115 @@ body.is-resizing-sidebar,
   background: var(--surface);
 }
 
-.msg-video {
+.msg-video-card {
+  position: relative;
   display: block;
-  max-width: min(320px, 74vw);
-  max-height: 280px;
-  border-radius: 8px;
+  width: min(296px, 72vw);
+  min-width: 210px;
+  height: 176px;
   margin-top: 6px;
+  padding: 0;
+  border-radius: 10px;
   border: 1px solid var(--divider);
-  background: #000000;
+  background: #10151f;
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.msg-video-card:hover {
+  border-color: var(--accent);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+
+.msg-video-card:active {
+  transform: scale(0.99);
+}
+
+.msg-video-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #0b0e14;
+  pointer-events: none;
+}
+
+.msg-video-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(145deg, #171e2c 0%, #0d1118 100%);
+}
+
+.msg-video-fallback-label {
+  margin-top: 56px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.msg-video-play-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.56);
+  border: 1.5px solid rgba(255, 255, 255, 0.82);
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-left: 3px;
+  backdrop-filter: blur(4px);
+  transition: transform 0.14s ease, background 0.14s ease;
+  pointer-events: none;
+}
+
+.msg-video-card:hover .msg-video-play-btn {
+  transform: translate(-50%, -50%) scale(1.07);
+  background: rgba(7, 193, 96, 0.85);
+  border-color: #ffffff;
+}
+
+.msg-video-meta-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 18px 10px 7px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.78) 0%, rgba(0, 0, 0, 0.32) 65%, transparent 100%);
+  pointer-events: none;
+}
+
+.msg-video-name {
+  min-width: 0;
+  flex: 1;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.msg-video-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: #ffffff;
+  background: rgba(0, 0, 0, 0.45);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 .msg-file-card-rich {

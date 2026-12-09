@@ -1381,6 +1381,7 @@ function applyMessageDeleted(roomToken, messageId) {
   if (Number(readReceiptModalMessage.value?.id || 0) === targetId) {
     readReceiptModalMessage.value = null;
   }
+  workspaceRef.value?.handleMessageDeleted?.(tok, targetId);
   if (accountKey.value) {
     chatCache.deleteMessage(accountKey.value, tok, targetId).catch(() => {});
   }

@@ -271,7 +271,7 @@ test('buildDelayedInstallerScript waits for parentPid, runs /S --force-run with 
   }
 });
 
-test('main.js, preload.js, and tray.js wire background auto-update IPC, safe modal guard, and v2.5.14', () => {
+test('main.js, preload.js, and tray.js wire background auto-update IPC, safe modal guard, and v2.5.20', () => {
   const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
   const traySrc = fs.readFileSync(path.resolve(__dirname, '../src/tray.js'), 'utf8');
@@ -280,7 +280,7 @@ test('main.js, preload.js, and tray.js wire background auto-update IPC, safe mod
   assert.match(preloadSrc, /installDownloadedUpdate:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:install-update'\)/);
   assert.match(preloadSrc, /getUpdateState:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:get-update-state'\)/);
   assert.match(preloadSrc, /onUpdateStatus:/);
-  assert.match(preloadSrc, /2\.5\.14/);
+  assert.match(preloadSrc, /2\.5\.20/);
 
   assert.match(mainSrc, /jianqiao:check-for-updates/);
   assert.match(mainSrc, /jianqiao:install-update/);
@@ -290,7 +290,7 @@ test('main.js, preload.js, and tray.js wire background auto-update IPC, safe mod
   assert.match(mainSrc, /parentPid:\s*process\.pid/);
   assert.match(mainSrc, /setProgressBar/);
   assert.match(mainSrc, /mainWindow\.isVisible\(\)\s*&&\s*!mainWindow\.isMinimized\(\)/);
-  assert.match(mainSrc, /2\.5\.14/);
+  assert.match(mainSrc, /2\.5\.20/);
 
   assert.match(traySrc, /立即重启更新/);
   assert.match(traySrc, /setStatusTooltip/);

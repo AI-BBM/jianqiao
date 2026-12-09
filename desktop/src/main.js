@@ -29,9 +29,10 @@ const updater = require('./updater');
 const trayMod = require('./tray');
 const screenshotUtils = require('./screenshot-utils');
 const mediaCacheMod = require('./media-cache');
+const videoPlayerMod = require('./video-player-window');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.14';
+const APP_VERSION = pkg.version || '2.5.20';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -63,6 +64,7 @@ if (!gotSingleInstanceLock) {
   let trayController = null;
   let modeController = null;
   let screenshotController = null;
+  let videoPlayerManager = null;
   let mediaCache = null;
   let screenshotShortcutRegistered = false;
   let isQuitting = false;
@@ -1041,6 +1043,14 @@ if (!gotSingleInstanceLock) {
     return navPolicy.evaluateNavigation(senderUrl, getAllowedOrigin()).action === 'allow';
   }
 
+  function isTrustedVideoSender(event) {
+    return Boolean(videoPlayerManager && videoPlayerManager.isTrustedSender(event));
+  }
+
+  function isTrustedAttachmentSender(event) {
+    return isTrustedMainSender(event) || isTrustedVideoSender(event);
+  }
+
   app.on('second-instance', () => {
     showAndFocusMainWindow();
   });
@@ -1048,6 +1058,9 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     isQuitting = true;
     clearIncomingAlerts();
+    if (videoPlayerManager) {
+      videoPlayerManager.dispose();
+    }
     if (updateTimer) {
       clearInterval(updateTimer);
       updateTimer = null;
@@ -1151,7 +1164,7 @@ if (!gotSingleInstanceLock) {
   });
 
   ipcMain.handle('jianqiao:open-or-download-attachment', async (event, payload) => {
-    if (!isTrustedMainSender(event)) {
+    if (!isTrustedAttachmentSender(event)) {
       return { ok: false, error: 'untrusted-sender' };
     }
     if (!mediaCache || !payload || typeof payload !== 'object') {
@@ -1216,10 +1229,16 @@ if (!gotSingleInstanceLock) {
         title: '保存文件',
         defaultPath
       };
-      const saveRes =
-        mainWindow && !mainWindow.isDestroyed()
-          ? await dialog.showSaveDialog(mainWindow, saveOptions)
-          : await dialog.showSaveDialog(saveOptions);
+      const senderWin = BrowserWindow.fromWebContents(event.sender);
+      const anchorWin =
+        senderWin && !senderWin.isDestroyed()
+          ? senderWin
+          : mainWindow && !mainWindow.isDestroyed()
+            ? mainWindow
+            : null;
+      const saveRes = anchorWin
+        ? await dialog.showSaveDialog(anchorWin, saveOptions)
+        : await dialog.showSaveDialog(saveOptions);
 
       if (saveRes.canceled || !saveRes.filePath) {
         return {
@@ -1246,6 +1265,44 @@ if (!gotSingleInstanceLock) {
         error: err && err.message ? err.message : String(err)
       };
     }
+  });
+
+  ipcMain.handle('jianqiao:open-video-player', async (event, payload) => {
+    if (!isTrustedMainSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    if (!videoPlayerManager || !payload || typeof payload !== 'object') {
+      return { ok: false, error: 'video-player-unavailable' };
+    }
+    try {
+      return await videoPlayerManager.openVideo({
+        roomToken: String(payload.roomToken || '').trim(),
+        attachmentId: String(payload.attachmentId || '').trim(),
+        fileName: String(payload.fileName || '').trim()
+      });
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle('jianqiao:set-video-always-on-top', (event, flag) => {
+    if (!isTrustedVideoSender(event)) {
+      return { ok: false, alwaysOnTop: false, error: 'untrusted-sender' };
+    }
+    if (!videoPlayerManager) {
+      return { ok: false, alwaysOnTop: false, error: 'video-player-unavailable' };
+    }
+    return videoPlayerManager.setAlwaysOnTop(Boolean(flag));
+  });
+
+  ipcMain.handle('jianqiao:close-video-player', (event) => {
+    if (!isTrustedVideoSender(event)) {
+      return { ok: false, error: 'untrusted-sender' };
+    }
+    if (!videoPlayerManager) {
+      return { ok: false, error: 'video-player-unavailable' };
+    }
+    return videoPlayerManager.close();
   });
 
   ipcMain.handle('jianqiao:get-update-state', (event) => {
@@ -1291,6 +1348,18 @@ if (!gotSingleInstanceLock) {
       nativeImage,
       screen,
       getMainWindow: () => mainWindow
+    });
+
+    videoPlayerManager = videoPlayerMod.createVideoPlayerWindowManager({
+      BrowserWindow,
+      screen,
+      nativeImage,
+      iconPath,
+      preloadPath: path.join(__dirname, 'preload.js'),
+      appVersion: APP_VERSION,
+      getAllowedOrigin,
+      getMainWindow: () => mainWindow,
+      openExternalSafely
     });
 
     setupPermissions();
