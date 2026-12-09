@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 public final class ForegroundSseClient {
     public interface Listener {
         void onMessageEvent(String roomToken, String roomName, Models.ChatMessage message);
+        void onMessageDeletedEvent(String roomToken, long messageId);
         void onReadEvent(String roomToken, long lastReadMsgId, int unreadCount);
         void onReadReceiptEvent(Models.ReadReceiptEvent event);
         void onPresenceEvent(String roomToken, int totalCount, int onlineCount, int offlineCount);
@@ -159,6 +160,15 @@ public final class ForegroundSseClient {
                 Models.ReadReceiptEvent receipt = ReadReceiptHelper.parseReadReceiptEventJson(rawJson);
                 if (receipt != null && !receipt.roomToken.isEmpty() && listener != null) {
                     mainHandler.post(() -> listener.onReadReceiptEvent(receipt));
+                }
+                return;
+            }
+
+            if ("message_deleted".equalsIgnoreCase(eventType)
+                    || (!ev.has("message") && !ev.has("last_read_msg_id") && ev.has("message_id"))) {
+                Models.MessageDeletedEvent deleted = ReadReceiptHelper.parseMessageDeletedEventJson(rawJson);
+                if (deleted != null && !deleted.roomToken.isEmpty() && deleted.messageId > 0L && listener != null) {
+                    mainHandler.post(() -> listener.onMessageDeletedEvent(deleted.roomToken, deleted.messageId));
                 }
                 return;
             }

@@ -112,6 +112,11 @@ object ReadReceiptHelper {
         val hasCustomers = extractCustomerMembers(members).isNotEmpty()
         val hasAssistant = assistant != null
 
+        if (msg.isAdminOnly()) {
+            // Stealth (admin_only) messages are invisible to external customers
+            return if (isAiSenderRole(msg.senderRole)) false else hasAssistant
+        }
+
         if (isCustomerRole(msg.senderRole)) {
             return hasAssistant
         }
@@ -164,6 +169,12 @@ object ReadReceiptHelper {
                 mode = SummaryMode.ASSISTANT,
                 assistantStatus = assistantStatus
             )
+        }
+
+        // Stealth (admin_only) messages are invisible to external customers:
+        // admin stealth messages track assistant read only; AI stealth replies hide read status
+        if (msg.isAdminOnly()) {
+            return if (isAiSenderRole(msg.senderRole)) empty else buildAssistantOnlySummary()
         }
 
         // Plan C:
@@ -322,6 +333,23 @@ object ReadReceiptHelper {
             cloned.readAt = prevAssistant.readAt.trim()
         }
         return cloned
+    }
+
+    @JvmStatic
+    fun parseMessageDeletedEventJson(rawBody: String?): Models.MessageDeletedEvent? {
+        if (rawBody.isNullOrBlank()) return null
+        return try {
+            val obj = JSONObject(rawBody)
+            val roomToken = obj.optString("room_token", "").trim()
+            val messageId = obj.optLong("message_id", 0L)
+            if (roomToken.isEmpty() || messageId <= 0L) return null
+            Models.MessageDeletedEvent().apply {
+                this.roomToken = roomToken
+                this.messageId = messageId
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     @JvmStatic

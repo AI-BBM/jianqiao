@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
+  deleteRoomMessage,
   fetchRoomDetail,
   fetchRoomMembers,
   fetchRoomMessages,
@@ -732,6 +733,12 @@ const sseManager = createSseManager({
 
     maybeNotifyIncoming(msg, tok);
   },
+  onMessageDeleted(payload) {
+    const tok = String(payload?.room_token || '').trim();
+    const msgId = Number(payload?.message_id || 0);
+    if (!tok || msgId <= 0) return;
+    applyMessageDeleted(tok, msgId);
+  },
   onRead(payload) {
     const tok = String(payload?.room_token || '').trim();
     if (!tok) return;
@@ -1065,7 +1072,7 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
   }
 }
 
-async function handleSendText({ content, replyToId, onSuccess, onError }) {
+async function handleSendText({ content, replyToId, visibility = 'public', onSuccess, onError }) {
   if (offlineMode.value) {
     showToast(OFFLINE_SEND_TIP);
     onError?.(new Error(OFFLINE_SEND_TIP));
@@ -1080,7 +1087,9 @@ async function handleSendText({ content, replyToId, onSuccess, onError }) {
     const sent = await sendTextMessage(activeRoomToken.value, {
       content,
       isAdmin: auth.value.isAdmin && asStaff.value,
-      replyToId
+      allowAdminOnly: auth.value.isAdmin,
+      replyToId,
+      visibility: auth.value.isAdmin && visibility === 'admin_only' ? 'admin_only' : 'public'
     });
     if (sent && sent.id) {
       const tok = activeRoomToken.value;
@@ -1182,7 +1191,7 @@ function cleanupAllPendingUploads() {
 async function runPendingUploadTask(clientTempId) {
   const task = uploadTasks.get(clientTempId);
   if (!task || task.inFlight) return;
-  const { roomToken: targetRoom, file, isAdmin, replyToId } = task;
+  const { roomToken: targetRoom, file, isAdmin, allowAdminOnly, replyToId, visibility } = task;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   task.controller = controller;
   task.inFlight = true;
@@ -1191,7 +1200,9 @@ async function runPendingUploadTask(clientTempId) {
   try {
     const sent = await uploadAttachmentMessage(targetRoom, file, {
       isAdmin,
+      allowAdminOnly,
       replyToId,
+      visibility,
       maxBytes: maxUploadBytes.value,
       directUpload: directUploadEnabled.value,
       signal: controller ? controller.signal : null,
@@ -1255,7 +1266,7 @@ async function runPendingUploadTask(clientTempId) {
   }
 }
 
-async function handleUploadFile({ file, replyToId }) {
+async function handleUploadFile({ file, replyToId, visibility = 'public' }) {
   if (offlineMode.value) {
     showToast(OFFLINE_SEND_TIP);
     return;
@@ -1279,6 +1290,7 @@ async function handleUploadFile({ file, replyToId }) {
   }
 
   const useAdminStaff = Boolean(auth.value.isAdmin && asStaff.value);
+  const safeVisibility = auth.value.isAdmin && visibility === 'admin_only' ? 'admin_only' : 'public';
   const optimistic = createOptimisticUploadMessage({
     clientTempId,
     roomToken: targetRoom,
@@ -1286,6 +1298,7 @@ async function handleUploadFile({ file, replyToId }) {
     auth: auth.value,
     asStaff: useAdminStaff,
     replyToId,
+    visibility: safeVisibility,
     previewUrl
   });
 
@@ -1294,7 +1307,9 @@ async function handleUploadFile({ file, replyToId }) {
     roomToken: targetRoom,
     file,
     isAdmin: useAdminStaff,
+    allowAdminOnly: Boolean(auth.value.isAdmin),
     replyToId: Number(replyToId) > 0 ? Number(replyToId) : 0,
+    visibility: safeVisibility,
     previewUrl,
     controller: null,
     inFlight: false
@@ -1353,6 +1368,47 @@ function handleRemoveUpload(clientTempId) {
     return;
   }
   removePendingUpload(task.roomToken, clientTempId);
+}
+
+function applyMessageDeleted(roomToken, messageId) {
+  const tok = String(roomToken || '').trim();
+  const targetId = Number(messageId || 0);
+  if (!tok || targetId <= 0) return;
+
+  if (activeRoomToken.value === tok) {
+    messages.value = messages.value.filter((m) => Number(m?.id || 0) !== targetId);
+  }
+  if (Number(readReceiptModalMessage.value?.id || 0) === targetId) {
+    readReceiptModalMessage.value = null;
+  }
+  if (accountKey.value) {
+    chatCache.deleteMessage(accountKey.value, tok, targetId).catch(() => {});
+  }
+  const room = rooms.value.find((r) => r && r.token === tok);
+  if (room && Number(room.last_message_id || 0) === targetId) {
+    refreshRoomList(false);
+  }
+}
+
+async function handleDeleteMessage(msg) {
+  if (!auth.value.isAdmin || !msg || !msg.id) return;
+  if (offlineMode.value) {
+    showToast(OFFLINE_SEND_TIP);
+    return;
+  }
+  const tok = String(msg.room_token || activeRoomToken.value || '').trim();
+  if (!tok) return;
+  try {
+    await deleteRoomMessage(tok, msg.id);
+    applyMessageDeleted(tok, msg.id);
+    showToast('消息已删除');
+  } catch (err) {
+    if (err?.status === 401) {
+      handleSessionExpired();
+    } else {
+      showToast(err?.message || '删除消息失败');
+    }
+  }
 }
 
 function handleTogglePin(token) {
@@ -2094,6 +2150,7 @@ onBeforeUnmount(() => {
       @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
       @open-room-info="handleOpenRoomInfo"
       @open-read-receipt="handleOpenReadReceipt"
+      @delete-message="handleDeleteMessage"
       @notify="showToast"
     >
       <template #top-banner>

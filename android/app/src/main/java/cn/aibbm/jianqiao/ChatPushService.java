@@ -386,6 +386,7 @@ public final class ChatPushService extends Service {
             }
             if ("read".equalsIgnoreCase(eventType)
                     || "read_receipt".equalsIgnoreCase(eventType)
+                    || "message_deleted".equalsIgnoreCase(eventType)
                     || "presence".equalsIgnoreCase(eventType)) {
                 return;
             }

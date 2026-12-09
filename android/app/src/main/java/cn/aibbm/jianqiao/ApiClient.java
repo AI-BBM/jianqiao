@@ -841,7 +841,7 @@ public final class ApiClient {
     }
 
     public static Models.ChatMessage sendTextMessage(Context ctx, String roomToken, String content, boolean asStaff) throws Exception {
-        return sendTextMessage(ctx, roomToken, content, asStaff, 0L);
+        return sendTextMessage(ctx, roomToken, content, asStaff, 0L, Models.ChatMessage.VISIBILITY_PUBLIC);
     }
 
     public static Models.ChatMessage sendTextMessage(
@@ -851,6 +851,17 @@ public final class ApiClient {
             boolean asStaff,
             long replyToId
     ) throws Exception {
+        return sendTextMessage(ctx, roomToken, content, asStaff, replyToId, Models.ChatMessage.VISIBILITY_PUBLIC);
+    }
+
+    public static Models.ChatMessage sendTextMessage(
+            Context ctx,
+            String roomToken,
+            String content,
+            boolean asStaff,
+            long replyToId,
+            String visibility
+    ) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("content", content);
         if (asStaff) {
@@ -858,6 +869,9 @@ public final class ApiClient {
         }
         if (replyToId > 0L) {
             payload.put("reply_to_id", replyToId);
+        }
+        if (asStaff && visibility != null && Models.ChatMessage.VISIBILITY_ADMIN_ONLY.equalsIgnoreCase(visibility.trim())) {
+            payload.put("visibility", Models.ChatMessage.VISIBILITY_ADMIN_ONLY);
         }
         HttpResult res = requestJson(
                 ctx,
@@ -876,7 +890,32 @@ public final class ApiClient {
         return parseSentMessage(res.body, roomToken);
     }
 
+    public static boolean deleteRoomMessage(Context ctx, String roomToken, long messageId) throws Exception {
+        if (roomToken == null || roomToken.trim().isEmpty() || messageId <= 0L) {
+            throw new IOException("无效的消息参数");
+        }
+        HttpResult res = requestJson(
+                ctx,
+                "DELETE",
+                AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages/" + messageId,
+                null,
+                TEXT_SEND_CONNECT_TIMEOUT_MS,
+                TEXT_SEND_READ_TIMEOUT_MS
+        );
+        if (res.code == 401) {
+            throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+        }
+        if (!res.isOk()) {
+            throw new IOException(res.optErrorMessage("删除消息失败"));
+        }
+        return true;
+    }
+
     public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, File file, boolean asStaff) throws Exception {
+        return sendFileMessage(ctx, roomToken, fileName, mimeType, file, asStaff, Models.ChatMessage.VISIBILITY_PUBLIC);
+    }
+
+    public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, File file, boolean asStaff, String visibility) throws Exception {
         if (file == null || !file.isFile()) {
             throw new IOException("无法读取所选文件");
         }
@@ -889,6 +928,10 @@ public final class ApiClient {
         if (asStaff) {
             head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
             head.write("Content-Disposition: form-data; name=\"as_staff\"\r\n\r\ntrue\r\n".getBytes(StandardCharsets.US_ASCII));
+            if (visibility != null && Models.ChatMessage.VISIBILITY_ADMIN_ONLY.equalsIgnoreCase(visibility.trim())) {
+                head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                head.write("Content-Disposition: form-data; name=\"visibility\"\r\n\r\nadmin_only\r\n".getBytes(StandardCharsets.US_ASCII));
+            }
         }
         head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
         head.write("Content-Disposition: form-data; name=\"file\"; filename=\"".getBytes(StandardCharsets.US_ASCII));

@@ -32,7 +32,11 @@ import {
 } from '../utils/mentions.js';
 import { getComposerActionMode } from '../utils/navigation.js';
 import { extractRoomMemberCounts, formatRoomTitleWithCount } from '../utils/members.js';
-import { computeMessageReadSummary, shouldShowMessageReadStatus } from '../utils/readReceipts.js';
+import {
+  computeMessageReadSummary,
+  isAdminOnlyMessage,
+  shouldShowMessageReadStatus
+} from '../utils/readReceipts.js';
 import {
   formatFileSize,
   formatMessageTime,
@@ -82,6 +86,7 @@ const emit = defineEmits([
   'open-settings',
   'open-room-info',
   'open-read-receipt',
+  'delete-message',
   'notify'
 ]);
 
@@ -127,6 +132,7 @@ const videoInputRef = ref(null);
 
 const draft = ref('');
 const quoteMsg = ref(null);
+const stealthMode = ref(false);
 const activeChoiceDraft = ref(null);
 const reEditingChoiceKeys = ref(new Set());
 const submittedChoiceAnswers = ref({});
@@ -179,6 +185,29 @@ const choiceDraftBannerText = computed(() =>
   hasPendingChoiceDraft.value ? formatChoiceDraftBanner(activeChoiceDraft.value) : ''
 );
 const composerMode = computed(() => getComposerActionMode(draft.value, hasPendingChoiceDraft.value));
+const isQuotingStealthMessage = computed(() => Boolean(props.auth?.isAdmin && isAdminOnlyMessage(quoteMsg.value)));
+const effectiveVisibility = computed(() =>
+  props.auth?.isAdmin && (stealthMode.value || isQuotingStealthMessage.value) ? 'admin_only' : 'public'
+);
+
+function toggleStealthMode() {
+  if (!props.auth?.isAdmin) return;
+  stealthMode.value = !stealthMode.value;
+}
+
+function handleDeleteMessageClick(msg) {
+  if (!props.auth?.isAdmin || !msg || !msg.id || msg.localUpload) return;
+  if (props.offlineMode) {
+    emit('notify', OFFLINE_SEND_TIP);
+    return;
+  }
+  const confirmed =
+    typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? window.confirm('确定永久删除这条消息吗？删除后所有人将无法看到')
+      : true;
+  if (!confirmed) return;
+  emit('delete-message', msg);
+}
 
 const mentionPool = computed(() => buildMentionPool(roomBotName.value, props.messages));
 const knownMentionNames = computed(() => mentionPool.value.map((c) => c.name));
@@ -686,12 +715,14 @@ function submitDraft() {
       }
     }));
 
+    const visibility = effectiveVisibility.value;
     attachPanelOpen.value = false;
     activeMention.value = null;
     forceScrollForSend();
     emit('send-text', {
       content,
       replyToId: replyId,
+      visibility,
       onSuccess: (sent) => {
         const storage = getSafeStorage();
         const nextSubmitted = { ...submittedChoiceAnswers.value };
@@ -730,6 +761,7 @@ function submitDraft() {
   }
 
   const replyId = quoteMsg.value?.id || 0;
+  const visibility = effectiveVisibility.value;
   const content = quoteMsg.value ? `${buildQuoteSummary(quoteMsg.value)}\n\n${text}` : text;
   draft.value = '';
   quoteMsg.value = null;
@@ -737,7 +769,7 @@ function submitDraft() {
   attachPanelOpen.value = false;
   nextTick(autoGrowTextarea);
   forceScrollForSend();
-  emit('send-text', { content, replyToId: replyId });
+  emit('send-text', { content, replyToId: replyId, visibility });
 }
 
 function handleFileChosen(ev) {
@@ -750,11 +782,12 @@ function handleFileChosen(ev) {
     return;
   }
   const picked = Array.from(files);
+  const visibility = effectiveVisibility.value;
   attachPanelOpen.value = false;
   ev.target.value = '';
   for (const f of picked) {
     forceScrollForSend();
-    emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0 });
+    emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0, visibility });
   }
   quoteMsg.value = null;
 }
@@ -770,8 +803,9 @@ function uploadPastedImageFile(file) {
     emit('notify', OFFLINE_SEND_TIP);
     return false;
   }
+  const visibility = effectiveVisibility.value;
   forceScrollForSend();
-  emit('upload-file', { file, replyToId: quoteMsg.value?.id || 0 });
+  emit('upload-file', { file, replyToId: quoteMsg.value?.id || 0, visibility });
   quoteMsg.value = null;
   return true;
 }
@@ -879,9 +913,10 @@ function handleDrop(ev) {
     emit('notify', OFFLINE_SEND_TIP);
     return;
   }
+  const visibility = effectiveVisibility.value;
   for (const f of Array.from(files)) {
     forceScrollForSend();
-    emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0 });
+    emit('upload-file', { file: f, replyToId: quoteMsg.value?.id || 0, visibility });
   }
   quoteMsg.value = null;
 }
@@ -1237,6 +1272,7 @@ watch(
   () => {
     expandedNoticeKeys.value = new Set();
     quoteMsg.value = null;
+    stealthMode.value = false;
     activeChoiceDraft.value = null;
     reEditingChoiceKeys.value = new Set();
     activeMention.value = null;
@@ -1250,6 +1286,26 @@ watch(
     lastScrollTop = 0;
     msgSnapshot = { count: 0, firstKey: '', lastKey: '', lastContentLen: 0 };
     resetScrollForRoom();
+  }
+);
+
+watch(
+  () => props.auth?.isAdmin,
+  (isAdmin) => {
+    if (!isAdmin) {
+      stealthMode.value = false;
+    }
+  }
+);
+
+watch(
+  () => props.messages,
+  (list) => {
+    if (!quoteMsg.value || !quoteMsg.value.id) return;
+    const stillExists = Array.isArray(list) && list.some((m) => m && Number(m.id) === Number(quoteMsg.value.id));
+    if (!stillExists) {
+      quoteMsg.value = null;
+    }
   }
 );
 
@@ -1559,11 +1615,18 @@ defineExpose({
                     {{ getRoleBadge(msg).label }}
                   </span>
                   <span v-if="msg.created_at">{{ formatMessageTime(msg.created_at) }}</span>
+                  <span v-if="isAdminOnlyMessage(msg)" class="stealth-badge" title="仅管理员与项目助手可见，客户不可见">
+                    🔒 仅内部可见
+                  </span>
                   <span v-if="isMessageMentioningMe(msg)" class="at-me-badge">@提到了你</span>
                 </div>
 
                 <template v-if="msg.localUpload">
-                  <div class="msg-local-upload-wrap" :data-upload-status="msg.uploadStatus">
+                  <div
+                    class="msg-local-upload-wrap"
+                    :class="{ 'is-stealth': isAdminOnlyMessage(msg) }"
+                    :data-upload-status="msg.uploadStatus"
+                  >
                     <div v-if="msg.localPreviewUrl" class="msg-upload-preview-card">
                       <img
                         :src="msg.localPreviewUrl"
@@ -1662,7 +1725,8 @@ defineExpose({
                   :class="{
                     'bubble-mine': isMineMessage(msg),
                     'bubble-other': !isMineMessage(msg),
-                    'bubble-mention-me': isMessageMentioningMe(msg)
+                    'bubble-mention-me': isMessageMentioningMe(msg),
+                    'bubble-stealth': isAdminOnlyMessage(msg)
                   }"
                 >
                   <template
@@ -1773,6 +1837,14 @@ defineExpose({
                   </button>
                   <div class="msg-actions">
                     <button type="button" class="mini-link" @click="setQuote(msg)">引用回复</button>
+                    <button
+                      v-if="auth.isAdmin && msg.id > 0 && !msg.localUpload"
+                      type="button"
+                      class="mini-link danger"
+                      @click="handleDeleteMessageClick(msg)"
+                    >
+                      删除
+                    </button>
                   </div>
                 </div>
                 </template>
@@ -1795,7 +1867,7 @@ defineExpose({
         </button>
       </div>
 
-      <footer id="composerWrap" class="composer-wrap">
+      <footer id="composerWrap" class="composer-wrap" :class="{ 'is-stealth': auth.isAdmin && stealthMode }">
         <div v-if="mentionPickerVisible" id="mentionMenu" class="mention-menu">
           <button
             v-for="(cand, idx) in filteredMentions"
@@ -1840,14 +1912,45 @@ defineExpose({
           </button>
         </div>
 
+        <div
+          v-if="auth.isAdmin && stealthMode"
+          id="stealthModeBanner"
+          class="stealth-mode-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="stealth-mode-banner-text">
+            🔒 隐身模式已开启：发送的内容仅管理员与项目助手可见，客户不可见
+          </span>
+          <button type="button" class="stealth-mode-exit-btn" @click="stealthMode = false">退出隐身</button>
+        </div>
+
         <div v-if="quoteMsg" id="replyBanner" class="reply-banner">
-          <span id="replyText" class="reply-banner-text">{{ buildQuoteSummary(quoteMsg) }}</span>
+          <span id="replyText" class="reply-banner-text">
+            {{ buildQuoteSummary(quoteMsg) }}
+            <em v-if="!stealthMode && isQuotingStealthMessage" class="reply-stealth-hint">
+              （引用隐身消息，回复将自动仅内部可见）
+            </em>
+          </span>
           <button id="clearReplyBtn" type="button" class="mini-link" @click="quoteMsg = null">
             取消引用
           </button>
         </div>
 
         <div class="composer-row">
+          <button
+            v-if="auth.isAdmin"
+            id="stealthModeBtn"
+            type="button"
+            class="stealth-toggle-btn"
+            :class="{ active: stealthMode }"
+            :aria-pressed="String(stealthMode)"
+            :title="stealthMode ? '已开启隐身模式，点击关闭' : '开启隐身模式（仅管理员与项目助手可见）'"
+            :disabled="sending || offlineMode"
+            @click="toggleStealthMode"
+          >
+            {{ stealthMode ? '🔒 隐身中' : '🔒 隐身模式' }}
+          </button>
           <input
             id="imageFileInput"
             ref="imageInputRef"
@@ -1882,9 +1985,11 @@ defineExpose({
             :placeholder="
               offlineMode
                 ? '当前处于离线状态，恢复网络后即可发送'
-                : hasPendingChoiceDraft
-                  ? '补充说明（选填），或直接点发送…'
-                  : '发消息…'
+                : auth.isAdmin && stealthMode
+                  ? '隐身发言（仅管理员与项目助手可见）…'
+                  : hasPendingChoiceDraft
+                    ? '补充说明（选填），或直接点发送…'
+                    : '发消息…'
             "
             @input="handleDraftInput"
             @focus="attachPanelOpen = false"

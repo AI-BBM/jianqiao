@@ -368,4 +368,56 @@ class ReadReceiptHelperTest {
         assertEquals(5190L, mergedAssistant!!.lastReadMsgId)
         assertEquals("2026-12-09T07:15:00Z", mergedAssistant.readAt)
     }
+
+    @Test
+    fun adminOnlyMessages_neverCountExternalCustomersAndParseVisibilityAndDeleteEvents() {
+        val stealthJson = org.json.JSONObject(
+            """{"id":5310,"room_token":"tok_r1","sender_role":"staff","content":"内部指令","visibility":"admin_only"}"""
+        )
+        val parsedStealth = Models.parseMessageJson(stealthJson, "tok_r1")
+        assertTrue(parsedStealth.isAdminOnly())
+        assertEquals("admin_only", parsedStealth.visibility)
+
+        val publicJson = org.json.JSONObject(
+            """{"id":5309,"room_token":"tok_r1","sender_role":"staff","content":"公开回复"}"""
+        )
+        val parsedPublic = Models.parseMessageJson(publicJson, "tok_r1")
+        assertFalse(parsedPublic.isAdminOnly())
+        assertEquals("public", parsedPublic.visibility)
+
+        val assistant = member("ai:assistant", "项目助手", "ai", 5310L, "2026-12-09T08:15:00Z", online = true)
+        val customerMembers = listOf(
+            member("staff:小旭", "小旭", "staff", 5320L, online = true),
+            member("u_1", "王总", "customer", 5300L, online = true)
+        )
+
+        val staffStealthRead = msg(5310L, "staff").apply { visibility = Models.ChatMessage.VISIBILITY_ADMIN_ONLY }
+        val staffStealthUnread = msg(5312L, "admin").apply { visibility = Models.ChatMessage.VISIBILITY_ADMIN_ONLY }
+        val aiStealth = msg(5311L, "ai").apply { visibility = Models.ChatMessage.VISIBILITY_ADMIN_ONLY }
+
+        // Admin stealth message in customer room shows 助手已读 / 助手未读, NOT customer unread
+        assertTrue(ReadReceiptHelper.shouldShowMessageReadStatus(true, staffStealthRead, customerMembers, assistant))
+        val readSummary = ReadReceiptHelper.computeMessageReadSummary(staffStealthRead, customerMembers, assistant)
+        assertEquals(ReadReceiptHelper.SummaryMode.ASSISTANT, readSummary.mode)
+        assertEquals("助手已读", readSummary.label)
+
+        val unreadSummary = ReadReceiptHelper.computeMessageReadSummary(staffStealthUnread, customerMembers, assistant)
+        assertEquals(ReadReceiptHelper.SummaryMode.ASSISTANT, unreadSummary.mode)
+        assertEquals("助手未读", unreadSummary.label)
+
+        // AI stealth reply MUST NOT show customer unread
+        assertFalse(ReadReceiptHelper.shouldShowMessageReadStatus(true, aiStealth, customerMembers, assistant))
+        assertEquals("", ReadReceiptHelper.computeMessageReadSummary(aiStealth, customerMembers, assistant).label)
+
+        // Customer side strictly hidden
+        assertFalse(ReadReceiptHelper.shouldShowMessageReadStatus(false, staffStealthRead, customerMembers, assistant))
+
+        // message_deleted SSE event parsing
+        val delEv = ReadReceiptHelper.parseMessageDeletedEventJson("""{"room_token":"tok_r1","message_id":5306}""")
+        assertNotNull(delEv)
+        assertEquals("tok_r1", delEv!!.roomToken)
+        assertEquals(5306L, delEv.messageId)
+        assertNull(ReadReceiptHelper.parseMessageDeletedEventJson("""{"room_token":"tok_r1"}"""))
+        assertNull(ReadReceiptHelper.parseMessageDeletedEventJson("""{"message_id":0,"room_token":"tok_r1"}"""))
+    }
 }
