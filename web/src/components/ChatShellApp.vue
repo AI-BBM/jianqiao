@@ -7,7 +7,7 @@ import {
   fetchRoomMessages,
   fetchRooms,
   fetchSessionState,
-  fetchUploadLimitMb,
+  fetchUploadCapabilities,
   logoutSession,
   markRoomRead,
   removeUserRoom,
@@ -130,6 +130,7 @@ const initialLoading = ref(false);
 const loadingMore = ref(false);
 const sending = ref(false);
 const maxUploadBytes = ref(DEFAULT_MAX_UPLOAD_BYTES);
+const directUploadEnabled = ref(false);
 const pendingUploadsByRoom = ref({});
 const uploadTasks = new Map();
 let uploadSeq = 0;
@@ -1132,6 +1133,7 @@ async function runPendingUploadTask(clientTempId) {
       isAdmin,
       replyToId,
       maxBytes: maxUploadBytes.value,
+      directUpload: directUploadEnabled.value,
       signal: controller ? controller.signal : null,
       onProgress(progress) {
         if (!uploadTasks.has(clientTempId)) return;
@@ -1618,8 +1620,20 @@ function onDocumentVisibilityChange() {
   }
 }
 
+function refreshUploadCapabilities() {
+  fetchUploadCapabilities()
+    .then((caps) => {
+      if (Number.isFinite(caps?.maxUploadMb) && caps.maxUploadMb > 0) {
+        maxUploadBytes.value = Math.round(caps.maxUploadMb * BYTES_PER_MB);
+      }
+      directUploadEnabled.value = Boolean(caps?.directUpload);
+    })
+    .catch(() => {});
+}
+
 function onWindowOnline() {
   checkWebAppUpdate();
+  refreshUploadCapabilities();
 }
 
 watch(
@@ -1714,13 +1728,7 @@ onMounted(() => {
       }
     });
   }
-  fetchUploadLimitMb()
-    .then((mb) => {
-      if (Number.isFinite(mb) && mb > 0) {
-        maxUploadBytes.value = Math.round(mb * BYTES_PER_MB);
-      }
-    })
-    .catch(() => {});
+  refreshUploadCapabilities();
   bootstrapSession();
 });
 

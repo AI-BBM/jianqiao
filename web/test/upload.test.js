@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchUploadLimitMb, uploadAttachmentMessage } from '../src/api/client.js';
+import { fetchUploadCapabilities, fetchUploadLimitMb, uploadAttachmentMessage } from '../src/api/client.js';
 import { shouldShowMessageReadStatus } from '../src/utils/readReceipts.js';
 import {
   BYTES_PER_MB,
@@ -14,7 +14,9 @@ import {
   formatFileBytes,
   formatUploadSizeMb,
   formatUploadStatusText,
+  isSafePresignedUploadUrl,
   mergeMessagesWithPendingUploads,
+  normalizeUploadContentType,
   validateUploadFileSize
 } from '../src/utils/upload.js';
 
@@ -35,6 +37,7 @@ function createMockXhrFactory(behaviors = []) {
       this.method = '';
       this.url = '';
       this.body = null;
+      this.requestHeaders = {};
       this.aborted = false;
       this._behavior = queue.shift() || {};
       instances.push(this);
@@ -45,7 +48,9 @@ function createMockXhrFactory(behaviors = []) {
       this.url = url;
     }
 
-    setRequestHeader() {}
+    setRequestHeader(key, value) {
+      this.requestHeaders[key] = value;
+    }
 
     abort() {
       this.aborted = true;
@@ -355,9 +360,10 @@ describe('Large File Upload 200MB Guard, XHR Progress, Optimistic Bubble & Retry
     expect(await fetchUploadLimitMb()).toBe(200);
   });
 
-  it('wires XHR upload, optimistic bubbles, cancel/retry/remove actions, and wrapping toast CSS', () => {
+  it('wires XHR upload, OSS direct upload capability, optimistic bubbles, cancel/retry/remove actions, and wrapping toast CSS', () => {
     const shell = fs.readFileSync(path.join(webSrc, 'components', 'ChatShellApp.vue'), 'utf8');
-    expect(shell).toContain('fetchUploadLimitMb');
+    expect(shell).toContain('fetchUploadCapabilities');
+    expect(shell).toContain('directUploadEnabled');
     expect(shell).toContain('validateUploadFileSize');
     expect(shell).toContain('maxUploadBytes');
     expect(shell).toContain('pendingUploadsByRoom');
@@ -378,5 +384,263 @@ describe('Large File Upload 200MB Guard, XHR Progress, Optimistic Bubble & Retry
     expect(toastBlock).toMatch(/word-break:\s*break-word/);
     expect(css).toContain('.msg-upload-progress-box');
     expect(css).toContain('.upload-progress-bar');
+  });
+
+  it('normalizes empty MIME to application/octet-stream, validates https presign URL, and parses /health capabilities', async () => {
+    expect(normalizeUploadContentType({ name: 'archive.rar', type: '' })).toBe('application/octet-stream');
+    expect(normalizeUploadContentType({ name: 'drawing.dwg', type: '   ' })).toBe('application/octet-stream');
+    expect(normalizeUploadContentType({ name: 'spec.pdf', type: 'application/pdf' })).toBe('application/pdf');
+    expect(normalizeUploadContentType('')).toBe('application/octet-stream');
+
+    expect(isSafePresignedUploadUrl('https://zhihuicaochang.oss-cn-hangzhou.aliyuncs.com/webchat/a.pdf?sig=1')).toBe(
+      true
+    );
+    expect(isSafePresignedUploadUrl('http://insecure.oss.example.com/a.pdf')).toBe(false);
+    expect(isSafePresignedUploadUrl('javascript:alert(1)')).toBe(false);
+    expect(isSafePresignedUploadUrl('/relative/path')).toBe(false);
+    expect(isSafePresignedUploadUrl('')).toBe(false);
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({ ok: true, max_upload_mb: 250, direct_upload: true })
+      })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({ ok: true, max_upload_mb: 200, direct_upload: false })
+      })
+      .mockRejectedValueOnce(new Error('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect(await fetchUploadCapabilities()).toEqual({ maxUploadMb: 250, directUpload: true });
+    expect(await fetchUploadCapabilities()).toEqual({ maxUploadMb: 200, directUpload: false });
+    expect(await fetchUploadCapabilities()).toEqual({ maxUploadMb: 200, directUpload: false });
+  });
+
+  it('executes 3-step Direct-to-OSS Presigned PUT upload with withCredentials=false, verbatim headers, progress, and commit', async () => {
+    const rawFile = new File([new Uint8Array(2048)], '设计图.dwg', { type: '' });
+    Object.defineProperty(rawFile, 'size', { value: 120 * BYTES_PER_MB });
+
+    const presignUrl = 'https://zhihuicaochang.oss-cn-hangzhou.aliyuncs.com/webchat/room_a/up_123?OSSAccessKeyId=abc';
+    const fetchMock = vi
+      .fn()
+      // Step 1: POST /uploads/presign
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          ok: true,
+          upload_id: 'up_123',
+          method: 'PUT',
+          upload_url: presignUrl,
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'x-oss-object-acl': 'private'
+          },
+          expires_in: 600,
+          max_upload_bytes: 209715200
+        })
+      })
+      // Step 3: POST /messages with upload_id
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          ok: true,
+          message: {
+            id: 9527,
+            attachment_id: 'att_oss_1',
+            attachment_name: '设计图.dwg',
+            attachment_size: 120 * BYTES_PER_MB
+          }
+        })
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Step 2: XHR PUT directly to OSS
+    const { MockXMLHttpRequest, instances } = createMockXhrFactory([
+      {
+        progressEvents: [
+          { lengthComputable: true, loaded: 30 * BYTES_PER_MB, total: 120 * BYTES_PER_MB },
+          { lengthComputable: true, loaded: 90 * BYTES_PER_MB, total: 120 * BYTES_PER_MB }
+        ],
+        triggerUploadLoad: true,
+        status: 200,
+        responseText: ''
+      }
+    ]);
+    vi.stubGlobal('XMLHttpRequest', MockXMLHttpRequest);
+
+    const progressEvents = [];
+    const sent = await uploadAttachmentMessage('room_a', rawFile, {
+      isAdmin: true,
+      replyToId: 88,
+      directUpload: true,
+      onProgress: (p) => progressEvents.push(p)
+    });
+
+    expect(sent).toMatchObject({ id: 9527, attachment_id: 'att_oss_1' });
+
+    // Verify Step 1 presign request normalized empty MIME to application/octet-stream
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/rooms/room_a/uploads/presign');
+    const presignBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(presignBody).toEqual({
+      file_name: '设计图.dwg',
+      content_type: 'application/octet-stream',
+      size_bytes: 120 * BYTES_PER_MB
+    });
+
+    // Verify Step 2 XHR PUT security & headers
+    expect(instances).toHaveLength(1);
+    expect(instances[0].method).toBe('PUT');
+    expect(instances[0].url).toBe(presignUrl);
+    expect(instances[0].withCredentials).toBe(false);
+    expect(instances[0].requestHeaders).toEqual({
+      'Content-Type': 'application/octet-stream',
+      'x-oss-object-acl': 'private'
+    });
+    expect(instances[0].body).toBe(rawFile);
+    expect(instances[0].timeout).toBeGreaterThanOrEqual(180000);
+    expect(progressEvents.map((p) => `${p.phase}:${p.percent}`)).toContain('uploading:25');
+    expect(progressEvents.map((p) => `${p.phase}:${p.percent}`)).toContain('uploading:75');
+    expect(progressEvents[progressEvents.length - 1]).toMatchObject({ phase: 'processing', percent: 99 });
+
+    // Verify Step 3 commit /messages payload
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/rooms/room_a/messages');
+    const commitBody = JSON.parse(fetchMock.mock.calls[1][1].body);
+    expect(commitBody).toEqual({
+      content: '',
+      as_staff: true,
+      upload_id: 'up_123',
+      reply_to_id: 88
+    });
+  });
+
+  it('falls back seamlessly to multipart on presign 501/404, refuses fallback on 401/413/non-https, and supports abort across all 3 steps', async () => {
+    const file = new File([new Uint8Array(1024)], '标书.pdf', { type: 'application/pdf' });
+    Object.defineProperty(file, 'size', { value: 256 * BYTES_PER_MB });
+
+    // 1. presign 501 -> seamless fallback to multipart XHR POST
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 501, ok: false, json: async () => ({ error: 'direct upload disabled' }) })
+      .mockResolvedValueOnce({ status: 404, ok: false, json: async () => ({ error: 'not found' }) })
+      .mockResolvedValueOnce({ status: 401, ok: false, json: async () => ({ error: 'unauthorized' }) })
+      .mockResolvedValueOnce({ status: 413, ok: false, json: async () => ({ error: 'too large' }) })
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          ok: true,
+          upload_id: 'up_bad',
+          method: 'PUT',
+          upload_url: 'http://insecure.oss.example.com/bad',
+          headers: {}
+        })
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { MockXMLHttpRequest, instances } = createMockXhrFactory([
+      { status: 200, json: { ok: true, message: { id: 7001, attachment_id: 'att_fb_501' } } },
+      { status: 200, json: { ok: true, message: { id: 7002, attachment_id: 'att_fb_404' } } }
+    ]);
+    vi.stubGlobal('XMLHttpRequest', MockXMLHttpRequest);
+
+    const fb501 = await uploadAttachmentMessage('room_fb', file, { directUpload: true });
+    expect(fb501).toMatchObject({ id: 7001, attachment_id: 'att_fb_501' });
+    expect(instances[0].method).toBe('POST');
+    expect(instances[0].url).toBe('/api/rooms/room_fb/messages');
+    expect(instances[0].withCredentials).toBe(true);
+
+    const fb404 = await uploadAttachmentMessage('room_fb', file, { directUpload: true });
+    expect(fb404).toMatchObject({ id: 7002, attachment_id: 'att_fb_404' });
+    expect(instances[1].method).toBe('POST');
+
+    // 401 & 413 MUST NOT fall back to multipart
+    await expect(uploadAttachmentMessage('room_fb', file, { directUpload: true })).rejects.toMatchObject({
+      status: 401,
+      message: '登录状态已过期'
+    });
+    await expect(uploadAttachmentMessage('room_fb', file, { directUpload: true })).rejects.toMatchObject({
+      status: 413,
+      message: '单文件最大支持 200 MB，当前文件（256.0 MB）超出限制，请压缩或拆分后重试'
+    });
+    expect(instances).toHaveLength(2);
+
+    // Non-HTTPS presigned upload_url MUST be strictly rejected
+    await expect(uploadAttachmentMessage('room_fb', file, { directUpload: true })).rejects.toMatchObject({
+      unsafeUploadUrl: true
+    });
+    expect(instances).toHaveLength(2);
+
+    // Abort in Step 1 (presign)
+    const ctrl1 = new AbortController();
+    fetchMock.mockImplementationOnce((_url, opts) => {
+      return new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        });
+      });
+    });
+    const p1 = uploadAttachmentMessage('room_fb', file, { directUpload: true, signal: ctrl1.signal });
+    ctrl1.abort();
+    await expect(p1).rejects.toMatchObject({ aborted: true });
+
+    // Abort in Step 2 (XHR PUT)
+    const ctrl2 = new AbortController();
+    fetchMock.mockResolvedValueOnce({
+      status: 200,
+      ok: true,
+      json: async () => ({
+        ok: true,
+        upload_id: 'up_step2',
+        method: 'PUT',
+        upload_url: 'https://oss.example.com/step2',
+        headers: { 'Content-Type': 'application/pdf' }
+      })
+    });
+    const step2Xhr = createMockXhrFactory([
+      {
+        onSend(xhr) {
+          xhr._pending = true;
+          queueMicrotask(() => ctrl2.abort());
+        }
+      }
+    ]);
+    vi.stubGlobal('XMLHttpRequest', step2Xhr.MockXMLHttpRequest);
+    const p2 = uploadAttachmentMessage('room_fb', file, { directUpload: true, signal: ctrl2.signal });
+    await expect(p2).rejects.toMatchObject({ aborted: true });
+    expect(step2Xhr.instances[0].aborted).toBe(true);
+
+    // Abort in Step 3 (POST /messages commit)
+    const ctrl3 = new AbortController();
+    fetchMock
+      .mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          ok: true,
+          upload_id: 'up_step3',
+          method: 'PUT',
+          upload_url: 'https://oss.example.com/step3',
+          headers: { 'Content-Type': 'application/pdf' }
+        })
+      })
+      .mockImplementationOnce((_url, opts) => {
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener('abort', () => {
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+          queueMicrotask(() => ctrl3.abort());
+        });
+      });
+    const step3Xhr = createMockXhrFactory([{ status: 200, responseText: '' }]);
+    vi.stubGlobal('XMLHttpRequest', step3Xhr.MockXMLHttpRequest);
+    const p3 = uploadAttachmentMessage('room_fb', file, { directUpload: true, signal: ctrl3.signal });
+    await expect(p3).rejects.toMatchObject({ aborted: true });
   });
 });

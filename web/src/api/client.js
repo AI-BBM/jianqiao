@@ -5,7 +5,9 @@ import {
   DEFAULT_MAX_UPLOAD_MB,
   UPLOAD_TIMEOUT_MS,
   buildUploadErrorMessage,
-  computeUploadProgress
+  computeUploadProgress,
+  isSafePresignedUploadUrl,
+  normalizeUploadContentType
 } from '../utils/upload.js';
 
 async function requestJson(url, options = {}) {
@@ -301,18 +303,33 @@ export async function sendTextMessage(roomToken, { content, isAdmin = false, rep
   return res.data?.message || res.data;
 }
 
-export async function fetchUploadLimitMb() {
+export async function fetchUploadCapabilities() {
   try {
     const res = await requestJson('/health');
-    const rawMb = Number(res.ok ? res.data?.max_upload_mb : NaN);
-    if (Number.isFinite(rawMb) && rawMb > 0) {
-      return rawMb;
+    if (res.ok && res.data && typeof res.data === 'object') {
+      const rawMb = Number(res.data.max_upload_mb);
+      const maxUploadMb = Number.isFinite(rawMb) && rawMb > 0 ? rawMb : DEFAULT_MAX_UPLOAD_MB;
+      const directUpload = res.data.direct_upload === true;
+      return { maxUploadMb, directUpload };
     }
   } catch {}
-  return DEFAULT_MAX_UPLOAD_MB;
+  return { maxUploadMb: DEFAULT_MAX_UPLOAD_MB, directUpload: false };
 }
 
-export function uploadAttachmentMessage(
+export async function fetchUploadLimitMb() {
+  const caps = await fetchUploadCapabilities();
+  return caps.maxUploadMb;
+}
+
+function createAbortError() {
+  return Object.assign(new Error('已取消上传'), { aborted: true });
+}
+
+function isAbortLikeError(err, signal) {
+  return Boolean(err?.aborted || err?.name === 'AbortError' || signal?.aborted);
+}
+
+function uploadAttachmentMultipart(
   roomToken,
   file,
   {
@@ -327,7 +344,7 @@ export function uploadAttachmentMessage(
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(Object.assign(new Error('已取消上传'), { aborted: true }));
+      reject(createAbortError());
       return;
     }
 
@@ -365,7 +382,7 @@ export function uploadAttachmentMessage(
       try {
         xhr.abort();
       } catch {}
-      fail(Object.assign(new Error('已取消上传'), { aborted: true }));
+      fail(createAbortError());
     };
 
     if (signal) {
@@ -424,7 +441,7 @@ export function uploadAttachmentMessage(
     };
 
     xhr.onabort = () => {
-      fail(Object.assign(new Error('已取消上传'), { aborted: true }));
+      fail(createAbortError());
     };
 
     try {
@@ -432,6 +449,282 @@ export function uploadAttachmentMessage(
     } catch (err) {
       fail(Object.assign(new Error(err?.message || '上传附件失败，请检查网络后重试'), { status: 0 }));
     }
+  });
+}
+
+async function requestPresignedUpload(roomToken, file, { maxBytes = DEFAULT_MAX_UPLOAD_BYTES, signal = null } = {}) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  let res;
+  try {
+    res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/uploads/presign`, {
+      method: 'POST',
+      signal: signal || undefined,
+      body: {
+        file_name: String(file?.name || 'file'),
+        content_type: normalizeUploadContentType(file),
+        size_bytes: Math.max(0, Number(file?.size) || 0)
+      }
+    });
+  } catch (err) {
+    if (isAbortLikeError(err, signal)) {
+      throw createAbortError();
+    }
+    throw Object.assign(new Error('申请上传地址失败，请检查网络后重试'), { status: 0 });
+  }
+
+  if (res.status === 401) {
+    throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+  }
+  if (res.status === 413) {
+    const message = buildUploadErrorMessage({
+      status: 413,
+      serverError: res.data?.error || res.data?.message || '',
+      file,
+      maxBytes
+    });
+    throw Object.assign(new Error(message), { status: 413 });
+  }
+  if (res.status === 501 || res.status === 404) {
+    return { fallbackToMultipart: true };
+  }
+  if (!res.ok) {
+    const message = buildUploadErrorMessage({
+      status: res.status,
+      serverError: res.data?.error || res.data?.message || '',
+      file,
+      maxBytes
+    });
+    throw Object.assign(new Error(message), { status: res.status });
+  }
+
+  const uploadId = String(res.data?.upload_id || '').trim();
+  const uploadUrl = String(res.data?.upload_url || '').trim();
+  const method = String(res.data?.method || 'PUT').trim().toUpperCase();
+  const headers = res.data?.headers && typeof res.data.headers === 'object' ? res.data.headers : {};
+
+  if (!uploadId || method !== 'PUT' || !isSafePresignedUploadUrl(uploadUrl)) {
+    throw Object.assign(new Error('直传地址安全校验失败，请稍后重试'), {
+      status: 0,
+      unsafeUploadUrl: true
+    });
+  }
+
+  return {
+    fallbackToMultipart: false,
+    uploadId,
+    uploadUrl,
+    method,
+    headers
+  };
+}
+
+function putFileToPresignedUrl(
+  file,
+  { uploadUrl, method = 'PUT', headers = {}, onProgress = null, signal = null, timeoutMs = UPLOAD_TIMEOUT_MS } = {}
+) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+    if (!isSafePresignedUploadUrl(uploadUrl)) {
+      reject(Object.assign(new Error('直传地址安全校验失败，请稍后重试'), { status: 0, unsafeUploadUrl: true }));
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener('abort', handleAbort);
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const handleAbort = () => {
+      try {
+        xhr.abort();
+      } catch {}
+      fail(createAbortError());
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', handleAbort, { once: true });
+    }
+
+    xhr.open(method, uploadUrl, true);
+    xhr.withCredentials = false;
+    xhr.timeout = Math.max(30000, Number(timeoutMs) || UPLOAD_TIMEOUT_MS);
+
+    for (const [k, v] of Object.entries(headers || {})) {
+      if (k && v !== undefined && v !== null) {
+        xhr.setRequestHeader(k, String(v));
+      }
+    }
+
+    if (xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        if (settled) return;
+        const total = ev?.lengthComputable ? ev.total : 0;
+        const loaded = Number(ev?.loaded) || 0;
+        onProgress?.(computeUploadProgress(loaded, total, 'uploading'));
+      };
+      xhr.upload.onload = () => {
+        if (settled) return;
+        const fileSize = Math.max(0, Number(file?.size) || 0);
+        onProgress?.(computeUploadProgress(fileSize, fileSize, 'processing'));
+      };
+    }
+
+    xhr.onload = () => {
+      const status = Number(xhr.status) || 0;
+      if (status >= 200 && status < 300) {
+        const fileSize = Math.max(0, Number(file?.size) || 0);
+        onProgress?.(computeUploadProgress(fileSize, fileSize, 'processing'));
+        succeed();
+        return;
+      }
+      const msg =
+        status === 403
+          ? '云端直传签名校验失败或已过期，请点击重试'
+          : `云端直传失败（HTTP ${status}），请点击重试`;
+      fail(Object.assign(new Error(msg), { status }));
+    };
+
+    xhr.onerror = () => {
+      fail(Object.assign(new Error('云端直传网络中断，请检查网络后重试'), { status: 0 }));
+    };
+
+    xhr.ontimeout = () => {
+      fail(Object.assign(new Error('上传超时，请检查网络后重试'), { status: 0, timeout: true }));
+    };
+
+    xhr.onabort = () => {
+      fail(createAbortError());
+    };
+
+    try {
+      xhr.send(file);
+    } catch (err) {
+      fail(Object.assign(new Error(err?.message || '云端直传失败，请点击重试'), { status: 0 }));
+    }
+  });
+}
+
+async function commitPresignedUploadMessage(
+  roomToken,
+  { uploadId, caption = '', isAdmin = false, replyToId = 0, signal = null } = {}
+) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+  const payload = {
+    content: String(caption || ''),
+    as_staff: Boolean(isAdmin),
+    upload_id: uploadId
+  };
+  if (replyToId > 0) {
+    payload.reply_to_id = replyToId;
+  }
+
+  let res;
+  try {
+    res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/messages`, {
+      method: 'POST',
+      signal: signal || undefined,
+      body: payload
+    });
+  } catch (err) {
+    if (isAbortLikeError(err, signal)) {
+      throw createAbortError();
+    }
+    throw Object.assign(new Error('确认发送附件失败，请点击重试'), { status: 0 });
+  }
+
+  if (res.status === 401) {
+    throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+  }
+  if (!res.ok) {
+    throw Object.assign(new Error(res.data?.error || res.data?.message || '确认发送附件失败，请点击重试'), {
+      status: res.status
+    });
+  }
+  return res.data?.message || res.data;
+}
+
+export async function uploadAttachmentMessage(
+  roomToken,
+  file,
+  {
+    caption = '',
+    isAdmin = false,
+    replyToId = 0,
+    maxBytes = DEFAULT_MAX_UPLOAD_BYTES,
+    directUpload = false,
+    onProgress = null,
+    signal = null,
+    timeoutMs = UPLOAD_TIMEOUT_MS
+  } = {}
+) {
+  if (directUpload === true) {
+    const presign = await requestPresignedUpload(roomToken, file, { maxBytes, signal });
+    if (presign.fallbackToMultipart) {
+      return uploadAttachmentMultipart(roomToken, file, {
+        caption,
+        isAdmin,
+        replyToId,
+        maxBytes,
+        onProgress,
+        signal,
+        timeoutMs
+      });
+    }
+
+    await putFileToPresignedUrl(file, {
+      uploadUrl: presign.uploadUrl,
+      method: presign.method,
+      headers: presign.headers,
+      onProgress,
+      signal,
+      timeoutMs
+    });
+
+    const fileSize = Math.max(0, Number(file?.size) || 0);
+    onProgress?.(computeUploadProgress(fileSize, fileSize, 'processing'));
+
+    return commitPresignedUploadMessage(roomToken, {
+      uploadId: presign.uploadId,
+      caption,
+      isAdmin,
+      replyToId,
+      signal
+    });
+  }
+
+  return uploadAttachmentMultipart(roomToken, file, {
+    caption,
+    isAdmin,
+    replyToId,
+    maxBytes,
+    onProgress,
+    signal,
+    timeoutMs
   });
 }
 

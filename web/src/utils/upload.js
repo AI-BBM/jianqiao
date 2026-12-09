@@ -144,6 +144,28 @@ export function formatUploadStatusText(item) {
   return `上传中 ${pct}% · ${formatFileBytes(loaded)} / ${formatFileBytes(total)}`;
 }
 
+export function normalizeUploadContentType(fileOrType) {
+  const raw =
+    typeof fileOrType === 'string'
+      ? fileOrType
+      : typeof fileOrType === 'object' && fileOrType !== null
+        ? fileOrType.type
+        : '';
+  const clean = String(raw || '').trim();
+  return clean || 'application/octet-stream';
+}
+
+export function isSafePresignedUploadUrl(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  if (!str) return false;
+  try {
+    const parsed = new URL(str);
+    return parsed.protocol === 'https:' && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function isImageUploadFile(file) {
   if (!file) return false;
   const mime = String(file.type || '').toLowerCase();
