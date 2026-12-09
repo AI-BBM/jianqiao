@@ -11,12 +11,16 @@ import {
 import {
   buildChoiceStorageKey,
   formatChoiceDraftBanner,
-  formatChoiceReplyText,
-  hasActiveChoiceSelection,
+  formatMultiChoiceReplyText,
+  getDraftSelectionFromDraft,
+  getOrderedChoiceDraftEntries,
+  hasPendingChoiceDraftEntries,
   inferChoiceAnswerFromMessages,
   loadStoredChoiceAnswer,
   parseMessageChoiceSegments,
-  saveStoredChoiceAnswer
+  removeCardFromChoiceDraft,
+  saveStoredChoiceAnswer,
+  updateChoiceDraft
 } from '../utils/choice.js';
 import { renderSafeMarkdown, stripMarkdownToPreview } from '../utils/markdown.js';
 import {
@@ -166,9 +170,7 @@ const roomTitle = computed(() => (props.room ? getRoomDisplayName(props.room) : 
 const roomMemberCount = computed(() => extractRoomMemberCounts(props.room).memberCount);
 const roomTitleWithCount = computed(() => formatRoomTitleWithCount(roomTitle.value, roomMemberCount.value));
 const roomBotName = computed(() => String(props.room?.bot_name || '').trim() || '项目助手');
-const hasPendingChoiceDraft = computed(
-  () => Boolean(activeChoiceDraft.value && hasActiveChoiceSelection(activeChoiceDraft.value.selection))
-);
+const hasPendingChoiceDraft = computed(() => hasPendingChoiceDraftEntries(activeChoiceDraft.value));
 const choiceDraftBannerText = computed(() =>
   hasPendingChoiceDraft.value ? formatChoiceDraftBanner(activeChoiceDraft.value) : ''
 );
@@ -387,6 +389,18 @@ function getChoiceBlockCount(msg) {
   return count;
 }
 
+function messageHasDuplicateChoiceTitles(msg) {
+  if (!msg) return false;
+  const seen = new Set();
+  for (const seg of getMessageSegments(msg)) {
+    if (seg.type !== 'choice') continue;
+    const title = String(seg.choice?.title || '').trim();
+    if (seen.has(title)) return true;
+    seen.add(title);
+  }
+  return false;
+}
+
 function getSafeStorage() {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null;
@@ -400,12 +414,7 @@ function makeCardKey(msgId, blockIndex) {
 }
 
 function getDraftSelectionForCard(msgId, blockIndex) {
-  const cur = activeChoiceDraft.value;
-  if (!cur) return null;
-  if (Number(cur.msgId || 0) === Number(msgId || 0) && Number(cur.blockIndex || 0) === Number(blockIndex || 0)) {
-    return cur.selection;
-  }
-  return null;
+  return getDraftSelectionFromDraft(activeChoiceDraft.value, msgId, blockIndex);
 }
 
 function getAnsweredSelectionForCard(msg, seg) {
@@ -415,7 +424,7 @@ function getAnsweredSelectionForCard(msg, seg) {
   const storageKey = buildChoiceStorageKey(roomToken, msgId, blockIndex);
   const blockCount = getChoiceBlockCount(msg);
 
-  const inferred = inferChoiceAnswerFromMessages(props.messages, msgId, seg.choice, { blockCount });
+  const inferred = inferChoiceAnswerFromMessages(props.messages, msgId, seg.choice, { blockCount, blockIndex });
   const localSubmitted = storageKey ? submittedChoiceAnswers.value[storageKey] || null : null;
 
   if (inferred && (!localSubmitted || inferred.replyMsgId >= (localSubmitted.replyMsgId || 0))) {
@@ -436,27 +445,40 @@ function isCardReEditing(msgId, blockIndex) {
 
 function handleChoiceDraftUpdate(payload) {
   if (!payload || props.sending) return;
-  if (!payload.selection || !hasActiveChoiceSelection(payload.selection)) {
-    const cur = activeChoiceDraft.value;
-    if (
-      cur &&
-      Number(cur.msgId || 0) === Number(payload.msgId || 0) &&
-      Number(cur.blockIndex || 0) === Number(payload.blockIndex || 0)
-    ) {
-      activeChoiceDraft.value = null;
-    }
-    return;
-  }
+  const targetMsgId = Number(payload.msgId || 0);
+  const prevMsgId = Number(activeChoiceDraft.value?.msgId || 0);
+  const sourceMsg = props.messages.find((m) => Number(m?.id || 0) === targetMsgId);
+  const totalCards = sourceMsg ? getChoiceBlockCount(sourceMsg) : 0;
 
-  activeChoiceDraft.value = {
+  const nextDraft = updateChoiceDraft(activeChoiceDraft.value, {
     roomToken: props.room?.token || '',
-    msgId: payload.msgId || 0,
+    msgId: targetMsgId,
     blockIndex: payload.blockIndex || 0,
     choice: payload.choice,
-    selection: payload.selection
-  };
-  quoteMsg.value = null;
-  attachPanelOpen.value = false;
+    selection: payload.selection,
+    totalCards
+  });
+
+  if (prevMsgId && nextDraft && Number(nextDraft.msgId || 0) !== prevMsgId && reEditingChoiceKeys.value.size > 0) {
+    const oldPrefix = `${props.room?.token || ''}:${prevMsgId}:`;
+    let changed = false;
+    const nextReEditing = new Set(reEditingChoiceKeys.value);
+    for (const k of nextReEditing) {
+      if (k.startsWith(oldPrefix)) {
+        nextReEditing.delete(k);
+        changed = true;
+      }
+    }
+    if (changed) {
+      reEditingChoiceKeys.value = nextReEditing;
+    }
+  }
+
+  activeChoiceDraft.value = nextDraft;
+  if (hasPendingChoiceDraftEntries(nextDraft)) {
+    quoteMsg.value = null;
+    attachPanelOpen.value = false;
+  }
 }
 
 function startCardReselect(msgId, blockIndex) {
@@ -464,12 +486,16 @@ function startCardReselect(msgId, blockIndex) {
   const key = makeCardKey(msgId, blockIndex);
   const next = new Set(reEditingChoiceKeys.value);
   next.add(key);
-  reEditingChoiceKeys.value = next;
-  // Clear any active draft on a different card
+
+  // Only clear active draft if it belongs to a different message; preserve other cards in the same message
   const cur = activeChoiceDraft.value;
-  if (cur && (Number(cur.msgId || 0) !== Number(msgId || 0) || Number(cur.blockIndex || 0) !== Number(blockIndex || 0))) {
+  if (cur && Number(cur.msgId || 0) !== Number(msgId || 0)) {
+    for (const entry of getOrderedChoiceDraftEntries(cur)) {
+      next.delete(makeCardKey(cur.msgId, entry.blockIndex));
+    }
     activeChoiceDraft.value = null;
   }
+  reEditingChoiceKeys.value = next;
 }
 
 function cancelCardReselect(msgId, blockIndex) {
@@ -479,19 +505,22 @@ function cancelCardReselect(msgId, blockIndex) {
     next.delete(key);
     reEditingChoiceKeys.value = next;
   }
-  const cur = activeChoiceDraft.value;
-  if (cur && Number(cur.msgId || 0) === Number(msgId || 0) && Number(cur.blockIndex || 0) === Number(blockIndex || 0)) {
-    activeChoiceDraft.value = null;
-  }
+  activeChoiceDraft.value = removeCardFromChoiceDraft(activeChoiceDraft.value, msgId, blockIndex);
 }
 
 function clearActiveChoiceDraft() {
   const cur = activeChoiceDraft.value;
-  if (cur) {
-    const key = makeCardKey(cur.msgId, cur.blockIndex);
-    if (reEditingChoiceKeys.value.has(key)) {
-      const next = new Set(reEditingChoiceKeys.value);
-      next.delete(key);
+  if (cur && reEditingChoiceKeys.value.size > 0) {
+    const prefix = `${props.room?.token || ''}:${cur.msgId || 0}:`;
+    let changed = false;
+    const next = new Set(reEditingChoiceKeys.value);
+    for (const k of next) {
+      if (k.startsWith(prefix)) {
+        next.delete(k);
+        changed = true;
+      }
+    }
+    if (changed) {
       reEditingChoiceKeys.value = next;
     }
   }
@@ -636,16 +665,22 @@ function submitDraft() {
   }
 
   if (choiceDraft) {
-    const content = formatChoiceReplyText(choiceDraft.choice, choiceDraft.selection, text);
+    const entries = getOrderedChoiceDraftEntries(choiceDraft);
+    const sourceMsg = props.messages.find((m) => Number(m?.id || 0) === Number(choiceDraft.msgId || 0));
+    const forceIndexTag = messageHasDuplicateChoiceTitles(sourceMsg);
+    const content = formatMultiChoiceReplyText(entries, text, { forceIndexTag });
     if (!content) return;
+
     const replyId = Number(choiceDraft.msgId || 0) || quoteMsg.value?.id || 0;
     const roomToken = props.room?.token || choiceDraft.roomToken || '';
-    const storageKey = buildChoiceStorageKey(roomToken, choiceDraft.msgId, choiceDraft.blockIndex);
-    const cardKey = makeCardKey(choiceDraft.msgId, choiceDraft.blockIndex);
-    const committedSelection = {
-      selectedIds: [...(choiceDraft.selection.selectedIds || [])],
-      selectedNone: Boolean(choiceDraft.selection.selectedNone)
-    };
+    const committedItems = entries.map((entry) => ({
+      storageKey: buildChoiceStorageKey(roomToken, choiceDraft.msgId, entry.blockIndex),
+      cardKey: makeCardKey(choiceDraft.msgId, entry.blockIndex),
+      selection: {
+        selectedIds: [...(entry.selection.selectedIds || [])],
+        selectedNone: Boolean(entry.selection.selectedNone)
+      }
+    }));
 
     attachPanelOpen.value = false;
     activeMention.value = null;
@@ -654,20 +689,29 @@ function submitDraft() {
       content,
       replyToId: replyId,
       onSuccess: (sent) => {
-        if (storageKey) {
-          saveStoredChoiceAnswer(getSafeStorage(), storageKey, committedSelection);
-          submittedChoiceAnswers.value = {
-            ...submittedChoiceAnswers.value,
-            [storageKey]: {
-              ...committedSelection,
-              replyMsgId: Number(sent?.id || 0)
-            }
-          };
+        const storage = getSafeStorage();
+        const nextSubmitted = { ...submittedChoiceAnswers.value };
+        const nextReEditing = new Set(reEditingChoiceKeys.value);
+        let reEditingChanged = false;
+        const replyMsgId = Number(sent?.id || 0);
+
+        for (const item of committedItems) {
+          if (item.storageKey) {
+            saveStoredChoiceAnswer(storage, item.storageKey, item.selection);
+            nextSubmitted[item.storageKey] = {
+              ...item.selection,
+              replyMsgId
+            };
+          }
+          if (nextReEditing.has(item.cardKey)) {
+            nextReEditing.delete(item.cardKey);
+            reEditingChanged = true;
+          }
         }
-        if (reEditingChoiceKeys.value.has(cardKey)) {
-          const next = new Set(reEditingChoiceKeys.value);
-          next.delete(cardKey);
-          reEditingChoiceKeys.value = next;
+
+        submittedChoiceAnswers.value = nextSubmitted;
+        if (reEditingChanged) {
+          reEditingChoiceKeys.value = nextReEditing;
         }
         activeChoiceDraft.value = null;
         draft.value = '';
