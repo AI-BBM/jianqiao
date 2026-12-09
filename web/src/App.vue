@@ -3,18 +3,31 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ChatShellApp from './components/ChatShellApp.vue';
 import OfficialLandingPage from './components/OfficialLandingPage.vue';
+import VideoPlayerWindow from './components/VideoPlayerWindow.vue';
 import { APP_PAGE_TITLE, LANDING_PAGE_TITLE } from './utils/landing.js';
 import { resolveTheme, THEME_STORAGE_KEY } from './utils/navigation.js';
+import { parseStandaloneVideoRoute } from './utils/videoPlayer.js';
 
 const route = useRoute();
 const router = useRouter();
 
-const isLandingRoute = computed(() => route.name === 'home');
+const standaloneVideoParams = computed(() => parseStandaloneVideoRoute(route));
+const isLandingRoute = computed(() => !standaloneVideoParams.value && route.name === 'home');
 const themePreference = ref('system');
 const effectiveTheme = ref('light');
 let darkMediaQuery = null;
 
 function syncDocumentChrome() {
+  const standaloneVideo = standaloneVideoParams.value;
+  if (standaloneVideo) {
+    document.documentElement.dataset.page = 'video-player';
+    document.title = `${standaloneVideo.fileName} - 舰桥视频播放`;
+    const meta = document.getElementById('themeColorMeta');
+    if (meta) {
+      meta.setAttribute('content', '#0b0e14');
+    }
+    return;
+  }
   const isLanding = isLandingRoute.value;
   document.documentElement.dataset.page = isLanding ? 'landing' : 'app';
   document.title = isLanding ? LANDING_PAGE_TITLE : APP_PAGE_TITLE;
@@ -53,7 +66,7 @@ function handleOpenWebApp() {
   router.push('/app').catch(() => {});
 }
 
-watch(isLandingRoute, () => {
+watch([isLandingRoute, standaloneVideoParams], () => {
   syncDocumentChrome();
 });
 
@@ -78,8 +91,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <VideoPlayerWindow
+    v-if="standaloneVideoParams"
+    mode="standalone"
+    :src="standaloneVideoParams.src"
+    :download-url="standaloneVideoParams.downloadUrl"
+    :room-token="standaloneVideoParams.roomToken"
+    :attachment-id="standaloneVideoParams.attachmentId"
+    :file-name="standaloneVideoParams.fileName"
+  />
   <OfficialLandingPage
-    v-if="isLandingRoute"
+    v-else-if="isLandingRoute"
     :theme-preference="themePreference"
     :effective-theme="effectiveTheme"
     @select-theme="(pref) => applyThemePreference(pref, true)"

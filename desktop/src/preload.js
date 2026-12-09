@@ -7,7 +7,7 @@ function readArgValue(prefix, fallback = '') {
   return arg ? arg.slice(prefix.length) : fallback;
 }
 
-const appVersion = readArgValue('--jianqiao-version=', '2.5.14');
+const appVersion = readArgValue('--jianqiao-version=', '2.5.20');
 const SAFE_CACHE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
 function isSafeCacheId(raw) {
@@ -37,6 +37,15 @@ contextBridge.exposeInMainWorld('jianqiaoDesktop', Object.freeze({
       fileName: String(fileName || '').trim(),
       mode: mode === 'preview' ? 'preview' : 'download'
     }),
+  openVideoPlayer: ({ roomToken, attachmentId, fileName = '' } = {}) =>
+    ipcRenderer.invoke('jianqiao:open-video-player', {
+      roomToken: String(roomToken || '').trim(),
+      attachmentId: String(attachmentId || '').trim(),
+      fileName: String(fileName || '').trim()
+    }),
+  setVideoWindowAlwaysOnTop: (flag) =>
+    ipcRenderer.invoke('jianqiao:set-video-always-on-top', Boolean(flag)),
+  closeVideoPlayerWindow: () => ipcRenderer.invoke('jianqiao:close-video-player'),
   notifyIncoming: (payload) => {
     if (payload && typeof payload === 'object') {
       ipcRenderer.send('jianqiao:notify-incoming', {

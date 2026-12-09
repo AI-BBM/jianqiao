@@ -55,9 +55,11 @@ import {
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
 import { OFFLINE_SEND_TIP } from '../utils/offline.js';
 import { formatFileBytes, formatUploadStatusText } from '../utils/upload.js';
+import { formatVideoDuration, openVideoWithDesktopFallback } from '../utils/videoPlayer.js';
 import ChoiceCard from './ChoiceCard.vue';
 import ImageLightbox from './ImageLightbox.vue';
 import SystemNoticeItem from './SystemNoticeItem.vue';
+import VideoPlayerWindow from './VideoPlayerWindow.vue';
 
 const props = defineProps({
   auth: { type: Object, required: true },
@@ -143,6 +145,9 @@ const scrollState = ref(scrollCtrl.getState());
 const pinnedToBottom = computed(() => scrollState.value.pinnedToBottom);
 const expandedNoticeKeys = ref(new Set());
 const lightboxState = ref(null);
+const videoPlayerState = ref(null);
+const videoDurationMap = ref({});
+const failedVideoThumbKeys = ref(new Set());
 const failedCachedImageKeys = ref(new Set());
 const cachedFileStatusMap = ref({});
 const busyFileActionMap = ref({});
@@ -262,6 +267,73 @@ function isVideoAttachment(msg) {
   const mime = String(msg.attachment_mime || '').toLowerCase();
   const name = String(msg.attachment_name || '').toLowerCase();
   return mime.startsWith('video/') || msg.msg_type === 'video' || /\.(mp4|webm|mov|m4v)$/i.test(name);
+}
+
+function getVideoThumbKey(msg) {
+  return makeAttachmentKey(props.room?.token, msg?.attachment_id);
+}
+
+function getVideoDurationLabel(msg) {
+  const key = getVideoThumbKey(msg);
+  return key ? videoDurationMap.value[key] || '' : '';
+}
+
+function isVideoThumbFailed(msg) {
+  const key = getVideoThumbKey(msg);
+  return key ? failedVideoThumbKeys.value.has(key) : false;
+}
+
+function onVideoThumbLoaded(msg, ev) {
+  const key = getVideoThumbKey(msg);
+  const formatted = formatVideoDuration(ev?.target?.duration);
+  if (key && formatted && videoDurationMap.value[key] !== formatted) {
+    videoDurationMap.value = { ...videoDurationMap.value, [key]: formatted };
+  }
+  onImageLoaded();
+}
+
+function onVideoThumbError(msg) {
+  const key = getVideoThumbKey(msg);
+  if (!key || failedVideoThumbKeys.value.has(key)) return;
+  const next = new Set(failedVideoThumbKeys.value);
+  next.add(key);
+  failedVideoThumbKeys.value = next;
+}
+
+async function handleVideoCardClick(msg) {
+  const roomToken = String(props.room?.token || '').trim();
+  const attachmentId = String(msg?.attachment_id || '').trim();
+  if (!roomToken || !attachmentId) return;
+  const fileName = msg?.attachment_name || '视频播放';
+  await openVideoWithDesktopFallback({
+    roomToken,
+    attachmentId,
+    fileName,
+    onOpenWebFloating: () => {
+      videoPlayerState.value = {
+        messageId: Number(msg?.id || 0),
+        roomToken,
+        attachmentId,
+        src: attachmentSrc(msg, false),
+        downloadUrl: attachmentSrc(msg, true),
+        fileName,
+        fileSizeText: formatFileSize(msg?.attachment_size) || ''
+      };
+    }
+  });
+}
+
+function handleMessageDeleted(roomToken, messageId) {
+  const tok = String(roomToken || '').trim();
+  const targetId = Number(messageId || 0);
+  if (!tok || targetId <= 0) return;
+  if (
+    videoPlayerState.value &&
+    videoPlayerState.value.roomToken === tok &&
+    Number(videoPlayerState.value.messageId || 0) === targetId
+  ) {
+    videoPlayerState.value = null;
+  }
 }
 
 function attachmentSrc(msg, download = false) {
@@ -1426,7 +1498,7 @@ function hasDraftText() {
 }
 
 function hasOpenLightbox() {
-  return Boolean(lightboxState.value);
+  return Boolean(lightboxState.value || videoPlayerState.value);
 }
 
 defineExpose({
@@ -1435,7 +1507,8 @@ defineExpose({
   resetScrollForRoom,
   focusInput,
   hasDraftText,
-  hasOpenLightbox
+  hasOpenLightbox,
+  handleMessageDeleted
 });
 </script>
 
@@ -1773,13 +1846,40 @@ defineExpose({
                     "
                   />
 
-                  <video
+                  <button
                     v-else-if="isVideoAttachment(msg)"
-                    :src="attachmentSrc(msg, false)"
-                    class="msg-video"
-                    controls
-                    preload="metadata"
-                  />
+                    type="button"
+                    class="msg-video-card"
+                    title="点击在独立窗口播放"
+                    :aria-label="`播放视频 ${msg.attachment_name || '视频'}`"
+                    @click="handleVideoCardClick(msg)"
+                  >
+                    <video
+                      v-if="!isVideoThumbFailed(msg)"
+                      :src="attachmentSrc(msg, false)"
+                      class="msg-video-thumb"
+                      preload="metadata"
+                      muted
+                      playsinline
+                      tabindex="-1"
+                      @loadedmetadata="onVideoThumbLoaded(msg, $event)"
+                      @error="onVideoThumbError(msg)"
+                    />
+                    <div v-else class="msg-video-fallback" aria-hidden="true">
+                      <span class="msg-video-fallback-label">视频预览</span>
+                    </div>
+                    <span class="msg-video-play-btn" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor">
+                        <path d="M8 5.14v13.72a1 1 0 0 0 1.53.85l10.86-6.86a1 1 0 0 0 0-1.7L9.53 4.29A1 1 0 0 0 8 5.14z" />
+                      </svg>
+                    </span>
+                    <div class="msg-video-meta-bar">
+                      <span class="msg-video-name">{{ msg.attachment_name || '视频文件' }}</span>
+                      <span v-if="getVideoDurationLabel(msg) || formatFileSize(msg.attachment_size)" class="msg-video-badge">
+                        {{ getVideoDurationLabel(msg) || formatFileSize(msg.attachment_size) }}
+                      </span>
+                    </div>
+                  </button>
 
                   <div v-else class="msg-file-card-rich">
                     <div class="file-card-head">
@@ -2135,6 +2235,18 @@ defineExpose({
         :download-url="lightboxState.downloadUrl"
         :file-name="lightboxState.fileName"
         @close="lightboxState = null"
+      />
+
+      <VideoPlayerWindow
+        v-if="videoPlayerState"
+        mode="floating"
+        :src="videoPlayerState.src"
+        :download-url="videoPlayerState.downloadUrl"
+        :room-token="videoPlayerState.roomToken"
+        :attachment-id="videoPlayerState.attachmentId"
+        :file-name="videoPlayerState.fileName"
+        :file-size-text="videoPlayerState.fileSizeText"
+        @close="videoPlayerState = null"
       />
     </template>
   </section>
