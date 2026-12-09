@@ -1334,6 +1334,8 @@ defineExpose({
       </div>
     </header>
 
+    <slot name="top-banner" />
+
     <!-- Desktop empty room selection state -->
     <div v-if="!room" id="desktopEmptyChat" class="desktop-empty-chat">
       <div class="desktop-empty-mark">舰桥</div>

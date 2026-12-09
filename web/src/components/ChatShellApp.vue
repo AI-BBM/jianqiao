@@ -26,6 +26,11 @@ import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
 import { resolveDesktopWindowMode } from '../utils/clipboard.js';
 import { formatUpdateCheckFeedback, shouldShowUpdateBanner } from '../utils/desktopUpdate.js';
+import {
+  detectClientInstallGuide,
+  dismissInstallGuide,
+  isInstallGuideDismissed
+} from '../utils/installGuide.js';
 import { dispatchIncomingNotification, isDesktopClient } from '../utils/notifications.js';
 import { stripMarkdownToPreview } from '../utils/markdown.js';
 import {
@@ -141,8 +146,15 @@ const workspaceRef = ref(null);
 const toastText = ref('');
 const desktopUpdateState = ref(null);
 const dismissedUpdateVersion = ref('');
+const clientInstallGuide = ref(detectClientInstallGuide());
+const installGuideDismissed = ref(
+  clientInstallGuide.value ? isInstallGuideDismissed(clientInstallGuide.value.kind) : true
+);
 const showDesktopUpdateBanner = computed(() =>
   shouldShowUpdateBanner(desktopUpdateState.value, dismissedUpdateVersion.value)
+);
+const showClientInstallGuide = computed(() =>
+  Boolean(auth.value.authenticated && clientInstallGuide.value && !installGuideDismissed.value)
 );
 let toastTimer = null;
 let presenceRefreshTimer = null;
@@ -449,6 +461,13 @@ function handleDismissUpdateBanner() {
   } else if (desktopUpdateState.value?.status === 'error') {
     desktopUpdateState.value = { ...desktopUpdateState.value, manual: false };
   }
+}
+
+function handleDismissInstallGuide() {
+  if (clientInstallGuide.value?.kind) {
+    dismissInstallGuide(clientInstallGuide.value.kind);
+  }
+  installGuideDismissed.value = true;
 }
 
 function clearDesktopIncomingAlert() {
@@ -1350,7 +1369,39 @@ onBeforeUnmount(() => {
       @remove-room="handleRemoveRoom"
       @open-join-modal="joinModalOpen = true"
       @open-settings="handleOpenSettings('desktop')"
-    />
+    >
+      <template #mobile-top-banner>
+        <div
+          v-if="!isDesktop && navState.view === 'list' && showClientInstallGuide"
+          id="clientInstallGuideMobileBanner"
+          class="install-guide-banner"
+          role="region"
+          aria-label="客户端安装推荐"
+        >
+          <div class="install-guide-main">
+            <span class="install-guide-badge">{{ clientInstallGuide.badge }}</span>
+            <span class="install-guide-text">{{ clientInstallGuide.text }}</span>
+          </div>
+          <div class="install-guide-actions">
+            <a
+              :href="clientInstallGuide.downloadUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="install-guide-cta"
+            >
+              {{ clientInstallGuide.ctaLabel }}
+            </a>
+            <button
+              type="button"
+              class="install-guide-dismiss"
+              @click="handleDismissInstallGuide"
+            >
+              暂不需要
+            </button>
+          </div>
+        </div>
+      </template>
+    </RoomSidebar>
 
     <!-- Desktop draggable divider between session list and workspace/settings -->
     <div
@@ -1391,7 +1442,41 @@ onBeforeUnmount(() => {
       @open-settings="handleOpenSettings(isDesktop ? 'desktop' : 'chat')"
       @open-room-info="handleOpenRoomInfo"
       @notify="showToast"
-    />
+    >
+      <template #top-banner>
+        <div
+          v-if="(isDesktop || navState.view === 'chat') && showClientInstallGuide"
+          id="clientInstallGuideBanner"
+          class="install-guide-banner"
+          role="region"
+          aria-label="客户端安装推荐"
+        >
+          <div class="install-guide-main">
+            <span class="install-guide-badge">{{ clientInstallGuide.badge }}</span>
+            <span class="install-guide-text">{{ clientInstallGuide.text }}</span>
+          </div>
+          <div class="install-guide-actions">
+            <a
+              id="clientInstallGuideCta"
+              :href="clientInstallGuide.downloadUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="install-guide-cta"
+            >
+              {{ clientInstallGuide.ctaLabel }}
+            </a>
+            <button
+              id="clientInstallGuideDismissBtn"
+              type="button"
+              class="install-guide-dismiss"
+              @click="handleDismissInstallGuide"
+            >
+              暂不需要
+            </button>
+          </div>
+        </div>
+      </template>
+    </ChatWorkspace>
 
     <!-- Page 3: Independent WeChat-style Settings Page -->
     <SettingsView
