@@ -162,4 +162,60 @@ class RoomListSortHelperTest {
         val fallbackUnpin = RoomListSortHelper.buildPinConfirmDialogSpec(null, true)
         assertEquals("确定取消「该会话」的置顶吗？", fallbackUnpin.message)
     }
+
+    @Test
+    fun systemNotice_neverIncrementsUnreadAndPreservesRealUnreadPreview() {
+        val sysByType = Models.ChatMessage().apply {
+            id = 601L
+            msgType = "system"
+            senderRole = "system"
+            senderName = "系统通知"
+            content = "构建已完成"
+            createdAt = "2026-12-09T08:00:00Z"
+        }
+        val sysByRoleOnly = Models.ChatMessage().apply {
+            id = 602L
+            msgType = "text"
+            senderRole = "SYSTEM"
+            senderName = "系统通知"
+            content = "任务流转通知"
+            createdAt = "2026-12-09T08:01:00Z"
+        }
+        val normalCustomer = Models.ChatMessage().apply {
+            id = 603L
+            msgType = "text"
+            senderRole = "customer"
+            senderName = "王总"
+            content = "请问进度如何"
+            createdAt = "2026-12-09T08:02:00Z"
+        }
+
+        // System notices MUST NOT increment unread count
+        assertFalse(RoomListSortHelper.shouldIncrementUnreadForMessage(false, false, false, sysByType))
+        assertFalse(RoomListSortHelper.shouldIncrementUnreadForMessage(false, false, false, sysByRoleOnly))
+
+        // Normal messages increment unread when not viewing, not self, and not already read
+        assertTrue(RoomListSortHelper.shouldIncrementUnreadForMessage(false, false, false, normalCustomer))
+        assertFalse(RoomListSortHelper.shouldIncrementUnreadForMessage(true, false, false, normalCustomer))
+        assertFalse(RoomListSortHelper.shouldIncrementUnreadForMessage(false, true, false, normalCustomer))
+        assertFalse(RoomListSortHelper.shouldIncrementUnreadForMessage(false, false, true, normalCustomer))
+
+        // Room with existing real unread count preserves its real unread preview on silent system notice
+        val roomWithUnread = makeRoom("A", "项目 Alpha", "2026-12-09T07:50:00Z", unread = 2).apply {
+            lastPreview = "王总的重要提问"
+            lastSenderName = "王总"
+            lastSenderRole = "customer"
+        }
+        RoomListSortHelper.applyMessageUpdate(roomWithUnread, sysByType, 1765267200000L)
+        assertEquals(2, roomWithUnread.unreadCount)
+        assertEquals("王总的重要提问", roomWithUnread.lastPreview)
+        assertEquals("王总", roomWithUnread.lastSenderName)
+        assertEquals(601L, roomWithUnread.lastMessageId)
+
+        // Room with 0 unread stays 0 unread when receiving a system notice
+        val idleRoom = makeRoom("C", "需求 Gamma", "2026-12-09T07:00:00Z", unread = 0)
+        RoomListSortHelper.applyMessageUpdate(idleRoom, sysByType, 1765267200000L)
+        assertEquals(0, idleRoom.unreadCount)
+        assertEquals(601L, idleRoom.lastMessageId)
+    }
 }

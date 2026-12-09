@@ -1,5 +1,6 @@
 import { stripMarkdownToPreview } from './markdown.js';
 import { mentionsCurrentUser } from './mentions.js';
+import { isSystemNotice } from './systemNotice.js';
 
 export const PINNED_STORAGE_KEY = 'jianqiao_pinned_rooms_v1';
 
@@ -131,6 +132,7 @@ export function formatRoomPreview(room) {
 
 export function hasUnreadSelfMention(room, selfMentionNames = []) {
   if (!room || Number(room.unread_count || 0) <= 0) return false;
+  if (isSystemNotice({ sender_role: room.last_sender_role, msg_type: room.last_msg_type })) return false;
   const raw = String(room.last_preview || room.last_message_preview || '');
   return mentionsCurrentUser(raw, selfMentionNames);
 }
@@ -233,7 +235,15 @@ export function applyMessageToRoomList(
   if (idx < 0) return rooms;
 
   const cur = rooms[idx];
-  const nextUnread = isViewingActive || isSelfSent ? 0 : Number(cur.unread_count || 0) + 1;
+  const systemNotice = isSystemNotice(msg);
+  const curUnread = Number(cur.unread_count || 0);
+  const nextUnread =
+    isViewingActive || isSelfSent
+      ? 0
+      : systemNotice
+        ? curUnread
+        : curUnread + 1;
+  const preserveUnreadPreview = systemNotice && !isViewingActive && curUnread > 0;
   const preview =
     String(msg.content || '').trim() ||
     (msg.attachment_name ? `[附件] ${msg.attachment_name}` : cur.last_preview || '');
@@ -241,11 +251,11 @@ export function applyMessageToRoomList(
 
   const updated = {
     ...cur,
-    last_preview: preview,
-    last_sender_name: msg.sender_name || cur.last_sender_name,
-    last_sender_role: msg.sender_role || cur.last_sender_role,
-    last_message_at: timestamp,
-    updated_at: timestamp,
+    last_preview: preserveUnreadPreview ? cur.last_preview : preview,
+    last_sender_name: preserveUnreadPreview ? cur.last_sender_name : msg.sender_name || cur.last_sender_name,
+    last_sender_role: preserveUnreadPreview ? cur.last_sender_role : msg.sender_role || cur.last_sender_role,
+    last_message_at: preserveUnreadPreview ? cur.last_message_at : timestamp,
+    updated_at: preserveUnreadPreview ? cur.updated_at : timestamp,
     last_message_id: Math.max(Number(cur.last_message_id || 0), Number(msg.id || 0)),
     unread_count: nextUnread
   };

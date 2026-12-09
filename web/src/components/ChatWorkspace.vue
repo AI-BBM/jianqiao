@@ -1299,11 +1299,13 @@ watch(
     if (next.count > prev.count && next.lastKey !== prev.lastKey) {
       const addedCount = next.count - prev.count;
       const ownMsg = isMineMessage(next.lastMsg);
+      const silentNotice = addedCount === 1 && isSystemNotice(next.lastMsg);
       const { shouldScroll } = scrollCtrl.beforeAppendMessage({ isOwnMessage: ownMsg });
       const res = scrollCtrl.afterAppendMessage({
         shouldScroll,
         isOwnMessage: ownMsg,
-        count: addedCount
+        count: addedCount,
+        silent: silentNotice
       });
       scrollState.value = res.state;
       if (res.shouldScroll) {
