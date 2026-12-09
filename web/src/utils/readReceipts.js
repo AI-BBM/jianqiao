@@ -38,6 +38,11 @@ export function isAiSenderMessage(message) {
   return role === 'ai' || role === 'assistant' || role === 'bot';
 }
 
+export function isAdminOnlyMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+  return String(message.visibility || '').trim().toLowerCase() === 'admin_only';
+}
+
 export function isOfficialOrAiMessage(message) {
   return isOfficialSenderMessage(message) || isAiSenderMessage(message);
 }
@@ -82,6 +87,17 @@ export function shouldShowMessageReadStatus({ isAdmin, message, members, custome
     ? customerMembers.filter((m) => isCustomerMember(m))
     : extractCustomerMembers(members);
   const hasAssistant = Boolean(normalizeAssistantTarget(assistant));
+
+  if (isAdminOnlyMessage(message)) {
+    // External customers cannot see admin_only messages: never count customer unread
+    if (isOfficialSenderMessage(message)) {
+      return hasAssistant;
+    }
+    if (isAiSenderMessage(message)) {
+      return false;
+    }
+    return hasAssistant;
+  }
 
   if (isCustomerSenderMessage(message)) {
     return hasAssistant;
@@ -130,6 +146,15 @@ export function computeMessageReadSummary(message, members, assistant = null) {
       assistantStatus
     };
   };
+
+  // Stealth (admin_only) messages are invisible to external customers:
+  // admin stealth messages track assistant read only; AI stealth replies hide read status
+  if (isAdminOnlyMessage(message)) {
+    if (isAiSenderMessage(message)) {
+      return empty;
+    }
+    return buildAssistantOnlySummary();
+  }
 
   // Plan C:
   // 1) Customer message -> show assistant read/unread

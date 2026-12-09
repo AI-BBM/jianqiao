@@ -181,6 +181,7 @@ export function createOptimisticUploadMessage({
   auth = null,
   asStaff = true,
   replyToId = 0,
+  visibility = 'public',
   previewUrl = '',
   createdAt = new Date().toISOString()
 }) {
@@ -189,6 +190,10 @@ export function createOptimisticUploadMessage({
   const senderName = auth?.isAdmin
     ? String(auth.staffName || '').trim() || '官方客服'
     : String(auth?.nickname || auth?.phoneMasked || '').trim() || '我';
+  const normalizedVisibility =
+    Boolean(auth?.isAdmin) && String(visibility || '').trim().toLowerCase() === 'admin_only'
+      ? 'admin_only'
+      : 'public';
 
   return {
     id: 0,
@@ -207,6 +212,7 @@ export function createOptimisticUploadMessage({
     sender_name: senderName,
     sender_id: auth?.isAdmin ? '' : String(auth?.userId || ''),
     content: '',
+    visibility: normalizedVisibility,
     attachment_id: '',
     attachment_name: String(file?.name || '附件文件'),
     attachment_mime: String(file?.type || ''),

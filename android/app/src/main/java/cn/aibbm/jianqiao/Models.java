@@ -206,6 +206,11 @@ public final class Models {
         public String readAt = "";
     }
 
+    public static final class MessageDeletedEvent {
+        public String roomToken = "";
+        public long messageId = 0L;
+    }
+
     public static final class SmsSendResult {
         public boolean ok;
         public int httpStatus;
@@ -391,6 +396,8 @@ public final class Models {
         public static final int STATE_SENT = 0;
         public static final int STATE_SENDING = 1;
         public static final int STATE_FAILED = 2;
+        public static final String VISIBILITY_PUBLIC = "public";
+        public static final String VISIBILITY_ADMIN_ONLY = "admin_only";
 
         public long id = 0L;
         public String localId = "";
@@ -398,6 +405,7 @@ public final class Models {
         public String roomToken = "";
         public String senderRole = "";
         public String msgType = "";
+        public String visibility = VISIBILITY_PUBLIC;
         public String senderName = "";
         public String senderId = "";
         public String content = "";
@@ -441,6 +449,10 @@ public final class Models {
 
         public boolean isSystemNotice() {
             return SystemNoticeHelper.isSystemNotice(senderRole, msgType);
+        }
+
+        public boolean isAdminOnly() {
+            return visibility != null && VISIBILITY_ADMIN_ONLY.equalsIgnoreCase(visibility.trim());
         }
 
         public boolean isAssistantRole() {
@@ -562,6 +574,8 @@ public final class Models {
         m.roomToken = obj.optString("room_token", fallbackRoomToken != null ? fallbackRoomToken : "");
         m.senderRole = obj.optString("sender_role", "");
         m.msgType = obj.optString("msg_type", "");
+        String rawVisibility = obj.optString("visibility", ChatMessage.VISIBILITY_PUBLIC).trim();
+        m.visibility = rawVisibility.isEmpty() ? ChatMessage.VISIBILITY_PUBLIC : rawVisibility;
         m.senderName = obj.optString("sender_name", "");
         m.senderId = obj.optString("sender_id", "");
         m.content = obj.optString("content", "");

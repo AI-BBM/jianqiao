@@ -290,13 +290,24 @@ export async function fetchRoomMessages(
   };
 }
 
-export async function sendTextMessage(roomToken, { content, isAdmin = false, replyToId = 0, senderName = '' }) {
+function shouldAttachAdminOnlyVisibility(visibility, isAdmin, allowAdminOnly) {
+  const canUseAdminOnly = allowAdminOnly !== undefined ? Boolean(allowAdminOnly) : Boolean(isAdmin);
+  return canUseAdminOnly && String(visibility || '').trim().toLowerCase() === 'admin_only';
+}
+
+export async function sendTextMessage(
+  roomToken,
+  { content, isAdmin = false, allowAdminOnly, replyToId = 0, senderName = '', visibility = 'public' }
+) {
   const payload = {
     content: String(content || ''),
     as_staff: Boolean(isAdmin)
   };
   if (replyToId > 0) payload.reply_to_id = replyToId;
   if (senderName) payload.sender_name = senderName;
+  if (shouldAttachAdminOnlyVisibility(visibility, isAdmin, allowAdminOnly)) {
+    payload.visibility = 'admin_only';
+  }
   const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/messages`, {
     method: 'POST',
     body: payload
@@ -304,6 +315,22 @@ export async function sendTextMessage(roomToken, { content, isAdmin = false, rep
   if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
   if (!res.ok) throw new Error(res.data?.error || '发送消息失败');
   return res.data?.message || res.data;
+}
+
+export async function deleteRoomMessage(roomToken, messageId) {
+  const res = await requestJson(
+    `/api/rooms/${encodeURIComponent(roomToken)}/messages/${encodeURIComponent(String(messageId))}`,
+    {
+      method: 'DELETE'
+    }
+  );
+  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+  if (!res.ok) {
+    throw Object.assign(new Error(res.data?.error || res.data?.message || '删除消息失败'), {
+      status: res.status
+    });
+  }
+  return res.data || { ok: true, room_token: roomToken, message_id: Number(messageId) };
 }
 
 export async function fetchUploadCapabilities() {
@@ -338,7 +365,9 @@ function uploadAttachmentMultipart(
   {
     caption = '',
     isAdmin = false,
+    allowAdminOnly,
     replyToId = 0,
+    visibility = 'public',
     maxBytes = DEFAULT_MAX_UPLOAD_BYTES,
     onProgress = null,
     signal = null,
@@ -356,6 +385,9 @@ function uploadAttachmentMultipart(
     if (caption) fd.append('content', caption);
     fd.append('as_staff', isAdmin ? '1' : '0');
     if (replyToId > 0) fd.append('reply_to_id', String(replyToId));
+    if (shouldAttachAdminOnlyVisibility(visibility, isAdmin, allowAdminOnly)) {
+      fd.append('visibility', 'admin_only');
+    }
 
     const xhr = new XMLHttpRequest();
     const url = `/api/rooms/${encodeURIComponent(roomToken)}/messages`;
@@ -632,7 +664,7 @@ function putFileToPresignedUrl(
 
 async function commitPresignedUploadMessage(
   roomToken,
-  { uploadId, caption = '', isAdmin = false, replyToId = 0, signal = null } = {}
+  { uploadId, caption = '', isAdmin = false, allowAdminOnly, replyToId = 0, visibility = 'public', signal = null } = {}
 ) {
   if (signal?.aborted) {
     throw createAbortError();
@@ -644,6 +676,9 @@ async function commitPresignedUploadMessage(
   };
   if (replyToId > 0) {
     payload.reply_to_id = replyToId;
+  }
+  if (shouldAttachAdminOnlyVisibility(visibility, isAdmin, allowAdminOnly)) {
+    payload.visibility = 'admin_only';
   }
 
   let res;
@@ -677,7 +712,9 @@ export async function uploadAttachmentMessage(
   {
     caption = '',
     isAdmin = false,
+    allowAdminOnly,
     replyToId = 0,
+    visibility = 'public',
     maxBytes = DEFAULT_MAX_UPLOAD_BYTES,
     directUpload = false,
     onProgress = null,
@@ -691,7 +728,9 @@ export async function uploadAttachmentMessage(
       return uploadAttachmentMultipart(roomToken, file, {
         caption,
         isAdmin,
+        allowAdminOnly,
         replyToId,
+        visibility,
         maxBytes,
         onProgress,
         signal,
@@ -715,7 +754,9 @@ export async function uploadAttachmentMessage(
       uploadId: presign.uploadId,
       caption,
       isAdmin,
+      allowAdminOnly,
       replyToId,
+      visibility,
       signal
     });
   }
@@ -723,7 +764,9 @@ export async function uploadAttachmentMessage(
   return uploadAttachmentMultipart(roomToken, file, {
     caption,
     isAdmin,
+    allowAdminOnly,
     replyToId,
+    visibility,
     maxBytes,
     onProgress,
     signal,

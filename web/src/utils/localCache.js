@@ -642,6 +642,35 @@ export function createChatLocalCache({
     };
   }
 
+  async function deleteMessage(accountKey, roomToken, messageId) {
+    const key = String(accountKey || '').trim();
+    const tok = String(roomToken || '').trim();
+    const targetId = Number(messageId || 0);
+    if (!key || !tok || targetId <= 0) return false;
+
+    let removedFromMem = false;
+    const bucket = memoryByAccount.get(key);
+    if (bucket && bucket.messagesByRoom.has(tok)) {
+      const prev = bucket.messagesByRoom.get(tok) || [];
+      const next = prev.filter((m) => Number(m?.id || 0) !== targetId);
+      if (next.length !== prev.length) {
+        removedFromMem = true;
+        bucket.messagesByRoom.set(tok, next);
+      }
+    }
+
+    const db = await openDb();
+    if (!db) return removedFromMem;
+    try {
+      const tx = db.transaction(STORE_MESSAGES, 'readwrite');
+      tx.objectStore(STORE_MESSAGES).delete([key, tok, targetId]);
+      await idbTxToPromise(tx);
+      return true;
+    } catch {
+      return removedFromMem;
+    }
+  }
+
   async function removeRoom(accountKey, roomToken) {
     const key = String(accountKey || '').trim();
     const tok = String(roomToken || '').trim();
@@ -693,6 +722,7 @@ export function createChatLocalCache({
     getOlderMessages,
     upsertMessages,
     appendMessage,
+    deleteMessage,
     syncRoomMessages,
     removeRoom,
     clearMemoryCache

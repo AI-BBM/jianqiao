@@ -53,11 +53,12 @@ public final class ChatView extends LinearLayout {
         void onRefreshClick();
         void onClearCacheClick();
         void onLoadMoreClick(long beforeId);
-        void onSendText(String text, long replyToId);
+        void onSendText(String text, long replyToId, String visibility);
         void onPickAttachment(int pickKind);
         void onOpenAttachment(Models.ChatMessage msg);
         void onFailedMessageClick(Models.ChatMessage msg);
         void onReadReceiptClick(Models.ChatMessage msg);
+        void onDeleteMessage(Models.ChatMessage msg);
     }
 
     private static final class RoundedOutlineProvider extends ViewOutlineProvider {
@@ -214,6 +215,9 @@ public final class ChatView extends LinearLayout {
     private final MentionCandidateAdapter mentionAdapter;
     private final LinearLayout quoteBar;
     private final TextView quotePreviewText;
+    private final LinearLayout stealthBar;
+    private final TextView stealthToggleBtn;
+    private final LinearLayout composerBar;
     private final LinearLayout choiceDraftBar;
     private final TextView choiceDraftText;
     private final MentionAwareEditText inputEdit;
@@ -231,6 +235,8 @@ public final class ChatView extends LinearLayout {
     private ChatMentionHelper.ActiveMentionQuery activeMentionQuery = null;
     private String activeQuotePrefix = "";
     private long activeQuoteMsgId = 0L;
+    private boolean activeQuoteIsAdminOnly = false;
+    private boolean stealthMode = false;
     private ChatChoiceHelper.ActiveChoiceDraft activeChoiceDraft = null;
     private final Set<String> reEditingChoiceKeys = new HashSet<>();
     private final Map<String, ChatChoiceHelper.ChoiceSelection> submittedChoiceAnswers = new HashMap<>();
@@ -515,13 +521,52 @@ public final class ChatView extends LinearLayout {
         clearChoiceBtn.addView(closeChoiceIcon, cciLp);
         choiceDraftBar.addView(clearChoiceBtn, new LayoutParams(UiTheme.dp(ctx, 30), UiTheme.dp(ctx, 26)));
 
+        // Admin-only stealth mode warning banner (hidden by default & auto-reset on room switch)
+        stealthBar = new LinearLayout(ctx);
+        stealthBar.setOrientation(LinearLayout.HORIZONTAL);
+        stealthBar.setGravity(Gravity.CENTER_VERTICAL);
+        stealthBar.setBackgroundColor(theme.night ? Color.parseColor("#3B2308") : Color.parseColor("#FEF3C7"));
+        stealthBar.setPadding(UiTheme.dp(ctx, 12), UiTheme.dp(ctx, 7), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 7));
+        stealthBar.setVisibility(View.GONE);
+        addView(stealthBar, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView stealthHintTv = new TextView(ctx);
+        stealthHintTv.setText("🔒 隐身模式已开启：仅管理员与项目助手可见，客户不可见");
+        stealthHintTv.setTextSize(12);
+        stealthHintTv.setTypeface(Typeface.DEFAULT_BOLD);
+        stealthHintTv.setTextColor(theme.night ? Color.parseColor("#FDE68A") : Color.parseColor("#92400E"));
+        stealthBar.addView(stealthHintTv, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView stealthExitTv = new TextView(ctx);
+        stealthExitTv.setText("退出");
+        stealthExitTv.setTextSize(12);
+        stealthExitTv.setTypeface(Typeface.DEFAULT_BOLD);
+        stealthExitTv.setTextColor(theme.night ? Color.parseColor("#FBBF24") : Color.parseColor("#B45309"));
+        stealthExitTv.setPadding(UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 3), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 3));
+        stealthExitTv.setOnClickListener(v -> setStealthMode(false));
+        stealthBar.addView(stealthExitTv, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         // Minimalist WeChat-style bottom composer: adaptive multi-line input + single dynamic + / Send button
-        LinearLayout composer = new LinearLayout(ctx);
+        composerBar = new LinearLayout(ctx);
+        LinearLayout composer = composerBar;
         composer.setOrientation(LinearLayout.HORIZONTAL);
         composer.setGravity(Gravity.BOTTOM);
         composer.setBackgroundColor(theme.bgBottomBar);
         composer.setPadding(UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8), UiTheme.dp(ctx, 10), UiTheme.dp(ctx, 8));
         addView(composer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        stealthToggleBtn = new TextView(ctx);
+        stealthToggleBtn.setText("🔒 隐身");
+        stealthToggleBtn.setTextSize(12);
+        stealthToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        stealthToggleBtn.setGravity(Gravity.CENTER);
+        stealthToggleBtn.setPadding(UiTheme.dp(ctx, 8), 0, UiTheme.dp(ctx, 8), 0);
+        stealthToggleBtn.setVisibility(View.GONE);
+        stealthToggleBtn.setContentDescription("切换隐身模式");
+        stealthToggleBtn.setOnClickListener(v -> setStealthMode(!stealthMode));
+        LayoutParams stBtnLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, UiTheme.dp(ctx, 40));
+        stBtnLp.rightMargin = UiTheme.dp(ctx, 6);
+        composer.addView(stealthToggleBtn, stBtnLp);
 
         inputEdit = new MentionAwareEditText(ctx);
         inputEdit.setHint("发消息...");
@@ -646,7 +691,9 @@ public final class ChatView extends LinearLayout {
         clearActiveChoiceDraft();
         activeQuotePrefix = msg.buildQuotePrefix();
         activeQuoteMsgId = msg.id;
-        quotePreviewText.setText(activeQuotePrefix);
+        activeQuoteIsAdminOnly = isAdmin && msg.isAdminOnly();
+        String suffix = (!stealthMode && activeQuoteIsAdminOnly) ? "（引用隐身消息，回复仅内部可见）" : "";
+        quotePreviewText.setText(activeQuotePrefix + suffix);
         quoteBar.setVisibility(View.VISIBLE);
         inputEdit.requestFocus();
     }
@@ -654,7 +701,56 @@ public final class ChatView extends LinearLayout {
     public void clearQuote() {
         activeQuotePrefix = "";
         activeQuoteMsgId = 0L;
+        activeQuoteIsAdminOnly = false;
         quoteBar.setVisibility(View.GONE);
+    }
+
+    public boolean isStealthModeActive() {
+        return isAdmin && stealthMode;
+    }
+
+    public String resolveCurrentSendVisibility() {
+        if (isAdmin && (stealthMode || activeQuoteIsAdminOnly)) {
+            return Models.ChatMessage.VISIBILITY_ADMIN_ONLY;
+        }
+        return Models.ChatMessage.VISIBILITY_PUBLIC;
+    }
+
+    private void setStealthMode(boolean enabled) {
+        this.stealthMode = isAdmin && enabled;
+        syncStealthUi();
+    }
+
+    private void syncStealthUi() {
+        if (!isAdmin) {
+            stealthMode = false;
+            stealthToggleBtn.setVisibility(View.GONE);
+            stealthBar.setVisibility(View.GONE);
+            composerBar.setBackgroundColor(theme.bgBottomBar);
+            inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(getContext(), 10)));
+            return;
+        }
+        stealthToggleBtn.setVisibility(View.VISIBLE);
+        if (stealthMode) {
+            stealthToggleBtn.setText("🔒 隐身中");
+            int activeBg = theme.night ? Color.parseColor("#451A03") : Color.parseColor("#FEF3C7");
+            int activeBorder = theme.night ? Color.parseColor("#F59E0B") : Color.parseColor("#D97706");
+            int activeFg = theme.night ? Color.parseColor("#FDE68A") : Color.parseColor("#B45309");
+            stealthToggleBtn.setTextColor(activeFg);
+            stealthToggleBtn.setBackground(UiTheme.roundedBordered(activeBg, activeBorder, Math.max(1, UiTheme.dp(getContext(), 1)), UiTheme.dp(getContext(), 8)));
+            stealthBar.setVisibility(View.VISIBLE);
+            composerBar.setBackgroundColor(theme.night ? Color.parseColor("#2A1A09") : Color.parseColor("#FFFBEB"));
+            inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, activeBorder, Math.max(1, UiTheme.dp(getContext(), 1)), UiTheme.dp(getContext(), 10)));
+            inputEdit.setHint("隐身发言（仅管理员与项目助手可见）...");
+        } else {
+            stealthToggleBtn.setText("🔒 隐身");
+            stealthToggleBtn.setTextColor(theme.textSecondary);
+            stealthToggleBtn.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(getContext(), 8)));
+            stealthBar.setVisibility(View.GONE);
+            composerBar.setBackgroundColor(theme.bgBottomBar);
+            inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, theme.divider, 1, UiTheme.dp(getContext(), 10)));
+            inputEdit.setHint(hasActiveChoiceDraft() ? "补充说明（选填），或直接点发送..." : "发消息...");
+        }
     }
 
     private boolean hasActiveChoiceDraft() {
@@ -686,11 +782,11 @@ public final class ChatView extends LinearLayout {
         if (hasActiveChoiceDraft()) {
             choiceDraftText.setText(ChatChoiceHelper.formatDraftBanner(activeChoiceDraft));
             choiceDraftBar.setVisibility(View.VISIBLE);
-            inputEdit.setHint("补充说明（选填），或直接点发送...");
+            inputEdit.setHint(stealthMode ? "隐身补充说明（选填），或直接点发送..." : "补充说明（选填），或直接点发送...");
         } else {
             choiceDraftText.setText("");
             choiceDraftBar.setVisibility(View.GONE);
-            inputEdit.setHint("发消息...");
+            inputEdit.setHint(stealthMode ? "隐身发言（仅管理员与项目助手可见）..." : "发消息...");
         }
         syncActionButtonState(inputEdit.getText().toString());
     }
@@ -838,16 +934,17 @@ public final class ChatView extends LinearLayout {
                 reEditingChoiceKeys.remove(makeChoiceCardKey(choiceDraft.getMsgId(), entry.getBlockIndex()));
             }
             long replyId = choiceDraft.getMsgId();
+            String visibility = resolveCurrentSendVisibility();
             activeChoiceDraft = null;
             syncChoiceDraftUi();
             adapter.notifyDataSetChanged();
-            callback.onSendText(payload, replyId);
+            callback.onSendText(payload, replyId, visibility);
             return;
         }
 
         if (txt.isEmpty()) return;
         String payload = !activeQuotePrefix.isEmpty() ? (activeQuotePrefix + "\n\n" + txt) : txt;
-        callback.onSendText(payload, activeQuoteMsgId);
+        callback.onSendText(payload, activeQuoteMsgId, resolveCurrentSendVisibility());
     }
 
     private void syncActionButtonState(String rawText) {
@@ -1020,6 +1117,7 @@ public final class ChatView extends LinearLayout {
         this.roomMemberCount = 0;
         this.roomMembers.clear();
         this.roomAssistant = null;
+        this.stealthMode = false;
         expandedSystemNoticeIds.clear();
         activeChoiceDraft = null;
         reEditingChoiceKeys.clear();
@@ -1027,7 +1125,28 @@ public final class ChatView extends LinearLayout {
         hideMentionPanel();
         clearQuote();
         syncChoiceDraftUi();
+        syncStealthUi();
         rebuildMentionPool();
+    }
+
+    public boolean removeMessageById(long messageId) {
+        if (messageId <= 0L) return false;
+        boolean removed = false;
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Models.ChatMessage m = messages.get(i);
+            if (m != null && m.id == messageId) {
+                messages.remove(i);
+                removed = true;
+            }
+        }
+        if (activeQuoteMsgId == messageId) {
+            clearQuote();
+        }
+        if (removed) {
+            rebuildMentionPool();
+            adapter.notifyDataSetChanged();
+        }
+        return removed;
     }
 
     private void toggleSystemNoticeExpanded(String noticeKey, boolean isLastItem) {
@@ -1842,6 +1961,21 @@ public final class ChatView extends LinearLayout {
                 metaRow.addView(tsTv, tsLp);
             }
 
+            if (msg.isAdminOnly()) {
+                TextView stealthTag = new TextView(ctx);
+                stealthTag.setText("🔒 仅内部可见");
+                stealthTag.setTextSize(10);
+                stealthTag.setTypeface(Typeface.DEFAULT_BOLD);
+                int stBg = theme.night ? Color.parseColor("#451A03") : Color.parseColor("#FEF3C7");
+                int stFg = theme.night ? Color.parseColor("#FBBF24") : Color.parseColor("#B45309");
+                stealthTag.setTextColor(stFg);
+                stealthTag.setBackground(UiTheme.rounded(stBg, UiTheme.dp(ctx, 4)));
+                stealthTag.setPadding(UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1), UiTheme.dp(ctx, 5), UiTheme.dp(ctx, 1));
+                LayoutParams stLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                stLp.leftMargin = UiTheme.dp(ctx, 6);
+                metaRow.addView(stealthTag, stLp);
+            }
+
             if (mentionsMe) {
                 TextView atMeTv = new TextView(ctx);
                 atMeTv.setText("@提到了你");
@@ -1892,7 +2026,19 @@ public final class ChatView extends LinearLayout {
 
                 LinearLayout bubble = new LinearLayout(ctx);
                 bubble.setOrientation(LinearLayout.VERTICAL);
-                if (mentionsMe) {
+                if (msg.isAdminOnly()) {
+                    GradientDrawable stealthBg = new GradientDrawable();
+                    stealthBg.setColor(mine ? theme.bubbleMine : theme.bubbleOther);
+                    stealthBg.setCornerRadius(UiTheme.dp(ctx, 10));
+                    int dashBorder = theme.night ? Color.parseColor("#F59E0B") : Color.parseColor("#D97706");
+                    stealthBg.setStroke(
+                            Math.max(2, UiTheme.dp(ctx, 1)),
+                            dashBorder,
+                            UiTheme.dpf(ctx, 5f),
+                            UiTheme.dpf(ctx, 3f)
+                    );
+                    bubble.setBackground(stealthBg);
+                } else if (mentionsMe) {
                     int accentBorder = theme.night ? Color.parseColor("#D97706") : Color.parseColor("#F59E0B");
                     bubble.setBackground(UiTheme.roundedBordered(
                             theme.bubbleOther,
@@ -2130,7 +2276,24 @@ public final class ChatView extends LinearLayout {
                     }
                 }
 
+                TextView deleteBtn = null;
+                if (owner.isAdmin && msg.isServerMessage()) {
+                    deleteBtn = new TextView(ctx);
+                    deleteBtn.setText("删除");
+                    deleteBtn.setTextSize(12);
+                    deleteBtn.setTextColor(theme.night ? Color.parseColor("#F87171") : Color.parseColor("#DC2626"));
+                    deleteBtn.setPadding(UiTheme.dp(ctx, 6), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 4), UiTheme.dp(ctx, 2));
+                    deleteBtn.setOnClickListener(v -> {
+                        if (owner.callback != null) {
+                            owner.callback.onDeleteMessage(msg);
+                        }
+                    });
+                }
+
                 if (mine) {
+                    if (deleteBtn != null) {
+                        footerRow.addView(deleteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    }
                     footerRow.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                     if (receiptBadge != null) {
                         LayoutParams rbLp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2144,6 +2307,9 @@ public final class ChatView extends LinearLayout {
                         footerRow.addView(receiptBadge, rbLp);
                     }
                     footerRow.addView(quoteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    if (deleteBtn != null) {
+                        footerRow.addView(deleteBtn, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    }
                 }
 
                 contentCol.addView(footerRow, frLp);

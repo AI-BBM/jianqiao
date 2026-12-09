@@ -24,7 +24,7 @@ import java.util.List;
  */
 public final class LocalCacheDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "jianqiao_local_cache.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
 
     private static final String TABLE_ROOMS = "cached_rooms";
     private static final String TABLE_MESSAGES = "cached_messages";
@@ -97,6 +97,7 @@ public final class LocalCacheDb extends SQLiteOpenHelper {
                         + "send_state INTEGER NOT NULL DEFAULT 0,"
                         + "sender_role TEXT,"
                         + "msg_type TEXT,"
+                        + "visibility TEXT NOT NULL DEFAULT 'public',"
                         + "sender_name TEXT,"
                         + "sender_id TEXT,"
                         + "content TEXT,"
@@ -137,6 +138,14 @@ public final class LocalCacheDb extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+        if (oldVersion < 2) {
+            try {
+                db.execSQL("ALTER TABLE " + TABLE_MESSAGES + " ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'");
+                return;
+            } catch (Throwable ignored) {
+                // Fallback to clean recreate only if schema migration fails unexpectedly
+            }
+        }
         db.execSQL("DROP TABLE IF EXISTS " + TABLE_ROOMS);
         db.execSQL("DROP TABLE IF EXISTS " + TABLE_MESSAGES);
         db.execSQL("DROP TABLE IF EXISTS " + TABLE_SYNC_META);
@@ -347,6 +356,20 @@ public final class LocalCacheDb extends SQLiteOpenHelper {
                     cv,
                     "account_key = ? AND room_token = ? AND row_key = ?",
                     new String[]{accountKey, roomToken, localRowKey(localId)}
+            );
+        } catch (Throwable ignored) {}
+    }
+
+    public synchronized void deleteMessage(String accountKey, String roomToken, long messageId) {
+        if (accountKey == null || accountKey.isEmpty() || roomToken == null || roomToken.isEmpty()
+                || messageId <= 0L) {
+            return;
+        }
+        try {
+            getWritableDatabase().delete(
+                    TABLE_MESSAGES,
+                    "account_key = ? AND room_token = ? AND server_id = ?",
+                    new String[]{accountKey, roomToken, String.valueOf(messageId)}
             );
         } catch (Throwable ignored) {}
     }
@@ -663,6 +686,7 @@ public final class LocalCacheDb extends SQLiteOpenHelper {
         cv.put("send_state", m.sendState);
         cv.put("sender_role", nonNull(m.senderRole));
         cv.put("msg_type", nonNull(m.msgType));
+        cv.put("visibility", m.isAdminOnly() ? Models.ChatMessage.VISIBILITY_ADMIN_ONLY : Models.ChatMessage.VISIBILITY_PUBLIC);
         cv.put("sender_name", nonNull(m.senderName));
         cv.put("sender_id", nonNull(m.senderId));
         cv.put("content", nonNull(m.content));
@@ -687,6 +711,8 @@ public final class LocalCacheDb extends SQLiteOpenHelper {
         m.roomToken = optStr(c, "room_token");
         m.senderRole = optStr(c, "sender_role");
         m.msgType = optStr(c, "msg_type");
+        String vis = optStr(c, "visibility").trim();
+        m.visibility = vis.isEmpty() ? Models.ChatMessage.VISIBILITY_PUBLIC : vis;
         m.senderName = optStr(c, "sender_name");
         m.senderId = optStr(c, "sender_id");
         m.content = optStr(c, "content");

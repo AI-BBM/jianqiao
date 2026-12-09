@@ -216,8 +216,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         }
 
         @Override
-        public void onSendText(String text, long replyToId) {
-            act.sendText(text, replyToId);
+        public void onSendText(String text, long replyToId, String visibility) {
+            act.sendText(text, replyToId, visibility);
         }
 
         @Override
@@ -251,6 +251,11 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         @Override
         public void onReadReceiptClick(Models.ChatMessage msg) {
             act.openReadReceiptDialog(msg);
+        }
+
+        @Override
+        public void onDeleteMessage(Models.ChatMessage msg) {
+            act.confirmDeleteMessage(msg);
         }
     }
 
@@ -1579,9 +1584,15 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
-    private void sendText(String text, long replyToId) {
+    private void sendText(String text, long replyToId, String visibility) {
         String roomToken = chatView.getRoomToken();
         if (roomToken.isEmpty() || text == null || text.trim().isEmpty()) return;
+
+        final String safeVisibility = (authState.isAdmin
+                && visibility != null
+                && Models.ChatMessage.VISIBILITY_ADMIN_ONLY.equalsIgnoreCase(visibility.trim()))
+                ? Models.ChatMessage.VISIBILITY_ADMIN_ONLY
+                : Models.ChatMessage.VISIBILITY_PUBLIC;
 
         // WeChat-style optimistic send: append immediately, clear input, never lock composer
         Models.ChatMessage optimistic = ChatSendStateHelper.createOptimisticTextMessage(
@@ -1591,6 +1602,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 Models.nowIsoUtc()
         );
         optimistic.replyToId = replyToId;
+        optimistic.visibility = safeVisibility;
         chatView.clearInput();
         chatView.appendOptimisticMessage(optimistic);
 
@@ -1602,6 +1614,67 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         });
     }
 
+    private void confirmDeleteMessage(Models.ChatMessage msg) {
+        if (!authState.isAdmin || msg == null || msg.id <= 0L || isFinishing() || isDestroyed()) return;
+        final String roomToken = (msg.roomToken != null && !msg.roomToken.isEmpty())
+                ? msg.roomToken
+                : chatView.getRoomToken();
+        if (roomToken == null || roomToken.isEmpty()) return;
+        final long messageId = msg.id;
+
+        new AlertDialog.Builder(this)
+                .setTitle("删除消息")
+                .setMessage("确定永久删除这条消息吗？删除后所有人将无法看到。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> executeDeleteMessage(roomToken, messageId))
+                .show();
+    }
+
+    private void executeDeleteMessage(String roomToken, long messageId) {
+        if (!authState.isAdmin || roomToken == null || roomToken.isEmpty() || messageId <= 0L) return;
+        ioPool.execute(() -> {
+            try {
+                ApiClient.deleteRoomMessage(MainActivity.this, roomToken, messageId);
+                uiHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    applyMessageDeletedLocally(roomToken, messageId);
+                    Toast.makeText(MainActivity.this, "消息已删除", Toast.LENGTH_SHORT).show();
+                });
+            } catch (ApiClient.AuthExpiredException e) {
+                uiHandler.post(() -> handleAuthExpired(e.getMessage()));
+            } catch (Throwable e) {
+                String err = ChatSendStateHelper.sanitizeFailReason(e.getMessage());
+                uiHandler.post(() -> {
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "删除失败：" + err, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private void applyMessageDeletedLocally(String roomToken, long messageId) {
+        if (roomToken == null || roomToken.isEmpty() || messageId <= 0L) return;
+        final String accKey = authState.accountKey();
+        if (!accKey.isEmpty()) {
+            ioPool.execute(() -> cacheDb.deleteMessage(accKey, roomToken, messageId));
+        }
+        if (inChatScreen && roomToken.equals(chatView.getRoomToken())) {
+            chatView.removeMessageById(messageId);
+        }
+        if (readReceiptDialog != null && readReceiptDialog.isShowing()
+                && readReceiptDialog.getMessage() != null
+                && readReceiptDialog.getMessage().id == messageId) {
+            dismissReadReceiptDialog();
+        }
+        for (Models.RoomInfo r : cachedRooms) {
+            if (roomToken.equals(r.token) && r.lastMessageId == messageId) {
+                refreshRooms(false);
+                break;
+            }
+        }
+    }
+
     private void dispatchTextSend(String accKey, Models.ChatMessage localMsg, boolean asStaff) {
         final String roomToken = localMsg.roomToken;
         final String localId = localMsg.localId;
@@ -1611,7 +1684,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     roomToken,
                     localMsg.content,
                     asStaff,
-                    localMsg.replyToId
+                    localMsg.replyToId,
+                    localMsg.visibility
             );
             if (sent != null) {
                 cacheDb.replaceLocalWithServerMessage(accKey, roomToken, localId, sent);
@@ -1778,6 +1852,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         final String accKey = authState.accountKey();
         final boolean asStaff = authState.isAdmin;
         final Models.AuthState authSnapshot = authState;
+        final String sendVisibility = chatView.resolveCurrentSendVisibility();
         final List<Uri> uriSnapshot = new ArrayList<>(uris);
 
         sendPool.execute(() -> {
@@ -1814,6 +1889,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                             Models.nowIsoUtc(),
                             localId
                     );
+                    optimistic.visibility = sendVisibility;
                     cacheDb.upsertLocalMessage(accKey, optimistic);
                     stagedMessages.add(optimistic);
                 } catch (Throwable ignored) {
@@ -1912,6 +1988,9 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     Models.nowIsoUtc(),
                     localId
             );
+            if (authSnapshot.isAdmin && roomToken.equals(chatView.getRoomToken())) {
+                optimistic.visibility = chatView.resolveCurrentSendVisibility();
+            }
             cacheDb.upsertLocalMessage(accKey, optimistic);
             uiHandler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -1952,6 +2031,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         final String accKey = authState.accountKey();
         final boolean asStaff = authState.isAdmin;
         final Models.AuthState authSnapshot = authState;
+        final String sendVisibility = chatView.resolveCurrentSendVisibility();
         sendPool.execute(() -> {
             String localId = ChatSendStateHelper.generateLocalId();
             File outboxFile;
@@ -1986,6 +2066,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     Models.nowIsoUtc(),
                     localId
             );
+            optimistic.visibility = sendVisibility;
             cacheDb.upsertLocalMessage(accKey, optimistic);
             uiHandler.post(() -> {
                 if (isFinishing() || isDestroyed()) return;
@@ -2012,7 +2093,8 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                     localMsg.attachmentName,
                     localMsg.attachmentMime,
                     file,
-                    asStaff
+                    asStaff,
+                    localMsg.visibility
             );
             LocalCacheDb.deleteOutboxFileQuietly(localPath);
             if (sent != null) {
@@ -2173,6 +2255,12 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
         renderRoomList();
         final Models.RoomInfo updatedTarget = target;
         ioPool.execute(() -> cacheDb.upsertRoom(accKey, updatedTarget));
+    }
+
+    @Override
+    public void onMessageDeletedEvent(String roomToken, long messageId) {
+        if (isFinishing() || isDestroyed()) return;
+        applyMessageDeletedLocally(roomToken, messageId);
     }
 
     @Override
