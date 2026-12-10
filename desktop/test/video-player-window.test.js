@@ -285,20 +285,20 @@ test('createVideoPlayerWindowManager creates isolated top-level window, reuses s
   assert.equal(manager.getWindow(), null);
 });
 
-test('main.js, preload.js, and package.json wire native video player IPC, download support, and v2.5.20', () => {
+test('main.js, preload.js, and package.json wire native video player IPC, download support, and v2.5.21', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
   const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
 
-  assert.equal(pkg.version, '2.5.20');
-  assert.match(mainSrc, /2\.5\.20/);
+  assert.equal(pkg.version, '2.5.21');
+  assert.match(mainSrc, /2\.5\.21/);
   assert.match(mainSrc, /video-player-window/);
   assert.match(mainSrc, /jianqiao:open-video-player/);
   assert.match(mainSrc, /jianqiao:set-video-always-on-top/);
   assert.match(mainSrc, /jianqiao:close-video-player/);
   assert.match(mainSrc, /isTrustedVideoSender/);
 
-  assert.match(preloadSrc, /2\.5\.20/);
+  assert.match(preloadSrc, /2\.5\.21/);
   assert.match(preloadSrc, /openVideoPlayer:/);
   assert.match(preloadSrc, /setVideoWindowAlwaysOnTop:/);
   assert.match(preloadSrc, /closeVideoPlayerWindow:/);
