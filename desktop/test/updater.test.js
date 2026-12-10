@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -181,10 +182,15 @@ test('findVerifiedInstaller reuses intact same-version binary and removes corrup
   }
 });
 
-test('buildDelayedInstallerScript waits for parentPid, runs /S --force-run with visible wizard fallback, and blocks command injection', () => {
+test('buildDelayedInstallerScript generates hidden PowerShell 5.1 script with Wait-Process, UTF-8 BOM, injection defense, and zero tasklist/find', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq-updater-script-'));
   try {
-    const installerPath = path.join(tmpDir, 'jianqiao-desktop-setup-2.5.14.exe');
+    const updaterSrc = fs.readFileSync(path.resolve(__dirname, '../src/updater.js'), 'utf8');
+    assert.doesNotMatch(updaterSrc, /\btasklist\b/i, 'updater.js must not invoke tasklist');
+    assert.doesNotMatch(updaterSrc, /\|\s*find\b/i, 'updater.js must not pipe to find.exe');
+    assert.doesNotMatch(updaterSrc, /\bcmd\.exe\b/i, 'updater.js must not invoke cmd.exe');
+
+    const installerPath = path.join(tmpDir, 'jianqiao-desktop-setup-2.5.21.exe');
     fs.writeFileSync(installerPath, Buffer.from('MZ-fake-nsis'));
 
     const appExePath = path.join(tmpDir, 'jianqiao-desktop.exe');
@@ -195,40 +201,47 @@ test('buildDelayedInstallerScript waits for parentPid, runs /S --force-run with 
       silent: true,
       relaunch: true
     });
-    assert.match(script, /chcp 65001/);
-    assert.match(script, /set "JQ_PID=4242"/);
-    assert.match(script, /tasklist \/FI "PID eq %JQ_PID%"/);
+    assert.match(script, /Wait-Process -Id 4242 -Timeout 15 -ErrorAction SilentlyContinue/);
     assert.match(script, /Start-Sleep -Milliseconds 800/);
-    assert.match(script, /"%JQ_INSTALLER%" \/S --force-run/);
-    assert.match(script, /if errorlevel 1/i);
-    assert.match(script, /start "" "%JQ_INSTALLER%" --force-run/);
-    // Double-insurance post-install auto-relaunch when NSIS exit code === 0
+    assert.match(
+      script,
+      /Start-Process -FilePath \$installerPath -ArgumentList @\('\/S', '--force-run'\) -PassThru -Wait -WindowStyle Hidden/
+    );
+    assert.match(script, /if \(\$exitCode -ne 0\)/);
+    assert.match(script, /Start-Process -FilePath \$installerPath -ArgumentList @\('--force-run'\)/);
+    // Double-insurance post-install auto-relaunch via native Get-Process (zero tasklist/find)
     assert.match(script, /Start-Sleep -Milliseconds 1800/);
-    assert.match(script, /tasklist \/FI "IMAGENAME eq jianqiao-desktop\.exe"/i);
-    assert.match(script, /if exist "%JQ_APP_EXE%" start "" "%JQ_APP_EXE%"/);
-    assert.match(script, /del \/f \/q "%~f0"/);
+    assert.match(script, /\$appProcessName = 'jianqiao-desktop'/);
+    assert.match(script, /Get-Process -Name \$appProcessName -ErrorAction SilentlyContinue/);
+    assert.match(script, /Test-Path -LiteralPath \$appExePath/);
+    assert.match(script, /Start-Process -FilePath \$appExePath/);
+    assert.match(script, /finally\s*\{[\s\S]*Remove-Item -LiteralPath \$PSCommandPath -Force -ErrorAction SilentlyContinue/);
+    assert.doesNotMatch(script, /tasklist|find\s+"|cmd\.exe|ping\s+-n/i);
 
-    // Command injection characters in installerPath or appExePath MUST be rejected
+    // Command & PowerShell injection characters MUST be rejected
+    for (const badPath of [
+      'C:\\evil&calc.exe',
+      'C:\\evil|whoami.exe',
+      'C:\\evil\ncalc.exe',
+      'C:\\evil$(calc).exe',
+      'C:\\evil`calc.exe',
+      "C:\\evil';calc.exe",
+      'C:\\evil;calc.exe'
+    ]) {
+      assert.throws(
+        () => updater.buildDelayedInstallerScript({ installerPath: badPath, parentPid: 100 }),
+        /unsafe/i,
+        `Expected rejection for installerPath=${badPath}`
+      );
+    }
     assert.throws(
-      () => updater.buildDelayedInstallerScript({ installerPath: 'C:\\evil&calc.exe', parentPid: 100 }),
-      /unsafe/i
-    );
-    assert.throws(
-      () => updater.buildDelayedInstallerScript({ installerPath, parentPid: 100, appExePath: 'C:\\bad&calc.exe' }),
-      /unsafe/i
-    );
-    assert.throws(
-      () => updater.buildDelayedInstallerScript({ installerPath: 'C:\\evil|whoami.exe', parentPid: 100 }),
-      /unsafe/i
-    );
-    assert.throws(
-      () => updater.buildDelayedInstallerScript({ installerPath: 'C:\\evil\ncalc.exe', parentPid: 100 }),
+      () => updater.buildDelayedInstallerScript({ installerPath, parentPid: 100, appExePath: "C:\\bad';calc.exe" }),
       /unsafe/i
     );
 
-    // Delayed launch writes launcher script and spawns cmd.exe /d /c detached on win32 (safe for paths with spaces)
-    const spaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq updater space '));
-    const spaceInstaller = path.join(spaceDir, 'jianqiao-desktop-setup-2.5.14.exe');
+    // Delayed launch writes UTF-8 BOM .ps1 script (supporting spaces & Chinese paths) and spawns hidden powershell.exe
+    const unicodeSpaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq 舰桥 更新 '));
+    const spaceInstaller = path.join(unicodeSpaceDir, 'jianqiao-desktop-setup-2.5.21.exe');
     fs.writeFileSync(spaceInstaller, Buffer.from('MZ-fake-nsis'));
     let spawnedCmd = '';
     let spawnedArgs = null;
@@ -239,7 +252,7 @@ test('buildDelayedInstallerScript waits for parentPid, runs /S --force-run with 
       parentPid: 9876,
       appExePath,
       platform: 'win32',
-      updatesDir: spaceDir,
+      updatesDir: unicodeSpaceDir,
       spawnImpl: (cmd, args, opts) => {
         spawnedCmd = cmd;
         spawnedArgs = args;
@@ -248,30 +261,132 @@ test('buildDelayedInstallerScript waits for parentPid, runs /S --force-run with 
       }
     });
     assert.equal(delayedRes.delayed, true);
-    assert.ok(delayedRes.scriptPath && fs.existsSync(delayedRes.scriptPath));
-    assert.match(spawnedCmd.toLowerCase(), /cmd\.exe$/);
-    assert.deepEqual(spawnedArgs.slice(0, 2), ['/d', '/c']);
-    assert.equal(spawnedArgs[2], delayedRes.scriptPath);
+    assert.ok(delayedRes.scriptPath && delayedRes.scriptPath.endsWith('.ps1'));
+    assert.ok(fs.existsSync(delayedRes.scriptPath));
+
+    // Verify UTF-8 BOM bytes (EF BB BF) so PowerShell 5.1 reads Chinese paths without mojibake
+    const rawBuf = fs.readFileSync(delayedRes.scriptPath);
+    assert.deepEqual([...rawBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    assert.match(rawBuf.toString('utf8'), /舰桥 更新/);
+
+    const psTailArgs = [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      delayedRes.scriptPath
+    ];
+    if (spawnedCmd.toLowerCase().endsWith('conhost.exe')) {
+      assert.equal(spawnedArgs[0], '--headless');
+      assert.match(spawnedArgs[1].toLowerCase(), /powershell\.exe$/);
+      assert.deepEqual(spawnedArgs.slice(2), psTailArgs);
+    } else {
+      assert.match(spawnedCmd.toLowerCase(), /powershell\.exe$/);
+      assert.deepEqual(spawnedArgs, psTailArgs);
+    }
     assert.equal(spawnedOpts.detached, true);
+    assert.equal(spawnedOpts.stdio, 'ignore');
     assert.equal(spawnedOpts.windowsHide, true);
 
-    // cleanupOldInstallers removes helper .cmd/.ps1 scripts while optionally preserving newer pre-downloaded exe
-    const newerExe = path.join(spaceDir, 'jianqiao-desktop-setup-2.5.15.exe');
+    // cleanupOldInstallers removes both legacy .cmd and new .ps1 helper scripts while optionally preserving newer exe
+    const legacyCmd = path.join(unicodeSpaceDir, 'jianqiao-update-launcher-1234-999.cmd');
+    fs.writeFileSync(legacyCmd, '@echo off\r\n');
+    const newerExe = path.join(unicodeSpaceDir, 'jianqiao-desktop-setup-2.5.22.exe');
     fs.writeFileSync(newerExe, Buffer.from('MZ-newer'));
-    updater.cleanupOldInstallers(spaceDir, { currentVersion: '2.5.14' });
+    updater.cleanupOldInstallers(unicodeSpaceDir, { currentVersion: '2.5.21' });
     assert.equal(fs.existsSync(delayedRes.scriptPath), false);
+    assert.equal(fs.existsSync(legacyCmd), false);
     assert.equal(fs.existsSync(spaceInstaller), false);
     assert.equal(fs.existsSync(newerExe), true);
 
-    updater.cleanupOldInstallers(spaceDir);
+    updater.cleanupOldInstallers(unicodeSpaceDir);
     assert.equal(fs.existsSync(newerExe), false);
-    fs.rmSync(spaceDir, { recursive: true, force: true });
+    fs.rmSync(unicodeSpaceDir, { recursive: true, force: true });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('main.js, preload.js, and tray.js wire background auto-update IPC, safe modal guard, and v2.5.20', () => {
+test('win32 real PowerShell 5.1 parses UTF-8 BOM Chinese-path .ps1 cleanly and executes Wait-Process + self-cleanup end-to-end', {
+  skip: process.platform !== 'win32'
+}, async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq 舰桥 ps1 e2e '));
+  try {
+    const psExe = updater.resolveWindowsPowerShellExe();
+    const dummyInstaller = path.join(tmpDir, '舰桥 安装包-2.5.21.exe');
+    const dummyApp = path.join(tmpDir, 'jianqiao-desktop.exe');
+    fs.writeFileSync(dummyInstaller, Buffer.from('MZ-dummy'));
+
+    // 1) Syntax & UTF-8 BOM Unicode fidelity check using real PowerShell 5.1 AST parser
+    const syntaxScriptPath = path.join(tmpDir, 'syntax-check.ps1');
+    const scriptBody = updater.buildDelayedInstallerScript({
+      installerPath: dummyInstaller,
+      parentPid: 12345,
+      appExePath: dummyApp,
+      silent: true,
+      relaunch: true
+    });
+    fs.writeFileSync(syntaxScriptPath, `\uFEFF${scriptBody}`, 'utf8');
+
+    const parseCmd = [
+      '$tokens = $null; $errors = $null;',
+      `$ast = [System.Management.Automation.Language.Parser]::ParseFile('${syntaxScriptPath.replace(/'/g, "''")}', [ref]$tokens, [ref]$errors);`,
+      'if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 2 }',
+      'if ($ast.Extent.Text -notlike "*舰桥 安装包-2.5.21.exe*") { Write-Error "Unicode path corrupted"; exit 3 }',
+      'Write-Output "PARSE_OK"'
+    ].join(' ');
+    const parseRes = spawnSync(
+      psExe,
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command', parseCmd],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 }
+    );
+    assert.equal(parseRes.status, 0, `PowerShell 5.1 AST parse failed: ${parseRes.stderr}`);
+    assert.match(parseRes.stdout, /PARSE_OK/);
+
+    // 2) Real end-to-end execution: spawn a short-lived child process, launch hidden PS1 via launchInstallerUpdate,
+    //    verify Wait-Process waits for child exit and finally deletes the .ps1 launcher script cleanly.
+    const realBenignExe = path.join(
+      process.env.SystemRoot || 'C:\\Windows',
+      'System32',
+      'hostname.exe'
+    );
+    assert.ok(fs.existsSync(realBenignExe), 'Expected Windows System32 hostname.exe');
+
+    let childExitedAt = 0;
+    const shortLivedChild = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 400)'], {
+      stdio: 'ignore',
+      windowsHide: true
+    });
+    shortLivedChild.once('exit', () => {
+      childExitedAt = Date.now();
+    });
+
+    const launchRes = updater.launchInstallerUpdate(realBenignExe, {
+      silent: false,
+      relaunch: false,
+      parentPid: shortLivedChild.pid,
+      platform: 'win32',
+      updatesDir: tmpDir
+    });
+    assert.equal(launchRes.delayed, true);
+    assert.ok(launchRes.scriptPath.endsWith('.ps1'));
+
+    // Wait up to 12 seconds for real PowerShell 5.1 to finish Wait-Process, run benign exe, and self-delete script
+    const deadline = Date.now() + 12000;
+    while (Date.now() < deadline && fs.existsSync(launchRes.scriptPath)) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    assert.equal(fs.existsSync(launchRes.scriptPath), false, 'PS1 launcher script must self-delete in finally');
+    assert.ok(childExitedAt > 0, 'Short-lived parent process should have exited before launcher finished');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('main.js, preload.js, and tray.js wire background auto-update IPC, safe modal guard, and v2.5.21', () => {
   const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
   const traySrc = fs.readFileSync(path.resolve(__dirname, '../src/tray.js'), 'utf8');
@@ -280,7 +395,7 @@ test('main.js, preload.js, and tray.js wire background auto-update IPC, safe mod
   assert.match(preloadSrc, /installDownloadedUpdate:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:install-update'\)/);
   assert.match(preloadSrc, /getUpdateState:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('jianqiao:get-update-state'\)/);
   assert.match(preloadSrc, /onUpdateStatus:/);
-  assert.match(preloadSrc, /2\.5\.20/);
+  assert.match(preloadSrc, /2\.5\.21/);
 
   assert.match(mainSrc, /jianqiao:check-for-updates/);
   assert.match(mainSrc, /jianqiao:install-update/);
@@ -290,7 +405,7 @@ test('main.js, preload.js, and tray.js wire background auto-update IPC, safe mod
   assert.match(mainSrc, /parentPid:\s*process\.pid/);
   assert.match(mainSrc, /setProgressBar/);
   assert.match(mainSrc, /mainWindow\.isVisible\(\)\s*&&\s*!mainWindow\.isMinimized\(\)/);
-  assert.match(mainSrc, /2\.5\.20/);
+  assert.match(mainSrc, /2\.5\.21/);
 
   assert.match(traySrc, /立即重启更新/);
   assert.match(traySrc, /setStatusTooltip/);

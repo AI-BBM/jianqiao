@@ -32,7 +32,7 @@ const mediaCacheMod = require('./media-cache');
 const videoPlayerMod = require('./video-player-window');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.20';
+const APP_VERSION = pkg.version || '2.5.21';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);

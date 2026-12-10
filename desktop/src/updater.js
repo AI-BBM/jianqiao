@@ -7,7 +7,7 @@ const path = require('node:path');
 const { DEFAULT_SERVER_URL } = require('./config');
 
 const MAX_DESKTOP_DOWNLOAD_BYTES = 256 * 1024 * 1024; // 256 MB safety ceiling for Electron NSIS installer EXE
-const UNSAFE_CMD_CHARS_RE = /[\r\n"&|<>^%!]/;
+const UNSAFE_PATH_CHARS_RE = /[\x00-\x1f\x7f"&|<>^%!$`';]/;
 
 function parseSemverParts(raw) {
   let s = String(raw || '').trim().replace(/^[vV]/, '');
@@ -264,17 +264,52 @@ async function findVerifiedInstaller({ version, expectedSha256, destDir }) {
 
 function assertSafeWindowsExePath(rawPath, label = 'path') {
   const raw = String(rawPath || '').trim();
-  if (!raw || UNSAFE_CMD_CHARS_RE.test(raw)) {
+  if (!raw || UNSAFE_PATH_CHARS_RE.test(raw)) {
     throw new Error(`Unsafe characters in ${label}: ${raw}`);
   }
   const resolved = path.resolve(raw);
-  if (UNSAFE_CMD_CHARS_RE.test(resolved)) {
+  if (UNSAFE_PATH_CHARS_RE.test(resolved)) {
     throw new Error(`Unsafe characters in resolved ${label}: ${resolved}`);
   }
   if (!resolved.toLowerCase().endsWith('.exe')) {
     throw new Error(`Executable ${label} must end with .exe: ${resolved}`);
   }
   return resolved;
+}
+
+function resolveWindowsPowerShellExe({ env = process.env, existsSync = fs.existsSync } = {}) {
+  const sysRoot = String((env && (env.SystemRoot || env.WINDIR)) || 'C:\\Windows').trim() || 'C:\\Windows';
+  const candidate = path.win32.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  try {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  } catch {}
+  return 'powershell.exe';
+}
+
+function resolveWindowsConhostExe({ env = process.env, existsSync = fs.existsSync } = {}) {
+  const sysRoot = String((env && (env.SystemRoot || env.WINDIR)) || 'C:\\Windows').trim() || 'C:\\Windows';
+  const candidate = path.win32.join(sysRoot, 'System32', 'conhost.exe');
+  try {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  } catch {}
+  return '';
+}
+
+function formatPsSingleQuotedArgs(args) {
+  const safeArgs = (Array.isArray(args) ? args : [])
+    .map((a) => String(a || '').trim())
+    .filter(Boolean);
+  for (const a of safeArgs) {
+    if (UNSAFE_PATH_CHARS_RE.test(a)) {
+      throw new Error(`Unsafe characters in installer arg: ${a}`);
+    }
+  }
+  if (safeArgs.length === 0) return '';
+  return `@(${safeArgs.map((a) => `'${a}'`).join(', ')})`;
 }
 
 function buildDelayedInstallerScript({
@@ -291,7 +326,9 @@ function buildDelayedInstallerScript({
   const resolvedAppExe = String(appExePath || '').trim()
     ? assertSafeWindowsExePath(appExePath, 'appExePath')
     : '';
-  const appExeName = resolvedAppExe ? path.basename(resolvedAppExe) : '';
+  const appProcessName = resolvedAppExe
+    ? path.basename(resolvedAppExe, path.extname(resolvedAppExe))
+    : '';
   const pid = Number.parseInt(parentPid, 10);
   const safePid = Number.isInteger(pid) && pid > 0 ? pid : 0;
   const waitSecs = Math.max(1, Math.min(60, Number.parseInt(maxWaitSeconds, 10) || 15));
@@ -301,81 +338,73 @@ function buildDelayedInstallerScript({
     Math.min(5000, Number.isFinite(Number(relaunchCheckDelayMs)) ? Number(relaunchCheckDelayMs) : 1800)
   );
 
-  const primaryArgs = buildInstallerLaunchArgs({ silent, relaunch }).join(' ');
-  const fallbackArgs = buildInstallerLaunchArgs({ silent: false, relaunch }).join(' ');
+  const primaryArgList = formatPsSingleQuotedArgs(buildInstallerLaunchArgs({ silent, relaunch }));
+  const fallbackArgList = formatPsSingleQuotedArgs(buildInstallerLaunchArgs({ silent: false, relaunch }));
 
   const lines = [
-    '@echo off',
-    'setlocal EnableExtensions',
-    'chcp 65001 >nul 2>&1',
-    `set "JQ_INSTALLER=${resolvedInstaller}"`
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$installerPath = '${resolvedInstaller}'`
   ];
 
-  if (resolvedAppExe) {
-    lines.push(`set "JQ_APP_EXE=${resolvedAppExe}"`);
+  if (resolvedAppExe && appProcessName) {
+    lines.push(
+      `$appExePath = '${resolvedAppExe}'`,
+      `$appProcessName = '${appProcessName}'`
+    );
   }
 
+  lines.push('try {');
+
   if (safePid > 0) {
-    lines.push(
-      `set "JQ_PID=${safePid}"`,
-      'set /a JQ_WAIT=0',
-      ':wait_loop',
-      `if %JQ_WAIT% GEQ ${waitSecs} goto wait_done`,
-      'tasklist /FI "PID eq %JQ_PID%" /NH 2>nul | find "%JQ_PID%" >nul',
-      'if errorlevel 1 goto wait_done',
-      'ping -n 2 127.0.0.1 >nul',
-      'set /a JQ_WAIT+=1',
-      'goto wait_loop',
-      ':wait_done'
-    );
+    lines.push(`  Wait-Process -Id ${safePid} -Timeout ${waitSecs} -ErrorAction SilentlyContinue`);
   }
 
   if (settleMs > 0) {
-    lines.push(
-      `powershell -NoProfile -Command "Start-Sleep -Milliseconds ${settleMs}" >nul 2>&1 || ping -n 2 127.0.0.1 >nul`
-    );
+    lines.push(`  Start-Sleep -Milliseconds ${settleMs}`);
   }
 
-  const runCmd = primaryArgs ? `"%JQ_INSTALLER%" ${primaryArgs}` : '"%JQ_INSTALLER%"';
-  const fallbackCmd = fallbackArgs
-    ? `start "" "%JQ_INSTALLER%" ${fallbackArgs}`
-    : 'start "" "%JQ_INSTALLER%"';
+  const primaryParts = ['Start-Process -FilePath $installerPath'];
+  if (primaryArgList) primaryParts.push(`-ArgumentList ${primaryArgList}`);
+  primaryParts.push('-PassThru -Wait');
+  if (silent) primaryParts.push('-WindowStyle Hidden');
 
-  lines.push(runCmd);
+  const fallbackParts = ['Start-Process -FilePath $installerPath'];
+  if (fallbackArgList) fallbackParts.push(`-ArgumentList ${fallbackArgList}`);
+
+  lines.push(
+    `  $proc = ${primaryParts.join(' ')}`,
+    '  $exitCode = if ($null -ne $proc) { [int]$proc.ExitCode } else { 1 }'
+  );
+
+  const relaunchLines = (relaunch && resolvedAppExe && appProcessName)
+    ? [
+        `    Start-Sleep -Milliseconds ${checkDelayMs}`,
+        '    $running = Get-Process -Name $appProcessName -ErrorAction SilentlyContinue',
+        '    if (-not $running -and (Test-Path -LiteralPath $appExePath)) {',
+        '      Start-Process -FilePath $appExePath',
+        '    }'
+      ]
+    : [];
 
   if (silent) {
-    if (relaunch && resolvedAppExe && appExeName) {
-      lines.push(
-        'if errorlevel 1 (',
-        `  ${fallbackCmd}`,
-        ') else (',
-        `  powershell -NoProfile -Command "Start-Sleep -Milliseconds ${checkDelayMs}" >nul 2>&1 || ping -n 3 127.0.0.1 >nul`,
-        `  tasklist /FI "IMAGENAME eq ${appExeName}" /NH 2>nul | find /I "${appExeName}" >nul`,
-        '  if errorlevel 1 (',
-        '    if exist "%JQ_APP_EXE%" start "" "%JQ_APP_EXE%"',
-        '  )',
-        ')'
-      );
-    } else {
-      lines.push(
-        'if errorlevel 1 (',
-        `  ${fallbackCmd}`,
-        ')'
-      );
+    lines.push('  if ($exitCode -ne 0) {');
+    lines.push(`    ${fallbackParts.join(' ')}`);
+    if (relaunchLines.length > 0) {
+      lines.push('  } else {', ...relaunchLines);
     }
-  } else if (relaunch && resolvedAppExe && appExeName) {
-    lines.push(
-      'if not errorlevel 1 (',
-      `  powershell -NoProfile -Command "Start-Sleep -Milliseconds ${checkDelayMs}" >nul 2>&1 || ping -n 3 127.0.0.1 >nul`,
-      `  tasklist /FI "IMAGENAME eq ${appExeName}" /NH 2>nul | find /I "${appExeName}" >nul`,
-      '  if errorlevel 1 (',
-      '    if exist "%JQ_APP_EXE%" start "" "%JQ_APP_EXE%"',
-      '  )',
-      ')'
-    );
+    lines.push('  }');
+  } else if (relaunchLines.length > 0) {
+    lines.push('  if ($exitCode -eq 0) {', ...relaunchLines, '  }');
   }
 
-  lines.push('del /f /q "%~f0" >nul 2>&1');
+  lines.push(
+    '} finally {',
+    '  if ($PSCommandPath) {',
+    '    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
+    '  }',
+    '}'
+  );
+
   return `${lines.join('\r\n')}\r\n`;
 }
 
@@ -413,7 +442,7 @@ function launchInstallerUpdate(installerExePath, {
   if (useDelayedLauncher) {
     const dir = updatesDir || path.dirname(resolved);
     fs.mkdirSync(dir, { recursive: true });
-    const scriptName = `jianqiao-update-launcher-${pid}-${Date.now()}.cmd`;
+    const scriptName = `jianqiao-update-launcher-${pid}-${Date.now()}.ps1`;
     const scriptPath = path.join(dir, scriptName);
     const scriptContent = buildDelayedInstallerScript({
       installerPath: resolved,
@@ -422,11 +451,28 @@ function launchInstallerUpdate(installerExePath, {
       silent,
       relaunch
     });
-    fs.writeFileSync(scriptPath, scriptContent, 'utf8');
+    // Prefix UTF-8 BOM (\uFEFF) so Windows PowerShell 5.1 reads Unicode/Chinese paths accurately
+    fs.writeFileSync(scriptPath, `\uFEFF${scriptContent}`, 'utf8');
 
-    const cmdExe = process.env.ComSpec || 'cmd.exe';
-    // Use /d /c (WITHOUT /s) so paths containing spaces (e.g. "C:\Users\John Doe\...") execute reliably
-    const child = spawnImpl(cmdExe, ['/d', '/c', scriptPath], {
+    const psExe = resolveWindowsPowerShellExe();
+    const psArgs = [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      scriptPath
+    ];
+    // On Windows, spawning powershell.exe directly with detached:true + windowsHide:true passes DETACHED_PROCESS
+    // (no console host), which causes Windows PowerShell 5.1 ConsoleHost to exit 0 immediately without executing -File.
+    // Wrapping via System32\conhost.exe --headless provides a real invisible console host with zero visible window
+    // while surviving parent Electron process exit.
+    const conhostExe = resolveWindowsConhostExe();
+    const spawnCmd = conhostExe || psExe;
+    const spawnArgs = conhostExe ? ['--headless', psExe, ...psArgs] : psArgs;
+    const child = spawnImpl(spawnCmd, spawnArgs, {
       detached: true,
       stdio: 'ignore',
       windowsHide: true
@@ -521,6 +567,8 @@ module.exports = {
   verifyFileSha256,
   findVerifiedInstaller,
   buildInstallerLaunchArgs,
+  resolveWindowsPowerShellExe,
+  resolveWindowsConhostExe,
   buildDelayedInstallerScript,
   prepareInstallerFile,
   launchInstallerUpdate,
