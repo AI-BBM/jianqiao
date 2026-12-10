@@ -253,11 +253,11 @@ test('buildDelayedInstallerScript generates hidden PowerShell 5.1 script with Wa
       appExePath,
       platform: 'win32',
       updatesDir: unicodeSpaceDir,
-      spawnImpl: (cmd, args, opts) => {
+      spawnSyncImpl: (cmd, args, opts) => {
         spawnedCmd = cmd;
         spawnedArgs = args;
         spawnedOpts = opts;
-        return { unref() {} };
+        return { status: 0 };
       }
     });
     assert.equal(delayedRes.delayed, true);
@@ -269,25 +269,24 @@ test('buildDelayedInstallerScript generates hidden PowerShell 5.1 script with Wa
     assert.deepEqual([...rawBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
     assert.match(rawBuf.toString('utf8'), /舰桥 更新/);
 
-    const psTailArgs = [
+    assert.match(spawnedCmd.toLowerCase(), /powershell\.exe$/);
+    assert.deepEqual(spawnedArgs.slice(0, 7), [
       '-NoProfile',
       '-NonInteractive',
       '-WindowStyle',
       'Hidden',
       '-ExecutionPolicy',
       'Bypass',
-      '-File',
-      delayedRes.scriptPath
-    ];
-    if (spawnedCmd.toLowerCase().endsWith('conhost.exe')) {
-      assert.equal(spawnedArgs[0], '--headless');
-      assert.match(spawnedArgs[1].toLowerCase(), /powershell\.exe$/);
-      assert.deepEqual(spawnedArgs.slice(2), psTailArgs);
-    } else {
-      assert.match(spawnedCmd.toLowerCase(), /powershell\.exe$/);
-      assert.deepEqual(spawnedArgs, psTailArgs);
-    }
-    assert.equal(spawnedOpts.detached, true);
+      '-EncodedCommand'
+    ]);
+    const decodedLaunchCmd = Buffer.from(spawnedArgs[7], 'base64').toString('utf16le');
+    assert.match(decodedLaunchCmd, /Start-Process -FilePath '.*powershell\.exe'/i);
+    assert.ok(
+      decodedLaunchCmd.includes(
+        `'-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', '"${delayedRes.scriptPath}"'`
+      )
+    );
+    assert.match(decodedLaunchCmd, /-WindowStyle Hidden$/);
     assert.equal(spawnedOpts.stdio, 'ignore');
     assert.equal(spawnedOpts.windowsHide, true);
 

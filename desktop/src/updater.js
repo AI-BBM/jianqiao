@@ -1,6 +1,6 @@
 'use strict';
 
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -288,15 +288,22 @@ function resolveWindowsPowerShellExe({ env = process.env, existsSync = fs.exists
   return 'powershell.exe';
 }
 
-function resolveWindowsConhostExe({ env = process.env, existsSync = fs.existsSync } = {}) {
-  const sysRoot = String((env && (env.SystemRoot || env.WINDIR)) || 'C:\\Windows').trim() || 'C:\\Windows';
-  const candidate = path.win32.join(sysRoot, 'System32', 'conhost.exe');
-  try {
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  } catch {}
-  return '';
+function encodePowerShellCommand(command) {
+  return Buffer.from(String(command || ''), 'utf16le').toString('base64');
+}
+
+function buildHiddenPs1LaunchCommand(psExe, scriptPath) {
+  const rawScript = String(scriptPath || '').trim();
+  if (!rawScript || /[\x00-\x1f\x7f"]/.test(rawScript)) {
+    throw new Error(`Unsafe characters in launcher scriptPath: ${rawScript}`);
+  }
+  const safePs = String(psExe || 'powershell.exe').trim().replace(/'/g, "''");
+  const safeScript = rawScript.replace(/'/g, "''");
+  return (
+    `Start-Process -FilePath '${safePs}' ` +
+    `-ArgumentList @('-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', '"${safeScript}"') ` +
+    `-WindowStyle Hidden`
+  );
 }
 
 function formatPsSingleQuotedArgs(args) {
@@ -423,6 +430,7 @@ function prepareInstallerFile(verifiedTmpPath, version, destDir) {
 
 function launchInstallerUpdate(installerExePath, {
   spawnImpl = spawn,
+  spawnSyncImpl = spawnSync,
   silent = true,
   relaunch = true,
   parentPid = 0,
@@ -455,30 +463,31 @@ function launchInstallerUpdate(installerExePath, {
     fs.writeFileSync(scriptPath, `\uFEFF${scriptContent}`, 'utf8');
 
     const psExe = resolveWindowsPowerShellExe();
-    const psArgs = [
+    const launchCommand = buildHiddenPs1LaunchCommand(psExe, scriptPath);
+    const bootstrapArgs = [
       '-NoProfile',
       '-NonInteractive',
       '-WindowStyle',
       'Hidden',
       '-ExecutionPolicy',
       'Bypass',
-      '-File',
-      scriptPath
+      '-EncodedCommand',
+      encodePowerShellCommand(launchCommand)
     ];
-    // On Windows, spawning powershell.exe directly with detached:true + windowsHide:true passes DETACHED_PROCESS
-    // (no console host), which causes Windows PowerShell 5.1 ConsoleHost to exit 0 immediately without executing -File.
-    // Wrapping via System32\conhost.exe --headless provides a real invisible console host with zero visible window
-    // while surviving parent Electron process exit.
-    const conhostExe = resolveWindowsConhostExe();
-    const spawnCmd = conhostExe || psExe;
-    const spawnArgs = conhostExe ? ['--headless', psExe, ...psArgs] : psArgs;
-    const child = spawnImpl(spawnCmd, spawnArgs, {
-      detached: true,
+    // On Windows, spawning powershell.exe directly with detached:true passes DETACHED_PROCESS via libuv,
+    // which causes PowerShell 5.1 ConsoleHost to exit 0 immediately without executing -File.
+    // Launching via hidden bootstrap Start-Process -WindowStyle Hidden (CREATE_NO_WINDOW) spawns a
+    // genuinely independent hidden PowerShell 5.1 process with zero black window that survives app.quit().
+    const bootstrapRes = spawnSyncImpl(psExe, bootstrapArgs, {
       stdio: 'ignore',
-      windowsHide: true
+      windowsHide: true,
+      timeout: 15000
     });
-    if (child && typeof child.unref === 'function') {
-      child.unref();
+    if (bootstrapRes && bootstrapRes.error) {
+      throw bootstrapRes.error;
+    }
+    if (bootstrapRes && typeof bootstrapRes.status === 'number' && bootstrapRes.status !== 0) {
+      throw new Error(`Failed to launch hidden PowerShell updater (exit=${bootstrapRes.status})`);
     }
     return { installerPath: resolved, args, scriptPath, delayed: true };
   }
@@ -568,7 +577,8 @@ module.exports = {
   findVerifiedInstaller,
   buildInstallerLaunchArgs,
   resolveWindowsPowerShellExe,
-  resolveWindowsConhostExe,
+  encodePowerShellCommand,
+  buildHiddenPs1LaunchCommand,
   buildDelayedInstallerScript,
   prepareInstallerFile,
   launchInstallerUpdate,
