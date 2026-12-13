@@ -209,6 +209,7 @@ let lastWebUpdateCheckAt = 0;
 let webUpdateCheckInFlight = false;
 let pendingRestoreRoomToken = '';
 let currentWebEntryAssets = { js: '', css: '' };
+let isUnmounted = false;
 
 const routeRoomToken = computed(() => String(route.params?.token || '').trim());
 const accountKey = computed(() => (auth.value.authenticated ? resolveAccountKey(auth.value) : ''));
@@ -580,12 +581,14 @@ function isIdleForWebAutoReload() {
       iosGuideOpen.value ||
       editNicknameModalOpen.value ||
       showMandatoryNicknameModal.value ||
-      workspaceRef.value?.hasOpenLightbox?.()
+      workspaceRef.value?.hasOpenLightbox?.() ||
+      workspaceRef.value?.hasOpenVideoPlayer?.()
   );
   return isSafeToAutoReload({ hasActiveUploads, hasDraftText, hasOpenModal });
 }
 
 function triggerWebHotReload(assetKey) {
+  if (isUnmounted) return;
   if (activeRoomToken.value) {
     saveRestoreRoomToken(activeRoomToken.value);
   }
@@ -611,6 +614,7 @@ function handleDismissWebUpdateBanner() {
 
 async function checkWebAppUpdate({ force = false } = {}) {
   if (
+    isUnmounted ||
     typeof window === 'undefined' ||
     !auth.value.authenticated ||
     offlineMode.value ||
@@ -640,7 +644,7 @@ async function checkWebAppUpdate({ force = false } = {}) {
       currentAssets: currentWebEntryAssets,
       nowMs: now
     });
-    if (!res.hasUpdate || !res.assetKey) return;
+    if (isUnmounted || !res.hasUpdate || !res.assetKey) return;
 
     webUpdateAvailableKey.value = res.assetKey;
     if (isIdleForWebAutoReload() && canAutoReloadForAsset(res.assetKey)) {
@@ -816,6 +820,7 @@ async function refreshRoomList(showFeedback = false) {
 }
 
 async function openRoom(token, { pushRoute = true } = {}) {
+  if (isUnmounted) return;
   const clean = String(token || '').trim();
   if (!clean) return;
   const seq = ++roomLoadSeq;
@@ -855,7 +860,7 @@ async function openRoom(token, { pushRoute = true } = {}) {
     initialLoading.value = true;
   }
 
-  if (pushRoute && route.path !== `/r/${clean}`) {
+  if (!isUnmounted && pushRoute && route.path !== `/r/${clean}`) {
     router.push(`/r/${clean}`).catch(() => {});
   }
 
@@ -1471,6 +1476,7 @@ function handleBackFromSettings() {
 }
 
 function applyPostAuthLanding(preferredToken = '') {
+  if (isUnmounted) return;
   const restoreTok =
     pendingRestoreRoomToken &&
     (rooms.value.length === 0 || rooms.value.some((r) => r.token === pendingRestoreRoomToken))
@@ -1520,9 +1526,11 @@ function applyPostAuthLanding(preferredToken = '') {
 }
 
 async function bootstrapSession(preferredToken = '', loginResult = null) {
+  if (isUnmounted) return;
   bootstrapping.value = true;
   try {
     const st = await fetchSessionState();
+    if (isUnmounted) return;
     const action = resolveOfflineBootstrapAction(st, loadOfflineAuthSnapshot());
 
     if (action.mode === 'online') {
@@ -1544,13 +1552,14 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       } else {
         // Hydrate cached rooms immediately after confirmed authentication, then refresh in background
         const cachedRooms = await chatCache.getRooms(key);
+        if (isUnmounted) return;
         if (cachedRooms.length > 0) {
           rooms.value = cachedRooms;
           sseManager.startGlobal(authedState.isAdmin);
           applyPostAuthLanding(preferredToken);
           fetchRooms(authedState.isAdmin)
             .then((freshRooms) => {
-              if (!auth.value.authenticated || resolveAccountKey(auth.value) !== key) return;
+              if (isUnmounted || !auth.value.authenticated || resolveAccountKey(auth.value) !== key) return;
               rooms.value = freshRooms;
               chatCache.saveRooms(key, freshRooms).catch(() => {});
               if (!activeRoomToken.value) {
@@ -1558,10 +1567,11 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
               }
             })
             .catch((err) => {
-              if (err?.status === 401) handleSessionExpired();
+              if (!isUnmounted && err?.status === 401) handleSessionExpired();
             });
         } else {
           const freshRooms = await fetchRooms(authedState.isAdmin).catch(() => []);
+          if (isUnmounted) return;
           rooms.value = freshRooms;
           chatCache.saveRooms(key, freshRooms).catch(() => {});
           sseManager.startGlobal(authedState.isAdmin);
@@ -1574,6 +1584,7 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       asStaff.value = Boolean(action.auth.isAdmin);
       const key = resolveAccountKey(action.auth);
       const cachedRooms = key ? await chatCache.getRooms(key) : [];
+      if (isUnmounted) return;
       rooms.value = cachedRooms;
       sseManager.stop();
       applyPostAuthLanding(preferredToken);
@@ -1589,7 +1600,9 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       sseManager.stop();
     }
   } finally {
-    bootstrapping.value = false;
+    if (!isUnmounted) {
+      bootstrapping.value = false;
+    }
   }
 }
 
@@ -1612,6 +1625,7 @@ function handleNicknameSaved({ nickname }) {
 }
 
 function handleSessionExpired() {
+  if (isUnmounted) return;
   offlineMode.value = false;
   clearOfflineAuthSnapshot();
   sseManager.stop();
@@ -1963,6 +1977,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
   syncChatShellViewportLock(false);
   isResizingSidebar.value = false;
   cleanupSidebarResizeListeners();

@@ -1501,6 +1501,10 @@ function hasOpenLightbox() {
   return Boolean(lightboxState.value || videoPlayerState.value);
 }
 
+function hasOpenVideoPlayer() {
+  return Boolean(videoPlayerState.value);
+}
+
 defineExpose({
   scrollToBottom,
   forceScrollForSend,
@@ -1508,6 +1512,7 @@ defineExpose({
   focusInput,
   hasDraftText,
   hasOpenLightbox,
+  hasOpenVideoPlayer,
   handleMessageDeleted
 });
 </script>

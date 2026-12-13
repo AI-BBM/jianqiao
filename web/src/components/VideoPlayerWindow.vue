@@ -1,13 +1,16 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
+  VIDEO_LOAD_TIMEOUT_MS,
   VIDEO_PLAYBACK_RATES,
   applyFloatingDrag,
   applyFloatingResize,
   clampFloatingRect,
+  classifyVideoMediaError,
   computeInitialFloatingRect,
   isCompactVideoViewport,
   isSafeVideoId,
+  isVideoElementReady,
   sanitizeVideoFileName
 } from '../utils/videoPlayer.js';
 
@@ -41,6 +44,7 @@ const playbackRate = ref(1);
 const rateMenuOpen = ref(false);
 const alwaysOnTop = ref(false);
 const downloading = ref(false);
+const openingNative = ref(false);
 const downloadHint = ref('');
 const videoReloadKey = ref(0);
 
@@ -50,6 +54,7 @@ let pointerStartX = 0;
 let pointerStartY = 0;
 let rectStartSnapshot = null;
 let downloadHintTimer = null;
+let loadWatchdogTimer = null;
 
 const isStandalone = computed(() => props.mode === 'standalone');
 const isCompact = computed(() => !isStandalone.value && isCompactVideoViewport(viewportWidth.value));
@@ -120,7 +125,40 @@ function requestClose() {
   emit('close');
 }
 
+function clearLoadWatchdog() {
+  if (loadWatchdogTimer) {
+    clearTimeout(loadWatchdogTimer);
+    loadWatchdogTimer = null;
+  }
+}
+
+function startLoadWatchdog() {
+  clearLoadWatchdog();
+  loadWatchdogTimer = setTimeout(() => {
+    loadWatchdogTimer = null;
+    const el = videoRef.value;
+    if (isVideoElementReady(el)) {
+      handleVideoCanPlay();
+      return;
+    }
+    if (isLoading.value && !loadError.value) {
+      isLoading.value = false;
+      loadError.value = classifyVideoMediaError('timeout');
+    }
+  }, VIDEO_LOAD_TIMEOUT_MS);
+}
+
+function handleVideoMetadata() {
+  const el = videoRef.value;
+  if (!el) return;
+  el.playbackRate = playbackRate.value;
+  if (isVideoElementReady(el)) {
+    handleVideoCanPlay();
+  }
+}
+
 function handleVideoCanPlay() {
+  clearLoadWatchdog();
   isLoading.value = false;
   loadError.value = '';
   const el = videoRef.value;
@@ -129,23 +167,64 @@ function handleVideoCanPlay() {
   }
 }
 
+function handleVideoProgress() {
+  if (isLoading.value) {
+    handleVideoCanPlay();
+  }
+}
+
+function handleVideoWaiting() {
+  if (!loadError.value && !isVideoElementReady(videoRef.value)) {
+    isLoading.value = true;
+    startLoadWatchdog();
+  }
+}
+
+function handleVideoStalled() {
+  if (!loadError.value && !isVideoElementReady(videoRef.value)) {
+    startLoadWatchdog();
+  }
+}
+
 function handleVideoError() {
+  clearLoadWatchdog();
   isLoading.value = false;
-  loadError.value = '视频加载或解码失败，建议点击「下载」使用本机播放器打开。';
+  const code = videoRef.value?.error?.code || 0;
+  loadError.value = classifyVideoMediaError(code);
+}
+
+function startPlaybackForCurrentElement() {
+  const el = videoRef.value;
+  if (!el) return;
+  el.playbackRate = playbackRate.value;
+  if (isVideoElementReady(el)) {
+    handleVideoCanPlay();
+  } else {
+    startLoadWatchdog();
+  }
+  try {
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch((err) => {
+        if (err && err.name === 'NotAllowedError') {
+          // Autoplay blocked without user gesture: reveal native controls instead of spinning forever
+          if (el.readyState >= 1) {
+            clearLoadWatchdog();
+            isLoading.value = false;
+          }
+        }
+      });
+    }
+  } catch {}
 }
 
 function retryLoadVideo() {
+  clearLoadWatchdog();
   loadError.value = '';
   isLoading.value = true;
   videoReloadKey.value += 1;
   nextTick(() => {
-    const el = videoRef.value;
-    if (el) {
-      try {
-        el.load();
-        el.play().catch(() => {});
-      } catch {}
-    }
+    startPlaybackForCurrentElement();
   });
 }
 
@@ -198,6 +277,28 @@ async function toggleFullscreen() {
 function handleFullscreenChange() {
   if (typeof document === 'undefined') return;
   isFullscreen.value = Boolean(document.fullscreenElement);
+}
+
+async function handleOpenNativePlayerClick() {
+  if (!canUseDesktopDownload.value || openingNative.value) return;
+  openingNative.value = true;
+  try {
+    const res = await window.jianqiaoDesktop.openOrDownloadAttachment({
+      roomToken: props.roomToken,
+      attachmentId: props.attachmentId,
+      fileName: displayFileName.value,
+      mode: 'preview'
+    });
+    if (res && res.ok) {
+      showDownloadHint('已调用本机播放器打开');
+    } else if (res && res.error) {
+      showDownloadHint(res.error);
+    }
+  } catch {
+    showDownloadHint('打开失败，请点击「下载原视频」');
+  } finally {
+    openingNative.value = false;
+  }
 }
 
 async function handleDownloadClick(ev) {
@@ -368,14 +469,13 @@ function handleDocumentPointerDown(ev) {
 watch(
   () => props.src,
   () => {
+    pauseAndCleanupVideo();
+    clearLoadWatchdog();
     isLoading.value = true;
     loadError.value = '';
     rateMenuOpen.value = false;
     nextTick(() => {
-      if (videoRef.value) {
-        videoRef.value.playbackRate = playbackRate.value;
-        videoRef.value.play().catch(() => {});
-      }
+      startPlaybackForCurrentElement();
     });
   }
 );
@@ -386,14 +486,12 @@ onMounted(() => {
   window.addEventListener('pointerdown', handleDocumentPointerDown);
   document.addEventListener('fullscreenchange', handleFullscreenChange);
   nextTick(() => {
-    if (videoRef.value) {
-      videoRef.value.playbackRate = playbackRate.value;
-      videoRef.value.play().catch(() => {});
-    }
+    startPlaybackForCurrentElement();
   });
 });
 
 onBeforeUnmount(() => {
+  clearLoadWatchdog();
   pauseAndCleanupVideo();
   onPointerUp();
   if (downloadHintTimer) {
@@ -530,13 +628,18 @@ onBeforeUnmount(() => {
           autoplay
           playsinline
           preload="auto"
+          @loadedmetadata="handleVideoMetadata"
           @loadeddata="handleVideoCanPlay"
           @canplay="handleVideoCanPlay"
+          @canplaythrough="handleVideoCanPlay"
           @playing="handleVideoCanPlay"
+          @timeupdate="handleVideoProgress"
+          @waiting="handleVideoWaiting"
+          @stalled="handleVideoStalled"
           @error="handleVideoError"
         />
 
-        <div v-if="isLoading && !loadError" class="vpw-overlay">
+        <div v-if="isLoading && !loadError" class="vpw-overlay is-loading">
           <span class="vpw-spinner" />
           <span class="vpw-overlay-text">正在加载视频…</span>
         </div>
@@ -545,6 +648,15 @@ onBeforeUnmount(() => {
           <div class="vpw-error-title">{{ loadError }}</div>
           <div class="vpw-error-actions">
             <button type="button" class="vpw-btn" @click="retryLoadVideo">重试加载</button>
+            <button
+              v-if="canUseDesktopDownload"
+              type="button"
+              class="vpw-btn"
+              :disabled="openingNative"
+              @click="handleOpenNativePlayerClick"
+            >
+              {{ openingNative ? '正在打开…' : '本机播放器打开' }}
+            </button>
             <a
               class="vpw-btn vpw-btn-primary"
               :href="effectiveDownloadUrl"
@@ -806,7 +918,13 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 
+.vpw-overlay.is-loading {
+  pointer-events: none;
+  background: rgba(11, 14, 20, 0.48);
+}
+
 .vpw-overlay.is-error {
+  pointer-events: auto;
   background: rgba(11, 14, 20, 0.9);
 }
 
