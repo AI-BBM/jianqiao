@@ -6,20 +6,26 @@ import OfficialLandingPage from './components/OfficialLandingPage.vue';
 import VideoPlayerWindow from './components/VideoPlayerWindow.vue';
 import { APP_PAGE_TITLE, LANDING_PAGE_TITLE } from './utils/landing.js';
 import { resolveTheme, THEME_STORAGE_KEY } from './utils/navigation.js';
-import { parseStandaloneVideoRoute } from './utils/videoPlayer.js';
+import { resolveAppShellView } from './utils/videoPlayer.js';
 
 const route = useRoute();
 const router = useRouter();
 
-const standaloneVideoParams = computed(() => parseStandaloneVideoRoute(route));
-const isLandingRoute = computed(() => !standaloneVideoParams.value && route.name === 'home');
+const appView = computed(() =>
+  resolveAppShellView(route, typeof window !== 'undefined' ? window.location : null)
+);
+const standaloneVideoParams = computed(() => appView.value.video);
+const isLandingRoute = computed(() => appView.value.view === 'landing');
 const themePreference = ref('system');
 const effectiveTheme = ref('light');
 let darkMediaQuery = null;
 
 function syncDocumentChrome() {
+  if (appView.value.view === 'pending') {
+    return;
+  }
   const standaloneVideo = standaloneVideoParams.value;
-  if (standaloneVideo) {
+  if (appView.value.view === 'video' && standaloneVideo) {
     document.documentElement.dataset.page = 'video-player';
     document.title = `${standaloneVideo.fileName} - 舰桥视频播放`;
     const meta = document.getElementById('themeColorMeta');
@@ -66,7 +72,7 @@ function handleOpenWebApp() {
   router.push('/app').catch(() => {});
 }
 
-watch([isLandingRoute, standaloneVideoParams], () => {
+watch(appView, () => {
   syncDocumentChrome();
 });
 
@@ -92,7 +98,7 @@ onBeforeUnmount(() => {
 
 <template>
   <VideoPlayerWindow
-    v-if="standaloneVideoParams"
+    v-if="appView.view === 'video' && standaloneVideoParams"
     mode="standalone"
     :src="standaloneVideoParams.src"
     :download-url="standaloneVideoParams.downloadUrl"
@@ -101,11 +107,11 @@ onBeforeUnmount(() => {
     :file-name="standaloneVideoParams.fileName"
   />
   <OfficialLandingPage
-    v-else-if="isLandingRoute"
+    v-else-if="appView.view === 'landing'"
     :theme-preference="themePreference"
     :effective-theme="effectiveTheme"
     @select-theme="(pref) => applyThemePreference(pref, true)"
     @open-app="handleOpenWebApp"
   />
-  <ChatShellApp v-else />
+  <ChatShellApp v-else-if="appView.view === 'chat'" />
 </template>

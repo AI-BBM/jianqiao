@@ -6,16 +6,21 @@ import {
   FLOATING_MAX_WIDTH,
   FLOATING_MIN_HEIGHT,
   FLOATING_MIN_WIDTH,
+  VIDEO_LOAD_TIMEOUT_MS,
   VIDEO_PLAYBACK_RATES,
   applyFloatingDrag,
   applyFloatingResize,
   clampFloatingRect,
+  classifyVideoMediaError,
   computeInitialFloatingRect,
   formatVideoDuration,
   isCompactVideoViewport,
   isSafeVideoId,
+  isVideoElementReady,
   openVideoWithDesktopFallback,
+  parseStandaloneVideoLocation,
   parseStandaloneVideoRoute,
+  resolveAppShellView,
   sanitizeVideoFileName
 } from '../src/utils/videoPlayer.js';
 
@@ -236,16 +241,151 @@ describe('videoPlayer pure utilities', () => {
     expect(openWeb).toHaveBeenCalledTimes(3);
   });
 
-  it('verifies App.vue standalone isolation and ChatWorkspace preview card contract', () => {
+  it('parses standalone video location directly before vue-router isReady() and resolves app shell view safely', () => {
+    // 1) Direct window.location parsing works even before vue-router matches routes
+    expect(
+      parseStandaloneVideoLocation({
+        pathname: '/app',
+        search: '?video_window=1&room=tok_room_1&att=att_vid_99&name=buai_karaoke_v2.mp4'
+      })
+    ).toEqual({
+      roomToken: 'tok_room_1',
+      attachmentId: 'att_vid_99',
+      fileName: 'buai_karaoke_v2.mp4',
+      src: '/api/rooms/tok_room_1/attachments/att_vid_99',
+      downloadUrl: '/api/rooms/tok_room_1/attachments/att_vid_99?download=1'
+    });
+
+    expect(
+      parseStandaloneVideoLocation({
+        pathname: '/r/tok_room_1',
+        search: '?video_window=1&room=tok_room_1&att=att_vid_99'
+      })
+    ).toBeNull();
+
+    expect(
+      parseStandaloneVideoLocation({
+        pathname: '/app',
+        search: '?video_window=1&room=../evil&att=att_vid_99'
+      })
+    ).toBeNull();
+
+    // 2) Before router.isReady() (START_LOCATION: name is undefined, matched is empty):
+    //    - standalone video URL MUST resolve directly to 'video' (NEVER 'chat'!)
+    const startLoc = { name: undefined, path: '/', query: {}, matched: [] };
+    const preReadyVideo = resolveAppShellView(startLoc, {
+      pathname: '/app',
+      search: '?video_window=1&room=room_huiben&att=att_vid1&name=sample.mp4'
+    });
+    expect(preReadyVideo.view).toBe('video');
+    expect(preReadyVideo.video?.roomToken).toBe('room_huiben');
+    expect(preReadyVideo.video?.attachmentId).toBe('att_vid1');
+    expect(preReadyVideo.video?.fileName).toBe('sample.mp4');
+
+    //    - non-video URL before router.isReady() MUST resolve to 'pending' (NEVER prematurely mount ChatShellApp!)
+    expect(resolveAppShellView(startLoc, { pathname: '/app', search: '' })).toEqual({
+      view: 'pending',
+      video: null
+    });
+    expect(resolveAppShellView(startLoc, { pathname: '/', search: '' })).toEqual({
+      view: 'pending',
+      video: null
+    });
+
+    // 3) After router.isReady():
+    expect(
+      resolveAppShellView({
+        name: 'app',
+        path: '/app',
+        query: { video_window: '1', room: 'r1', att: 'a1', name: 'clip.mp4' },
+        matched: [{}]
+      })
+    ).toMatchObject({
+      view: 'video',
+      video: { roomToken: 'r1', attachmentId: 'a1', fileName: 'clip.mp4' }
+    });
+
+    expect(resolveAppShellView({ name: 'home', path: '/', query: {}, matched: [{}] })).toEqual({
+      view: 'landing',
+      video: null
+    });
+
+    expect(resolveAppShellView({ name: 'app', path: '/app', query: {}, matched: [{}] })).toEqual({
+      view: 'chat',
+      video: null
+    });
+
+    expect(
+      resolveAppShellView({ name: 'room', path: '/r/r1', params: { token: 'r1' }, query: {}, matched: [{}] })
+    ).toEqual({
+      view: 'chat',
+      video: null
+    });
+
+    // Invalid params on /app?video_window=1 must still be rejected cleanly
+    expect(
+      resolveAppShellView({
+        name: 'app',
+        path: '/app',
+        query: { video_window: '1', room: '../bad', att: 'a1' },
+        matched: [{}]
+      })
+    ).toEqual({
+      view: 'chat',
+      video: null
+    });
+  });
+
+  it('classifies video media error codes, timeout, and readyState accurately', () => {
+    expect(VIDEO_LOAD_TIMEOUT_MS).toBeGreaterThanOrEqual(10000);
+    expect(classifyVideoMediaError(1)).toContain('中断');
+    expect(classifyVideoMediaError(2)).toContain('网络');
+    expect(classifyVideoMediaError(3)).toContain('解码');
+    expect(classifyVideoMediaError(4)).toContain('格式');
+    expect(classifyVideoMediaError('timeout')).toContain('超时');
+    expect(classifyVideoMediaError(0)).toContain('下载');
+
+    expect(isVideoElementReady(null)).toBe(false);
+    expect(isVideoElementReady({ readyState: 0 })).toBe(false);
+    expect(isVideoElementReady({ readyState: 1 })).toBe(false);
+    expect(isVideoElementReady({ readyState: 2 })).toBe(true);
+    expect(isVideoElementReady({ readyState: 4 })).toBe(true);
+  });
+
+  it('verifies main.js router.isReady() gate, App.vue isolation, index.html title/page init, ChatShellApp unmount guard, and VideoPlayerWindow resilience', () => {
+    const mainSrc = readFileSync(resolve(process.cwd(), 'src/main.js'), 'utf8');
+    expect(mainSrc).toContain('router.isReady()');
+    expect(mainSrc).toContain('parseStandaloneVideoLocation');
+
     const appSrc = readFileSync(resolve(process.cwd(), 'src/App.vue'), 'utf8');
-    expect(appSrc).toContain('parseStandaloneVideoRoute');
+    expect(appSrc).toContain('resolveAppShellView');
     expect(appSrc).toContain('VideoPlayerWindow');
     expect(appSrc).toContain('mode="standalone"');
+    expect(appSrc).toContain("appView.view === 'chat'");
+    expect(appSrc).not.toMatch(/<ChatShellApp\s+v-else\s*\/>/);
+
+    const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    expect(indexHtml).toContain('video_window');
+    expect(indexHtml).toContain('video-player');
+
+    const shellSrc = readFileSync(resolve(process.cwd(), 'src/components/ChatShellApp.vue'), 'utf8');
+    expect(shellSrc).toContain('isUnmounted');
+    expect(shellSrc).toContain('hasOpenVideoPlayer');
+
+    const playerSrc = readFileSync(resolve(process.cwd(), 'src/components/VideoPlayerWindow.vue'), 'utf8');
+    expect(playerSrc).toContain('classifyVideoMediaError');
+    expect(playerSrc).toContain('VIDEO_LOAD_TIMEOUT_MS');
+    expect(playerSrc).toContain('@loadedmetadata');
+    expect(playerSrc).toContain('@canplaythrough');
+    expect(playerSrc).toContain('@timeupdate');
+    expect(playerSrc).toContain('@stalled');
+    expect(playerSrc).toContain("mode: 'preview'");
 
     const wsSrc = readFileSync(resolve(process.cwd(), 'src/components/ChatWorkspace.vue'), 'utf8');
     expect(wsSrc).toContain('msg-video-card');
     expect(wsSrc).toContain('VideoPlayerWindow');
     expect(wsSrc).toContain('openVideoWithDesktopFallback');
+    expect(wsSrc).toContain('hasOpenVideoPlayer');
     expect(wsSrc).not.toMatch(/<video[\s\S]{0,180}class="msg-video"[\s\S]{0,120}controls/);
   });
 });

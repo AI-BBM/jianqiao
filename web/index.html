@@ -26,6 +26,22 @@
     (() => {
       try {
         const p = (window.location && window.location.pathname) || '/';
+        const qs = new URLSearchParams((window.location && window.location.search) || '');
+        const isStandaloneVideo =
+          p === '/app' &&
+          qs.get('video_window') === '1' &&
+          Boolean((qs.get('room') || '').trim()) &&
+          Boolean((qs.get('att') || '').trim());
+        const m = document.getElementById('themeColorMeta');
+        if (isStandaloneVideo) {
+          document.documentElement.dataset.page = 'video-player';
+          document.documentElement.dataset.theme = 'dark';
+          const rawName = (qs.get('name') || '').replace(/[\x00-\x1f\x7f]/g, '').trim();
+          const safeName = rawName ? rawName.slice(0, 120) : '视频播放';
+          document.title = safeName + ' - 舰桥视频播放';
+          if (m) m.setAttribute('content', '#0b0e14');
+          return;
+        }
         const isLanding = p === '/' || p === '/home' || p === '/download-page';
         document.documentElement.dataset.page = isLanding ? 'landing' : 'app';
         if (!isLanding) {
@@ -38,7 +54,6 @@
             window.matchMedia &&
             window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-        const m = document.getElementById('themeColorMeta');
         if (m) {
           const lightColor = isLanding ? '#ffffff' : '#ededed';
           const darkColor = isLanding ? '#000000' : '#111111';

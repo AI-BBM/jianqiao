@@ -8,6 +8,7 @@ export const FLOATING_MAX_HEIGHT = 720;
 export const FLOATING_EDGE_MARGIN = 8;
 export const MOBILE_VIDEO_BREAKPOINT = 768;
 export const MAX_VIDEO_FILENAME_LEN = 120;
+export const VIDEO_LOAD_TIMEOUT_MS = 15000;
 
 export function isSafeVideoId(raw) {
   if (typeof raw !== 'string') return false;
@@ -73,6 +74,75 @@ export function parseStandaloneVideoRoute(route) {
     src: base,
     downloadUrl: `${base}?download=1`
   };
+}
+
+export function parseStandaloneVideoLocation(locationLike) {
+  if (!locationLike || typeof locationLike !== 'object') return null;
+  const pathname = String(locationLike.pathname || '').trim();
+  if (pathname !== '/app') return null;
+  let params;
+  try {
+    params = new URLSearchParams(String(locationLike.search || ''));
+  } catch {
+    return null;
+  }
+  if (String(params.get('video_window') || '').trim() !== '1') return null;
+  const roomToken = String(params.get('room') || '').trim();
+  const attachmentId = String(params.get('att') || '').trim();
+  if (!isSafeVideoId(roomToken) || !isSafeVideoId(attachmentId)) {
+    return null;
+  }
+  const fileName = sanitizeVideoFileName(params.get('name') || '', '视频播放');
+  const base = `/api/rooms/${encodeURIComponent(roomToken)}/attachments/${encodeURIComponent(attachmentId)}`;
+  return {
+    roomToken,
+    attachmentId,
+    fileName,
+    src: base,
+    downloadUrl: `${base}?download=1`
+  };
+}
+
+export function resolveAppShellView(route, locationLike = null) {
+  const fromRoute = parseStandaloneVideoRoute(route);
+  if (fromRoute) {
+    return { view: 'video', video: fromRoute };
+  }
+  // Before vue-router finishes initial navigation (START_LOCATION has no route.name),
+  // NEVER fall through to ChatShellApp — resolve standalone video from location or stay pending.
+  if (!route || !route.name) {
+    const fromLocation = parseStandaloneVideoLocation(locationLike);
+    if (fromLocation) {
+      return { view: 'video', video: fromLocation };
+    }
+    return { view: 'pending', video: null };
+  }
+  if (route.name === 'home') {
+    return { view: 'landing', video: null };
+  }
+  return { view: 'chat', video: null };
+}
+
+export function isVideoElementReady(el) {
+  return Boolean(el && Number(el.readyState) >= 2);
+}
+
+export function classifyVideoMediaError(errorCode) {
+  if (errorCode === 'timeout') {
+    return '视频加载超时，可能是网络较慢、文件较大或编码暂不支持在线解码，请点击「重试加载」或下载后使用本机播放器打开。';
+  }
+  switch (Number(errorCode || 0)) {
+    case 1:
+      return '视频加载被中断，请点击「重试加载」或下载后使用本机播放器打开。';
+    case 2:
+      return '网络异常导致视频加载中断，请检查网络后重试，或点击「下载」使用本机播放器打开。';
+    case 3:
+      return '视频解码失败（可能包含当前环境不支持的音视频编码），建议点击「下载」使用本机播放器打开。';
+    case 4:
+      return '暂不支持该视频格式或访问已失效，请重试加载，或点击「下载」使用本机播放器打开。';
+    default:
+      return '视频加载或解码失败，建议点击「下载」使用本机播放器打开。';
+  }
 }
 
 export function isCompactVideoViewport(viewportWidth) {

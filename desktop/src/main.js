@@ -32,7 +32,7 @@ const mediaCacheMod = require('./media-cache');
 const videoPlayerMod = require('./video-player-window');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.21';
+const APP_VERSION = pkg.version || '2.5.22';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -755,6 +755,7 @@ if (!gotSingleInstanceLock) {
     const allowedPermissions = new Set([
       'notifications',
       'media',
+      'fullscreen',
       'clipboard-read',
       'clipboard-sanitized-write'
     ]);

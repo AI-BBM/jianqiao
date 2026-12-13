@@ -122,7 +122,9 @@ function createVideoPlayerWindowManager({
 }) {
   let videoWindow = null;
   let currentKey = '';
+  let currentUrl = '';
   let alwaysOnTop = false;
+  let inPageGuardCount = 0;
 
   function getWindow() {
     if (!videoWindow || videoWindow.isDestroyed()) {
@@ -158,11 +160,18 @@ function createVideoPlayerWindowManager({
     const existing = getWindow();
     if (existing) {
       const switched = nextKey !== currentKey;
+      const existingUrl =
+        existing.webContents && typeof existing.webContents.getURL === 'function'
+          ? existing.webContents.getURL()
+          : '';
+      const drifted = !isAllowedVideoNavigationUrl(existingUrl, getAllowedOrigin());
       currentKey = nextKey;
+      currentUrl = built.url;
+      inPageGuardCount = 0;
       try {
         existing.setTitle(built.title);
       } catch {}
-      if (switched) {
+      if (switched || drifted) {
         await existing.loadURL(built.url);
       }
       if (existing.isMinimized()) {
@@ -207,7 +216,7 @@ function createVideoPlayerWindowManager({
       show: true,
       webPreferences: {
         preload: preloadPath,
-        additionalArguments: [`--jianqiao-version=${appVersion || '2.5.21'}`],
+        additionalArguments: [`--jianqiao-version=${appVersion || '2.5.22'}`],
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -218,7 +227,9 @@ function createVideoPlayerWindowManager({
 
     videoWindow = win;
     currentKey = nextKey;
+    currentUrl = built.url;
     alwaysOnTop = false;
+    inPageGuardCount = 0;
 
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (navPolicy.isSafeExternalUrl(url) && typeof openExternalSafely === 'function') {
@@ -229,11 +240,40 @@ function createVideoPlayerWindowManager({
 
     win.webContents.on('will-navigate', (event, url) => {
       if (isAllowedVideoNavigationUrl(url, getAllowedOrigin())) {
+        currentUrl = url;
+        inPageGuardCount = 0;
         return;
       }
       event.preventDefault();
-      if (navPolicy.isSafeExternalUrl(url) && typeof openExternalSafely === 'function') {
-        openExternalSafely(url);
+      const verdict = navPolicy.evaluateNavigation(url, getAllowedOrigin());
+      if (verdict.action === 'external' && typeof openExternalSafely === 'function') {
+        openExternalSafely(verdict.normalizedUrl);
+      }
+    });
+
+    const guardAllowedVideoUrl = (_event, url) => {
+      if (isAllowedVideoNavigationUrl(url, getAllowedOrigin())) {
+        currentUrl = url;
+        inPageGuardCount = 0;
+        return;
+      }
+      if (currentUrl && inPageGuardCount < 2) {
+        inPageGuardCount += 1;
+        try {
+          const maybePromise = win.loadURL(currentUrl);
+          if (maybePromise && typeof maybePromise.catch === 'function') {
+            maybePromise.catch(() => {});
+          }
+        } catch {}
+      }
+    };
+
+    win.webContents.on('did-navigate-in-page', guardAllowedVideoUrl);
+    win.webContents.on('did-navigate', guardAllowedVideoUrl);
+
+    win.on('page-title-updated', (event, title) => {
+      if (!String(title || '').includes('舰桥视频播放')) {
+        event.preventDefault();
       }
     });
 
@@ -241,7 +281,9 @@ function createVideoPlayerWindowManager({
       if (videoWindow === win) {
         videoWindow = null;
         currentKey = '';
+        currentUrl = '';
         alwaysOnTop = false;
+        inPageGuardCount = 0;
       }
     });
 
@@ -277,7 +319,9 @@ function createVideoPlayerWindowManager({
     } catch {}
     videoWindow = null;
     currentKey = '';
+    currentUrl = '';
     alwaysOnTop = false;
+    inPageGuardCount = 0;
   }
 
   return {

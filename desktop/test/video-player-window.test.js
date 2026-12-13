@@ -210,7 +210,7 @@ test('createVideoPlayerWindowManager creates isolated top-level window, reuses s
   assert.deepEqual(win.opts.webPreferences.additionalArguments, ['--jianqiao-version=2.5.20']);
   assert.equal(win.loadedUrls.length, 1);
 
-  // Navigation guard blocks non-video URLs
+  // Navigation guard blocks external URLs and opens them externally
   let prevented = false;
   win.webContents._listeners.get('will-navigate')(
     { preventDefault: () => { prevented = true; } },
@@ -219,11 +219,39 @@ test('createVideoPlayerWindowManager creates isolated top-level window, reuses s
   assert.equal(prevented, true);
   assert.deepEqual(externalUrls, ['https://evil.example.com/phish']);
 
+  // Navigation guard blocks same-origin non-video URLs (e.g. /app or /r/room) WITHOUT opening external browser
+  let preventedSameOrigin = false;
+  win.webContents._listeners.get('will-navigate')(
+    { preventDefault: () => { preventedSameOrigin = true; } },
+    'https://chat.aibbm.cn/r/room_a'
+  );
+  assert.equal(preventedSameOrigin, true);
+  assert.deepEqual(externalUrls, ['https://evil.example.com/phish']);
+
+  // In-page SPA navigation guard (did-navigate-in-page) recovers immediately if renderer drifts to /r/... or /app
+  const urlsBeforeInPageGuard = win.loadedUrls.length;
+  const inPageHandler = win.webContents._listeners.get('did-navigate-in-page');
+  assert.equal(typeof inPageHandler, 'function');
+  inPageHandler({}, 'https://chat.aibbm.cn/r/room_a');
+  assert.equal(win.loadedUrls.length, urlsBeforeInPageGuard + 1);
+  assert.equal(win.loadedUrls[win.loadedUrls.length - 1], r1.url);
+
+  // Page title guard prevents non-video page title (e.g. '舰桥') from hijacking OS window title
+  const titleHandler = win.listeners.get('page-title-updated');
+  assert.equal(typeof titleHandler, 'function');
+  let titlePrevented = false;
+  titleHandler({ preventDefault: () => { titlePrevented = true; } }, '舰桥');
+  assert.equal(titlePrevented, true);
+  let validTitlePrevented = false;
+  titleHandler({ preventDefault: () => { validTitlePrevented = true; } }, 'first.mp4 - 舰桥视频播放');
+  assert.equal(validTitlePrevented, false);
+
   // Window open handler denies popups
   const openDecision = win.webContents._windowOpenHandler({ url: 'https://example.org/docs' });
   assert.deepEqual(openDecision, { action: 'deny' });
 
-  // 2) Opening same video reuses window without reloading URL
+  // 2) Opening same video reuses window without reloading URL when URL is healthy
+  const loadedBeforeSame = win.loadedUrls.length;
   win.minimized = true;
   const r2 = await manager.openVideo({
     roomToken: 'room_a',
@@ -234,10 +262,23 @@ test('createVideoPlayerWindowManager creates isolated top-level window, reuses s
   assert.equal(r2.reused, true);
   assert.equal(r2.switched, false);
   assert.equal(createdWindows.length, 1);
-  assert.equal(win.loadedUrls.length, 1);
+  assert.equal(win.loadedUrls.length, loadedBeforeSame);
   assert.equal(win.restoreCount, 1);
 
+  // 2b) Opening same video DOES reload if the window URL had drifted away from allowed video URL
+  win.webContents._url = 'https://chat.aibbm.cn/r/room_a';
+  const r2Recover = await manager.openVideo({
+    roomToken: 'room_a',
+    attachmentId: 'att_1',
+    fileName: 'first.mp4'
+  });
+  assert.equal(r2Recover.ok, true);
+  assert.equal(r2Recover.reused, true);
+  assert.equal(win.loadedUrls.length, loadedBeforeSame + 1);
+  assert.equal(win.webContents.getURL(), r1.url);
+
   // 3) Opening another video reuses single window and loads new video URL
+  const loadedBeforeSwitch = win.loadedUrls.length;
   const r3 = await manager.openVideo({
     roomToken: 'room_a',
     attachmentId: 'att_2',
@@ -247,7 +288,7 @@ test('createVideoPlayerWindowManager creates isolated top-level window, reuses s
   assert.equal(r3.reused, true);
   assert.equal(r3.switched, true);
   assert.equal(createdWindows.length, 1);
-  assert.equal(win.loadedUrls.length, 2);
+  assert.equal(win.loadedUrls.length, loadedBeforeSwitch + 1);
   assert.equal(win.title, 'second.mp4 - 舰桥视频播放');
 
   // 4) AlwaysOnTop toggle works and reports state
@@ -285,20 +326,21 @@ test('createVideoPlayerWindowManager creates isolated top-level window, reuses s
   assert.equal(manager.getWindow(), null);
 });
 
-test('main.js, preload.js, and package.json wire native video player IPC, download support, and v2.5.21', () => {
+test('main.js, preload.js, and package.json wire native video player IPC, download support, fullscreen permission, and v2.5.22', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
   const mainSrc = fs.readFileSync(path.resolve(__dirname, '../src/main.js'), 'utf8');
   const preloadSrc = fs.readFileSync(path.resolve(__dirname, '../src/preload.js'), 'utf8');
 
-  assert.equal(pkg.version, '2.5.21');
-  assert.match(mainSrc, /2\.5\.21/);
+  assert.equal(pkg.version, '2.5.22');
+  assert.match(mainSrc, /2\.5\.22/);
   assert.match(mainSrc, /video-player-window/);
   assert.match(mainSrc, /jianqiao:open-video-player/);
   assert.match(mainSrc, /jianqiao:set-video-always-on-top/);
   assert.match(mainSrc, /jianqiao:close-video-player/);
   assert.match(mainSrc, /isTrustedVideoSender/);
+  assert.match(mainSrc, /'fullscreen'/);
 
-  assert.match(preloadSrc, /2\.5\.21/);
+  assert.match(preloadSrc, /2\.5\.22/);
   assert.match(preloadSrc, /openVideoPlayer:/);
   assert.match(preloadSrc, /setVideoWindowAlwaysOnTop:/);
   assert.match(preloadSrc, /closeVideoPlayerWindow:/);
