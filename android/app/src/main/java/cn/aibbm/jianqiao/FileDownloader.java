@@ -81,14 +81,7 @@ public final class FileDownloader {
             HttpURLConnection conn = null;
             File partFile = null;
             try {
-                URL url = new URL(rawUrl);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(60000);
-                conn.setInstanceFollowRedirects(true);
-                ApiClient.applyAuthHeaders(appCtx, conn);
-                conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
+                conn = ApiClient.openGetWithSafeRedirects(appCtx, rawUrl, 15000, 120000);
 
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {
@@ -185,15 +178,7 @@ public final class FileDownloader {
         POOL.execute(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(rawUrl);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(60000);
-                conn.setInstanceFollowRedirects(true);
-
-                ApiClient.applyAuthHeaders(appCtx, conn);
-                conn.setRequestProperty("User-Agent", "WebChatAndroid/2.0");
+                conn = ApiClient.openGetWithSafeRedirects(appCtx, rawUrl, 15000, 120000);
 
                 int code = conn.getResponseCode();
                 if (code < 200 || code >= 300) {

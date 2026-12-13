@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -219,6 +220,7 @@ public final class ApiClient {
     }
 
     private static void syncCookiesFromConnection(Context ctx, HttpURLConnection conn) {
+        if (ctx == null || conn == null) return;
         SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String adminToken = sp.getString(KEY_ADMIN_SESSION, "");
         String userToken = sp.getString(KEY_USER_SESSION, "");
@@ -418,23 +420,40 @@ public final class ApiClient {
         return buildCookieHeader(base, adminTok, userTok);
     }
 
-    public static void applyAuthHeaders(Context ctx, HttpURLConnection conn) {
-        if (conn == null) return;
-        conn.setRequestProperty(RoomMembersHelper.CLIENT_TYPE_HEADER, RoomMembersHelper.CLIENT_TYPE_ANDROID);
-        if (ctx == null) return;
+    public static Map<String, String> buildAuthHeadersMap(Context ctx) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put(RoomMembersHelper.CLIENT_TYPE_HEADER, RoomMembersHelper.CLIENT_TYPE_ANDROID);
+        if (ctx == null) return headers;
         String cookies = getCookieHeader(ctx);
         if (cookies != null && !cookies.isEmpty()) {
-            conn.setRequestProperty("Cookie", cookies);
+            headers.put("Cookie", cookies);
         }
         String adminTok = getAdminSessionToken(ctx);
         if (!adminTok.isEmpty()) {
-            conn.setRequestProperty(HEADER_ADMIN_SESSION, adminTok);
+            headers.put(HEADER_ADMIN_SESSION, adminTok);
         }
         String userTok = getUserSessionToken(ctx);
         if (!userTok.isEmpty()) {
-            conn.setRequestProperty(HEADER_USER_SESSION, userTok);
+            headers.put(HEADER_USER_SESSION, userTok);
             if (adminTok.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + userTok);
+                headers.put("Authorization", "Bearer " + userTok);
+            }
+        }
+        return headers;
+    }
+
+    public static void applyAuthHeaders(Context ctx, HttpURLConnection conn) {
+        if (conn == null) return;
+        applyHeadersMap(conn, buildAuthHeadersMap(ctx));
+    }
+
+    private static void applyHeadersMap(HttpURLConnection conn, Map<String, String> headers) {
+        if (conn == null || headers == null || headers.isEmpty()) return;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String k = entry.getKey();
+            String v = entry.getValue();
+            if (k != null && !k.trim().isEmpty() && v != null) {
+                conn.setRequestProperty(k.trim(), v);
             }
         }
     }
@@ -918,13 +937,333 @@ public final class ApiClient {
     }
 
     public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, File file, boolean asStaff, String visibility) throws Exception {
+        return sendFileMessageInternal(
+                ctx,
+                AppState.BASE_URL,
+                buildAuthHeadersMap(ctx),
+                roomToken,
+                fileName,
+                mimeType,
+                file,
+                asStaff,
+                visibility,
+                false
+        );
+    }
+
+    public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, byte[] data, boolean asStaff) throws Exception {
+        return sendFileMessage(ctx, roomToken, fileName, mimeType, data, asStaff, Models.ChatMessage.VISIBILITY_PUBLIC);
+    }
+
+    public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, byte[] data, boolean asStaff, String visibility) throws Exception {
+        return sendBytesMessageInternal(
+                ctx,
+                AppState.BASE_URL,
+                buildAuthHeadersMap(ctx),
+                roomToken,
+                fileName,
+                mimeType,
+                data,
+                asStaff,
+                visibility,
+                false
+        );
+    }
+
+    static Models.ChatMessage sendFileMessageForTest(
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String fileName,
+            String mimeType,
+            File file,
+            boolean asStaff,
+            String visibility,
+            boolean allowLoopbackHttpForTest
+    ) throws Exception {
+        return sendFileMessageInternal(
+                null,
+                apiBase,
+                authHeaders,
+                roomToken,
+                fileName,
+                mimeType,
+                file,
+                asStaff,
+                visibility,
+                allowLoopbackHttpForTest
+        );
+    }
+
+    static Models.ChatMessage sendBytesMessageForTest(
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String fileName,
+            String mimeType,
+            byte[] data,
+            boolean asStaff,
+            String visibility,
+            boolean allowLoopbackHttpForTest
+    ) throws Exception {
+        return sendBytesMessageInternal(
+                null,
+                apiBase,
+                authHeaders,
+                roomToken,
+                fileName,
+                mimeType,
+                data,
+                asStaff,
+                visibility,
+                allowLoopbackHttpForTest
+        );
+    }
+
+    private static Models.ChatMessage sendFileMessageInternal(
+            Context ctx,
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String fileName,
+            String mimeType,
+            File file,
+            boolean asStaff,
+            String visibility,
+            boolean allowLoopbackHttpForTest
+    ) throws Exception {
         if (file == null || !file.isFile()) {
             throw new IOException("无法读取所选文件");
         }
+        String safeName = OssTransferHelper.sanitizeFileName(fileName);
+        String safeMime = OssTransferHelper.normalizeContentType(mimeType);
+        long sizeBytes = file.length();
+
+        OssTransferHelper.PresignResult presign = requestPresignedUpload(
+                ctx,
+                apiBase,
+                authHeaders,
+                roomToken,
+                safeName,
+                safeMime,
+                sizeBytes,
+                allowLoopbackHttpForTest
+        );
+        if (presign.getDecision() == OssTransferHelper.PresignDecision.AUTH_EXPIRED) {
+            throw new AuthExpiredException(presign.getErrorMessage());
+        }
+        if (presign.getDecision() == OssTransferHelper.PresignDecision.FALLBACK_MULTIPART) {
+            return sendFileMultipartInternal(ctx, apiBase, authHeaders, roomToken, safeName, safeMime, file, asStaff, visibility);
+        }
+        if (presign.getDecision() != OssTransferHelper.PresignDecision.DIRECT_UPLOAD) {
+            throw new IOException(presign.getErrorMessage());
+        }
+
+        putToPresignedOss(
+                presign.getUploadUrl(),
+                presign.getHeaders(),
+                safeMime,
+                sizeBytes,
+                file,
+                null,
+                allowLoopbackHttpForTest
+        );
+        return commitPresignedUpload(
+                ctx,
+                apiBase,
+                authHeaders,
+                roomToken,
+                presign.getUploadId(),
+                asStaff,
+                visibility
+        );
+    }
+
+    private static Models.ChatMessage sendBytesMessageInternal(
+            Context ctx,
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String fileName,
+            String mimeType,
+            byte[] data,
+            boolean asStaff,
+            String visibility,
+            boolean allowLoopbackHttpForTest
+    ) throws Exception {
+        if (data == null) {
+            throw new IOException("无法读取附件数据");
+        }
+        String safeName = OssTransferHelper.sanitizeFileName(fileName);
+        String safeMime = OssTransferHelper.normalizeContentType(mimeType);
+        long sizeBytes = data.length;
+
+        OssTransferHelper.PresignResult presign = requestPresignedUpload(
+                ctx,
+                apiBase,
+                authHeaders,
+                roomToken,
+                safeName,
+                safeMime,
+                sizeBytes,
+                allowLoopbackHttpForTest
+        );
+        if (presign.getDecision() == OssTransferHelper.PresignDecision.AUTH_EXPIRED) {
+            throw new AuthExpiredException(presign.getErrorMessage());
+        }
+        if (presign.getDecision() == OssTransferHelper.PresignDecision.FALLBACK_MULTIPART) {
+            return sendBytesMultipartInternal(ctx, apiBase, authHeaders, roomToken, safeName, safeMime, data, asStaff, visibility);
+        }
+        if (presign.getDecision() != OssTransferHelper.PresignDecision.DIRECT_UPLOAD) {
+            throw new IOException(presign.getErrorMessage());
+        }
+
+        putToPresignedOss(
+                presign.getUploadUrl(),
+                presign.getHeaders(),
+                safeMime,
+                sizeBytes,
+                null,
+                data,
+                allowLoopbackHttpForTest
+        );
+        return commitPresignedUpload(
+                ctx,
+                apiBase,
+                authHeaders,
+                roomToken,
+                presign.getUploadId(),
+                asStaff,
+                visibility
+        );
+    }
+
+    private static OssTransferHelper.PresignResult requestPresignedUpload(
+            Context ctx,
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String safeName,
+            String safeMime,
+            long sizeBytes,
+            boolean allowLoopbackHttpForTest
+    ) {
+        String encodedRoom = OssTransferHelper.encodePathSegment(roomToken);
+        String presignUrl = apiBase + "/api/rooms/" + encodedRoom + "/uploads/presign";
+        String payload = OssTransferHelper.buildPresignRequestJson(safeName, safeMime, sizeBytes);
+        HttpResult res = requestJsonWithHeaders(
+                ctx,
+                "POST",
+                presignUrl,
+                payload,
+                authHeaders,
+                OssTransferHelper.PRESIGN_CONNECT_TIMEOUT_MS,
+                OssTransferHelper.PRESIGN_READ_TIMEOUT_MS
+        );
+        return OssTransferHelper.parsePresignResponse(
+                res.code,
+                res.body,
+                sizeBytes,
+                allowLoopbackHttpForTest
+        );
+    }
+
+    private static void putToPresignedOss(
+            String uploadUrl,
+            Map<String, String> rawHeaders,
+            String fallbackMime,
+            long contentLength,
+            File fileOrNull,
+            byte[] bytesOrNull,
+            boolean allowLoopbackHttpForTest
+    ) throws IOException {
+        if (!OssTransferHelper.isSafePresignedUploadUrl(uploadUrl, allowLoopbackHttpForTest)) {
+            throw new IOException("直传地址安全校验失败，请稍后重试");
+        }
+        Map<String, String> headers = OssTransferHelper.sanitizePresignedPutHeaders(rawHeaders, fallbackMime);
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(uploadUrl).openConnection();
+            conn.setRequestMethod("PUT");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(OssTransferHelper.UPLOAD_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(OssTransferHelper.UPLOAD_READ_TIMEOUT_MS);
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(contentLength);
+            // Strictly apply only presign-returned non-auth headers; never attach Jianqiao auth headers to OSS
+            applyHeadersMap(conn, headers);
+
+            try (OutputStream out = conn.getOutputStream()) {
+                if (fileOrNull != null) {
+                    try (FileInputStream fis = new FileInputStream(fileOrNull)) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = fis.read(buf)) > 0) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                } else if (bytesOrNull != null && bytesOrNull.length > 0) {
+                    out.write(bytesOrNull);
+                }
+                out.flush();
+            }
+
+            int code = conn.getResponseCode();
+            readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code < 200 || code >= 300) {
+                if (code == 403) {
+                    throw new IOException("云端直传签名校验失败或已过期，请点击重试");
+                }
+                throw new IOException("云端直传失败（HTTP " + code + "），请点击重试");
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static Models.ChatMessage commitPresignedUpload(
+            Context ctx,
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String uploadId,
+            boolean asStaff,
+            String visibility
+    ) throws IOException {
+        String encodedRoom = OssTransferHelper.encodePathSegment(roomToken);
+        String commitUrl = apiBase + "/api/rooms/" + encodedRoom + "/messages";
+        String payload = OssTransferHelper.buildCommitMessageRequestJson(uploadId, asStaff, visibility);
+        HttpResult res = requestJsonWithHeaders(
+                ctx,
+                "POST",
+                commitUrl,
+                payload,
+                authHeaders,
+                OssTransferHelper.COMMIT_CONNECT_TIMEOUT_MS,
+                OssTransferHelper.COMMIT_READ_TIMEOUT_MS
+        );
+        if (res.code == 401) {
+            throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
+        }
+        if (!res.isOk()) {
+            throw new IOException(res.optErrorMessage("确认发送附件失败"));
+        }
+        return parseSentMessage(res.body, roomToken);
+    }
+
+    private static Models.ChatMessage sendFileMultipartInternal(
+            Context ctx,
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String safeName,
+            String safeMime,
+            File file,
+            boolean asStaff,
+            String visibility
+    ) throws IOException {
         String boundary = "----JianqiaoBoundary" + UUID.randomUUID().toString().replace("-", "");
-        String urlStr = AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages";
-        String safeName = (fileName != null && !fileName.isEmpty()) ? fileName.replace("\"", "_") : "attachment.bin";
-        String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
+        String urlStr = apiBase + "/api/rooms/" + OssTransferHelper.encodePathSegment(roomToken) + "/messages";
 
         ByteArrayOutputStream head = new ByteArrayOutputStream();
         if (asStaff) {
@@ -947,13 +1286,13 @@ public final class ApiClient {
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(90000);
+            conn.setConnectTimeout(OssTransferHelper.UPLOAD_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(OssTransferHelper.UPLOAD_READ_TIMEOUT_MS);
             conn.setDoOutput(true);
             conn.setFixedLengthStreamingMode(totalLen);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
             conn.setRequestProperty("User-Agent", USER_AGENT);
-            applyAuthHeaders(ctx, conn);
+            applyHeadersMap(conn, authHeaders);
 
             try (OutputStream out = conn.getOutputStream();
                  FileInputStream fis = new FileInputStream(file)) {
@@ -974,6 +1313,9 @@ public final class ApiClient {
             if (code == 401) {
                 throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
             }
+            if (code == 413) {
+                throw new IOException(OssTransferHelper.formatTooLargeErrorMessage(file.length(), res.optErrorMessage("")));
+            }
             if (!res.isOk()) {
                 throw new IOException(res.optErrorMessage("发送附件失败"));
             }
@@ -983,35 +1325,53 @@ public final class ApiClient {
         }
     }
 
-    public static Models.ChatMessage sendFileMessage(Context ctx, String roomToken, String fileName, String mimeType, byte[] data, boolean asStaff) throws Exception {
+    private static Models.ChatMessage sendBytesMultipartInternal(
+            Context ctx,
+            String apiBase,
+            Map<String, String> authHeaders,
+            String roomToken,
+            String safeName,
+            String safeMime,
+            byte[] data,
+            boolean asStaff,
+            String visibility
+    ) throws IOException {
         String boundary = "----JianqiaoBoundary" + UUID.randomUUID().toString().replace("-", "");
-        String urlStr = AppState.BASE_URL + "/api/rooms/" + Uri.encode(roomToken) + "/messages";
+        String urlStr = apiBase + "/api/rooms/" + OssTransferHelper.encodePathSegment(roomToken) + "/messages";
+
+        ByteArrayOutputStream head = new ByteArrayOutputStream();
+        if (asStaff) {
+            head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
+            head.write("Content-Disposition: form-data; name=\"as_staff\"\r\n\r\ntrue\r\n".getBytes(StandardCharsets.US_ASCII));
+            if (visibility != null && Models.ChatMessage.VISIBILITY_ADMIN_ONLY.equalsIgnoreCase(visibility.trim())) {
+                head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                head.write("Content-Disposition: form-data; name=\"visibility\"\r\n\r\nadmin_only\r\n".getBytes(StandardCharsets.US_ASCII));
+            }
+        }
+        head.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        head.write("Content-Disposition: form-data; name=\"file\"; filename=\"".getBytes(StandardCharsets.US_ASCII));
+        head.write(safeName.getBytes(StandardCharsets.UTF_8));
+        head.write(("\"\r\nContent-Type: " + safeMime + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        byte[] headBytes = head.toByteArray();
+        byte[] tailBytes = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII);
+        long totalLen = headBytes.length + (long) data.length + tailBytes.length;
+
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(60000);
+            conn.setConnectTimeout(OssTransferHelper.UPLOAD_CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(OssTransferHelper.UPLOAD_READ_TIMEOUT_MS);
             conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(totalLen);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
             conn.setRequestProperty("User-Agent", USER_AGENT);
-            applyAuthHeaders(ctx, conn);
+            applyHeadersMap(conn, authHeaders);
 
             try (DataOutputStream out = new DataOutputStream(conn.getOutputStream())) {
-                if (asStaff) {
-                    out.writeBytes("--" + boundary + "\r\n");
-                    out.writeBytes("Content-Disposition: form-data; name=\"as_staff\"\r\n\r\n");
-                    out.writeBytes("true\r\n");
-                }
-                String safeName = (fileName != null && !fileName.isEmpty()) ? fileName.replace("\"", "_") : "attachment.bin";
-                String safeMime = (mimeType != null && !mimeType.isEmpty()) ? mimeType : "application/octet-stream";
-                out.writeBytes("--" + boundary + "\r\n");
-                out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"");
-                out.write(safeName.getBytes(StandardCharsets.UTF_8));
-                out.writeBytes("\"\r\n");
-                out.writeBytes("Content-Type: " + safeMime + "\r\n\r\n");
+                out.write(headBytes);
                 out.write(data);
-                out.writeBytes("\r\n--" + boundary + "--\r\n");
+                out.write(tailBytes);
                 out.flush();
             }
 
@@ -1022,6 +1382,9 @@ public final class ApiClient {
             if (code == 401) {
                 throw new AuthExpiredException(res.optErrorMessage("登录状态已过期，请重新登录"));
             }
+            if (code == 413) {
+                throw new IOException(OssTransferHelper.formatTooLargeErrorMessage(data.length, res.optErrorMessage("")));
+            }
             if (!res.isOk()) {
                 throw new IOException(res.optErrorMessage("发送附件失败"));
             }
@@ -1031,15 +1394,122 @@ public final class ApiClient {
         }
     }
 
+    public static HttpURLConnection openGetWithSafeRedirects(
+            Context ctx,
+            String initialUrl,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) throws IOException {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", USER_AGENT);
+        headers.putAll(buildAuthHeadersMap(ctx));
+        return openGetWithSafeRedirectsInternal(
+                initialUrl,
+                AppState.BASE_URL,
+                headers,
+                connectTimeoutMs,
+                readTimeoutMs,
+                false
+        );
+    }
+
+    static HttpURLConnection openGetWithSafeRedirectsForTest(
+            String initialUrl,
+            String trustedOriginBase,
+            Map<String, String> requestHeaders,
+            int connectTimeoutMs,
+            int readTimeoutMs,
+            boolean allowLoopbackHttpForTest
+    ) throws IOException {
+        return openGetWithSafeRedirectsInternal(
+                initialUrl,
+                trustedOriginBase,
+                requestHeaders,
+                connectTimeoutMs,
+                readTimeoutMs,
+                allowLoopbackHttpForTest
+        );
+    }
+
+    private static HttpURLConnection openGetWithSafeRedirectsInternal(
+            String initialUrl,
+            String trustedOriginBase,
+            Map<String, String> requestHeaders,
+            int connectTimeoutMs,
+            int readTimeoutMs,
+            boolean allowLoopbackHttpForTest
+    ) throws IOException {
+        if (initialUrl == null || initialUrl.trim().isEmpty()) {
+            throw new IOException("下载地址为空");
+        }
+        String currentUrl = initialUrl.trim();
+        String originForAuth = (trustedOriginBase != null && !trustedOriginBase.trim().isEmpty())
+                ? trustedOriginBase.trim()
+                : currentUrl;
+
+        for (int hop = 0; hop <= OssTransferHelper.MAX_REDIRECTS; hop++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+            try {
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(connectTimeoutMs);
+                conn.setReadTimeout(readTimeoutMs);
+                conn.setInstanceFollowRedirects(false);
+
+                Map<String, String> filtered = OssTransferHelper.filterHeadersForTarget(
+                        requestHeaders,
+                        originForAuth,
+                        currentUrl
+                );
+                boolean hasUserAgent = false;
+                for (Map.Entry<String, String> entry : filtered.entrySet()) {
+                    String k = entry.getKey();
+                    String v = entry.getValue();
+                    if (k != null && !k.trim().isEmpty() && v != null) {
+                        if ("User-Agent".equalsIgnoreCase(k.trim())) {
+                            hasUserAgent = true;
+                        }
+                        conn.setRequestProperty(k.trim(), v);
+                    }
+                }
+                if (!hasUserAgent) {
+                    conn.setRequestProperty("User-Agent", USER_AGENT);
+                }
+
+                int code = conn.getResponseCode();
+                if (OssTransferHelper.isRedirectStatus(code)) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (hop >= OssTransferHelper.MAX_REDIRECTS) {
+                        throw new IOException("下载重定向次数过多");
+                    }
+                    OssTransferHelper.RedirectDecision decision = OssTransferHelper.resolveRedirectTarget(
+                            currentUrl,
+                            location,
+                            initialUrl,
+                            trustedOriginBase,
+                            allowLoopbackHttpForTest
+                    );
+                    if (!decision.getAllowed()) {
+                        throw new IOException(
+                                decision.getReason().isEmpty() ? "重定向目标地址不安全" : decision.getReason()
+                        );
+                    }
+                    currentUrl = decision.getTargetUrl();
+                    continue;
+                }
+                return conn;
+            } catch (IOException e) {
+                conn.disconnect();
+                throw e;
+            }
+        }
+        throw new IOException("下载重定向次数过多");
+    }
+
     public static byte[] fetchBytes(Context ctx, String urlStr) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(20000);
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            applyAuthHeaders(ctx, conn);
+            conn = openGetWithSafeRedirects(ctx, urlStr, 10000, 20000);
             if (conn.getResponseCode() != 200) return null;
             try (InputStream in = conn.getInputStream();
                  ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
@@ -1081,6 +1551,26 @@ public final class ApiClient {
             int connectTimeoutMs,
             int readTimeoutMs
     ) {
+        return requestJsonWithHeaders(
+                ctx,
+                method,
+                urlStr,
+                jsonBody,
+                buildAuthHeadersMap(ctx),
+                connectTimeoutMs,
+                readTimeoutMs
+        );
+    }
+
+    private static HttpResult requestJsonWithHeaders(
+            Context ctx,
+            String method,
+            String urlStr,
+            String jsonBody,
+            Map<String, String> authHeaders,
+            int connectTimeoutMs,
+            int readTimeoutMs
+    ) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -1089,7 +1579,7 @@ public final class ApiClient {
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("User-Agent", USER_AGENT);
-            applyAuthHeaders(ctx, conn);
+            applyHeadersMap(conn, authHeaders);
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);
