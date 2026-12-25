@@ -521,7 +521,7 @@ public final class ChatView extends LinearLayout {
         clearChoiceBtn.addView(closeChoiceIcon, cciLp);
         choiceDraftBar.addView(clearChoiceBtn, new LayoutParams(UiTheme.dp(ctx, 30), UiTheme.dp(ctx, 26)));
 
-        // Admin-only stealth mode warning banner (hidden by default & auto-reset on room switch)
+        // Admin-only stealth mode warning banner (persisted per room)
         stealthBar = new LinearLayout(ctx);
         stealthBar.setOrientation(LinearLayout.HORIZONTAL);
         stealthBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -718,6 +718,9 @@ public final class ChatView extends LinearLayout {
 
     private void setStealthMode(boolean enabled) {
         this.stealthMode = isAdmin && enabled;
+        if (isAdmin && roomToken != null && !roomToken.trim().isEmpty()) {
+            StealthModeHelper.setEnabled(getContext(), roomToken, this.stealthMode, isAdmin);
+        }
         syncStealthUi();
     }
 
@@ -741,7 +744,7 @@ public final class ChatView extends LinearLayout {
             stealthBar.setVisibility(View.VISIBLE);
             composerBar.setBackgroundColor(theme.night ? Color.parseColor("#2A1A09") : Color.parseColor("#FFFBEB"));
             inputEdit.setBackground(UiTheme.roundedBordered(theme.bgInput, activeBorder, Math.max(1, UiTheme.dp(getContext(), 1)), UiTheme.dp(getContext(), 10)));
-            inputEdit.setHint("隐身发言（仅管理员与项目助手可见）...");
+            inputEdit.setHint(hasActiveChoiceDraft() ? "隐身补充说明（选填），或直接点发送..." : "隐身发言（仅管理员与项目助手可见）...");
         } else {
             stealthToggleBtn.setText("🔒 隐身");
             stealthToggleBtn.setTextColor(theme.textSecondary);
@@ -1117,7 +1120,7 @@ public final class ChatView extends LinearLayout {
         this.roomMemberCount = 0;
         this.roomMembers.clear();
         this.roomAssistant = null;
-        this.stealthMode = false;
+        this.stealthMode = isAdmin && StealthModeHelper.isEnabled(getContext(), this.roomToken);
         expandedSystemNoticeIds.clear();
         activeChoiceDraft = null;
         reEditingChoiceKeys.clear();

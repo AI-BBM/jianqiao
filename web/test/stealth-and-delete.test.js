@@ -14,6 +14,13 @@ import {
   isAdminOnlyMessage,
   shouldShowMessageReadStatus
 } from '../src/utils/readReceipts.js';
+import {
+  STEALTH_ROOMS_STORAGE_KEY,
+  clearStealthRooms,
+  isRoomStealthEnabled,
+  loadStealthRoomMap,
+  setRoomStealthEnabled
+} from '../src/utils/stealthMode.js';
 
 const thisDir = path.dirname(fileURLToPath(import.meta.url));
 const webSrc = path.resolve(thisDir, '../src');
@@ -412,15 +419,136 @@ describe('Admin Stealth Mode (visibility=admin_only) & Single Message Deletion (
     ).toBe(false);
   });
 
-  it('wires stealth toggle, stealth bubble badge, delete button, and SSE message_deleted across Web components', () => {
+  it('persists admin stealth mode independently per room, survives reload, clears on logout, and enforces admin gate (Issue #261)', () => {
+    const store = new Map();
+    const fakeStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => {
+        store.set(k, String(v));
+      },
+      removeItem: (k) => {
+        store.delete(k);
+      }
+    };
+
+    expect(STEALTH_ROOMS_STORAGE_KEY).toBe('jianqiao_stealth_rooms_v1');
+
+    // Initial empty load
+    let map = loadStealthRoomMap(fakeStorage);
+    expect(map).toEqual({});
+    expect(isRoomStealthEnabled(map, 'room_a', true)).toBe(false);
+    expect(isRoomStealthEnabled(map, 'room_b', true)).toBe(false);
+
+    // Enable in room A -> switch to room B (stays false) -> switch back to room A (stays true)
+    map = setRoomStealthEnabled(map, 'room_a', true, fakeStorage);
+    expect(isRoomStealthEnabled(map, 'room_a', true)).toBe(true);
+    expect(isRoomStealthEnabled(map, 'room_b', true)).toBe(false);
+    expect(isRoomStealthEnabled(map, 'room_a', true)).toBe(true);
+
+    // Simulate reload / hot-update from storage
+    const reloadedAfterA = loadStealthRoomMap(fakeStorage);
+    expect(reloadedAfterA).toEqual({ room_a: true });
+    expect(isRoomStealthEnabled(reloadedAfterA, 'room_a', true)).toBe(true);
+    expect(isRoomStealthEnabled(reloadedAfterA, 'room_b', true)).toBe(false);
+
+    // Enable both room A & room B, then disable only room A -> room B remains unaffected and room A key is removed
+    map = setRoomStealthEnabled(reloadedAfterA, 'room_b', true, fakeStorage);
+    expect(isRoomStealthEnabled(map, 'room_a', true)).toBe(true);
+    expect(isRoomStealthEnabled(map, 'room_b', true)).toBe(true);
+
+    map = setRoomStealthEnabled(map, 'room_a', false, fakeStorage);
+    expect(isRoomStealthEnabled(map, 'room_a', true)).toBe(false);
+    expect(isRoomStealthEnabled(map, 'room_b', true)).toBe(true);
+    expect(JSON.parse(fakeStorage.getItem(STEALTH_ROOMS_STORAGE_KEY))).toEqual({ room_b: true });
+
+    // Strict admin gate: non-admin MUST always receive false regardless of stored map
+    expect(isRoomStealthEnabled(map, 'room_b', false)).toBe(false);
+    expect(isRoomStealthEnabled(map, 'room_b', undefined)).toBe(false);
+    expect(isRoomStealthEnabled(map, 'room_b', 1)).toBe(false);
+    expect(isRoomStealthEnabled(map, 'room_b', 'true')).toBe(false);
+
+    // Blank / whitespace token ignored cleanly without polluting storage
+    const unchanged = setRoomStealthEnabled(map, '   ', true, fakeStorage);
+    expect(unchanged).toEqual({ room_b: true });
+    expect(isRoomStealthEnabled(unchanged, '', true)).toBe(false);
+    expect(isRoomStealthEnabled(unchanged, '  room_b  ', true)).toBe(true);
+
+    // Disabling the last enabled room removes the storage key cleanly
+    map = setRoomStealthEnabled(map, 'room_b', false, fakeStorage);
+    expect(map).toEqual({});
+    expect(fakeStorage.getItem(STEALTH_ROOMS_STORAGE_KEY)).toBeNull();
+
+    // Logout clears all persisted stealth rooms
+    map = setRoomStealthEnabled(map, 'room_a', true, fakeStorage);
+    map = setRoomStealthEnabled(map, 'room_c', true, fakeStorage);
+    expect(loadStealthRoomMap(fakeStorage)).toEqual({ room_a: true, room_c: true });
+    clearStealthRooms(fakeStorage);
+    expect(fakeStorage.getItem(STEALTH_ROOMS_STORAGE_KEY)).toBeNull();
+    expect(loadStealthRoomMap(fakeStorage)).toEqual({});
+  });
+
+  it('degrades gracefully when stealth room storage contains corrupted JSON or throws (Issue #261)', () => {
+    const badJsonStorage = {
+      getItem: () => '{broken_json',
+      setItem: () => {},
+      removeItem: () => {}
+    };
+    expect(loadStealthRoomMap(badJsonStorage)).toEqual({});
+
+    const nonObjectStorage = {
+      getItem: () => '["room_a"]',
+      setItem: () => {},
+      removeItem: () => {}
+    };
+    expect(loadStealthRoomMap(nonObjectStorage)).toEqual({});
+
+    const mixedValuesStorage = {
+      getItem: () =>
+        JSON.stringify({
+          room_valid: true,
+          '  room_trimmed  ': true,
+          room_false: false,
+          room_str: 'true',
+          room_num: 1,
+          '': true
+        }),
+      setItem: () => {},
+      removeItem: () => {}
+    };
+    expect(loadStealthRoomMap(mixedValuesStorage)).toEqual({
+      room_valid: true,
+      room_trimmed: true
+    });
+
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new Error('SecurityError');
+      }
+    };
+    expect(loadStealthRoomMap(throwingStorage)).toEqual({});
+    expect(setRoomStealthEnabled({}, 'room_a', true, throwingStorage)).toEqual({ room_a: true });
+    expect(() => clearStealthRooms(throwingStorage)).not.toThrow();
+  });
+
+  it('wires per-room persistent stealth toggle, stealth bubble badge, logout cleanup, delete button, and SSE message_deleted across Web components', () => {
     const ws = fs.readFileSync(path.join(webSrc, 'components', 'ChatWorkspace.vue'), 'utf8');
     expect(ws).toContain('id="stealthModeBtn"');
     expect(ws).toContain('id="stealthModeBanner"');
     expect(ws).toContain('仅内部可见');
     expect(ws).toContain('delete-message');
-    expect(ws).toContain('stealthMode.value = false');
+    expect(ws).toContain('loadStealthRoomMap');
+    expect(ws).toContain('isRoomStealthEnabled');
+    expect(ws).toContain('setRoomStealthEnabled');
+    expect(ws).not.toContain('stealthMode.value = false');
 
     const shell = fs.readFileSync(path.join(webSrc, 'components', 'ChatShellApp.vue'), 'utf8');
+    expect(shell).toContain('clearStealthRooms');
     expect(shell).toContain('onMessageDeleted');
     expect(shell).toContain('deleteRoomMessage');
     expect(shell).toContain('chatCache.deleteMessage');

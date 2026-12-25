@@ -53,6 +53,11 @@ import {
   TOP_LOAD_THRESHOLD_PX
 } from '../utils/scroll.js';
 import { getSystemNoticeKey, isSystemNotice } from '../utils/systemNotice.js';
+import {
+  isRoomStealthEnabled,
+  loadStealthRoomMap,
+  setRoomStealthEnabled
+} from '../utils/stealthMode.js';
 import { OFFLINE_SEND_TIP } from '../utils/offline.js';
 import { formatFileBytes, formatUploadStatusText } from '../utils/upload.js';
 import { formatVideoDuration, openVideoWithDesktopFallback } from '../utils/videoPlayer.js';
@@ -134,7 +139,10 @@ const videoInputRef = ref(null);
 
 const draft = ref('');
 const quoteMsg = ref(null);
-const stealthMode = ref(false);
+const stealthRoomMap = ref(props.auth?.isAdmin === true ? loadStealthRoomMap() : {});
+const stealthMode = computed(() =>
+  isRoomStealthEnabled(stealthRoomMap.value, props.room?.token, props.auth?.isAdmin === true)
+);
 const activeChoiceDraft = ref(null);
 const reEditingChoiceKeys = ref(new Set());
 const submittedChoiceAnswers = ref({});
@@ -195,9 +203,15 @@ const effectiveVisibility = computed(() =>
   props.auth?.isAdmin && (stealthMode.value || isQuotingStealthMessage.value) ? 'admin_only' : 'public'
 );
 
-function toggleStealthMode() {
+function setCurrentRoomStealthMode(enabled) {
   if (!props.auth?.isAdmin) return;
-  stealthMode.value = !stealthMode.value;
+  const roomToken = String(props.room?.token || '').trim();
+  if (!roomToken) return;
+  stealthRoomMap.value = setRoomStealthEnabled(stealthRoomMap.value, roomToken, Boolean(enabled));
+}
+
+function toggleStealthMode() {
+  setCurrentRoomStealthMode(!stealthMode.value);
 }
 
 function handleDeleteMessageClick(msg) {
@@ -1346,7 +1360,6 @@ watch(
   () => {
     expandedNoticeKeys.value = new Set();
     quoteMsg.value = null;
-    stealthMode.value = false;
     activeChoiceDraft.value = null;
     reEditingChoiceKeys.value = new Set();
     activeMention.value = null;
@@ -1366,9 +1379,7 @@ watch(
 watch(
   () => props.auth?.isAdmin,
   (isAdmin) => {
-    if (!isAdmin) {
-      stealthMode.value = false;
-    }
+    stealthRoomMap.value = isAdmin === true ? loadStealthRoomMap() : {};
   }
 );
 
@@ -2029,7 +2040,7 @@ defineExpose({
           <span class="stealth-mode-banner-text">
             🔒 隐身模式已开启：发送的内容仅管理员与项目助手可见，客户不可见
           </span>
-          <button type="button" class="stealth-mode-exit-btn" @click="stealthMode = false">退出隐身</button>
+          <button type="button" class="stealth-mode-exit-btn" @click="setCurrentRoomStealthMode(false)">退出隐身</button>
         </div>
 
         <div v-if="quoteMsg" id="replyBanner" class="reply-banner">
