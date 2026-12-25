@@ -978,6 +978,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
     private void handleAuthExpired(String message) {
         if (isFinishing() || isDestroyed()) return;
         ApiClient.clearSession(this);
+        StealthModeHelper.clearAll(getApplicationContext());
         ChatPushService.cancelAllMessageNotifications(getApplicationContext());
         ioPool.execute(() -> {
             cacheDb.clearAll();
@@ -1017,6 +1018,7 @@ public final class MainActivity extends Activity implements ForegroundSseClient.
                 .setMessage("确定要退出当前账号吗？")
                 .setPositiveButton("退出", (d, w) -> {
                     boolean wasAdmin = authState.isAdmin;
+                    StealthModeHelper.clearAll(getApplicationContext());
                     ChatPushService.cancelAllMessageNotifications(getApplicationContext());
                     ioPool.execute(() -> {
                         ApiClient.logout(MainActivity.this, wasAdmin);

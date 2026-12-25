@@ -117,6 +117,7 @@ import {
   saveRestoreRoomToken
 } from '../utils/webUpdate.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
+import { clearStealthRooms } from '../utils/stealthMode.js';
 
 const chatCache = createChatLocalCache();
 
@@ -1586,6 +1587,7 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       offlineMode.value = false;
       if (action.shouldClearSnapshot) {
         clearOfflineAuthSnapshot();
+        clearStealthRooms();
       }
       auth.value = st;
       rooms.value = [];
@@ -1622,6 +1624,7 @@ function handleSessionExpired() {
   if (isUnmounted) return;
   offlineMode.value = false;
   clearOfflineAuthSnapshot();
+  clearStealthRooms();
   sseManager.stop();
   cleanupAllPendingUploads();
   chatCache.clearMemoryCache();
@@ -1657,6 +1660,7 @@ async function handleLogout() {
   const wasAdmin = auth.value.isAdmin;
   offlineMode.value = false;
   clearOfflineAuthSnapshot();
+  clearStealthRooms();
   sseManager.stop();
   cleanupAllPendingUploads();
   chatCache.clearMemoryCache();
