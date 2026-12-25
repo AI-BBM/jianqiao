@@ -924,8 +924,10 @@ function processPasteEvent(ev, { fromTextarea = false } = {}) {
     return;
   }
 
-  // Electron native clipboard image fallback (when clipboard contains an image without plain text)
-  if (!clipboardHasPlainText(ev.clipboardData) && typeof window !== 'undefined' && typeof window.jianqiaoDesktop?.readClipboardImage === 'function') {
+  // Electron native clipboard image fallback:
+  // - Non-textarea chat area: always safely attempt native clipboard image read when clipboardData lacks an image
+  // - Textarea (#msgInput): only when clipboardData has no plain text (never hijacks plain-text paste)
+  if ((!fromTextarea || !clipboardHasPlainText(ev.clipboardData)) && typeof window !== 'undefined' && typeof window.jianqiaoDesktop?.readClipboardImage === 'function') {
     ev.preventDefault();
     tryUploadNativeClipboardImage();
   }

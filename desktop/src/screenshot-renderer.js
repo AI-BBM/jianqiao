@@ -642,17 +642,37 @@
     }
 
     // Prefer pure ASCII PNG DataURL over contextBridge to eliminate typed-array serialization hazards
+    let dataUrlErr = null;
     try {
       const dataUrl = outCanvas.toDataURL('image/png');
       if (dataUrl && dataUrl.startsWith('data:image/png;base64,') && dataUrl.length > 64) {
         return dataUrl;
       }
-    } catch {}
+    } catch (err) {
+      dataUrlErr = err;
+    }
 
-    const blob = await new Promise((resolve) => outCanvas.toBlob(resolve, 'image/png'));
-    if (!blob) return null;
-    const arrayBuffer = await blob.arrayBuffer();
-    return new Uint8Array(arrayBuffer);
+    try {
+      const blob = await new Promise((resolve, reject) => {
+        try {
+          outCanvas.toBlob(resolve, 'image/png');
+        } catch (err) {
+          reject(err);
+        }
+      });
+      if (!blob) return null;
+      const arrayBuffer = await blob.arrayBuffer();
+      return new Uint8Array(arrayBuffer);
+    } catch (err) {
+      console.error('[screenshot] failed to export cropped PNG:', err || dataUrlErr);
+      return null;
+    }
+  }
+
+  function showOverlayError(message) {
+    hintBanner.textContent = message || '截图复制到剪贴板失败，请重试';
+    hintBanner.style.background = 'rgba(217, 48, 37, 0.92)';
+    hintBanner.style.display = 'block';
   }
 
   async function handleConfirm() {
@@ -661,10 +681,25 @@
     try {
       const pngPayload = await renderCroppedPngPayload();
       if (!pngPayload) {
-        api.cancel();
+        showOverlayError('截图生成失败，请重试');
+        try {
+          await api.confirm('');
+        } catch {
+          api.cancel();
+        }
         return;
       }
-      await api.confirm(pngPayload);
+      const res = await api.confirm(pngPayload);
+      if (res && res.ok === false) {
+        console.error('[screenshot] confirm failed:', res.error || 'clipboard-write-failed');
+        showOverlayError('截图复制到剪贴板失败，请重试');
+      }
+    } catch (err) {
+      console.error('[screenshot] handleConfirm failed:', err);
+      showOverlayError('截图复制到剪贴板失败，请重试');
+      try {
+        api.cancel();
+      } catch {}
     } finally {
       isBusyExporting = false;
     }
@@ -983,6 +1018,11 @@
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z') {
       ev.preventDefault();
       handleUndo();
+      return;
+    }
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && ev.key.toLowerCase() === 'c' && selection && !editingTextPos) {
+      ev.preventDefault();
+      handleConfirm();
       return;
     }
     if (ev.key === 'Enter' && selection && !editingTextPos) {

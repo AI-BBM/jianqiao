@@ -1914,6 +1914,7 @@ watch(
 );
 
 let unsubscribeScreenshotCopied = null;
+let unsubscribeScreenshotFailed = null;
 let unsubscribeUpdateStatus = null;
 
 onMounted(() => {
@@ -1948,6 +1949,12 @@ onMounted(() => {
       } else {
         showToast('截图已复制到剪贴板');
       }
+    });
+  }
+  if (typeof window.jianqiaoDesktop?.onScreenshotFailed === 'function') {
+    unsubscribeScreenshotFailed = window.jianqiaoDesktop.onScreenshotFailed((payload) => {
+      const msg = String(payload?.message || '').trim() || '截图复制到剪贴板失败，请重试';
+      showToast(msg);
     });
   }
   if (typeof window.jianqiaoDesktop?.getUpdateState === 'function') {
@@ -1990,6 +1997,10 @@ onBeforeUnmount(() => {
   if (typeof unsubscribeScreenshotCopied === 'function') {
     unsubscribeScreenshotCopied();
     unsubscribeScreenshotCopied = null;
+  }
+  if (typeof unsubscribeScreenshotFailed === 'function') {
+    unsubscribeScreenshotFailed();
+    unsubscribeScreenshotFailed = null;
   }
   if (typeof unsubscribeUpdateStatus === 'function') {
     unsubscribeUpdateStatus();

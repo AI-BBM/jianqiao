@@ -6,6 +6,7 @@ const {
   Menu,
   Tray,
   clipboard,
+  ClipboardItem,
   desktopCapturer,
   dialog,
   globalShortcut,
@@ -30,9 +31,10 @@ const trayMod = require('./tray');
 const screenshotUtils = require('./screenshot-utils');
 const mediaCacheMod = require('./media-cache');
 const videoPlayerMod = require('./video-player-window');
+const { readClipboardImageDataUrl } = require('./clipboard-image');
 const { createScreenshotController } = require('./screenshot-controller');
 
-const APP_VERSION = pkg.version || '2.5.22';
+const APP_VERSION = pkg.version || '2.5.24';
 
 if (process.argv.includes('--version') || process.argv.includes('-v')) {
   process.stdout.write(`${APP_VERSION}\n`);
@@ -328,7 +330,19 @@ if (!gotSingleInstanceLock) {
         items.push(
           { label: '剪切', role: 'cut', enabled: params.editFlags.canCut },
           { label: '复制', role: 'copy', enabled: params.editFlags.canCopy },
-          { label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste },
+          {
+            label: '粘贴',
+            enabled: true,
+            click: () => {
+              if (win.isDestroyed()) return;
+              win.webContents.paste();
+              if (mainWindow && !mainWindow.isDestroyed() && win === mainWindow) {
+                try {
+                  mainWindow.webContents.send('jianqiao:paste-requested');
+                } catch {}
+              }
+            }
+          },
           { type: 'separator' },
           { label: '全选', role: 'selectAll', enabled: params.editFlags.canSelectAll }
         );
@@ -342,7 +356,9 @@ if (!gotSingleInstanceLock) {
           },
           {
             label: '复制链接地址',
-            click: () => clipboard.writeText(params.linkURL)
+            click: () => {
+              Promise.resolve(clipboard.writeText(params.linkURL)).catch(() => {});
+            }
           }
         );
       }
@@ -1123,25 +1139,11 @@ if (!gotSingleInstanceLock) {
     applyRequestedWindowMode(mainWindow, rawMode);
   });
 
-  ipcMain.handle('jianqiao:read-clipboard-image', (event) => {
+  ipcMain.handle('jianqiao:read-clipboard-image', async (event) => {
     if (!isTrustedMainSender(event)) {
       return { ok: false, error: 'untrusted-sender' };
     }
-    try {
-      const img = clipboard.readImage();
-      if (!img || img.isEmpty()) {
-        return { ok: false };
-      }
-      const size = typeof img.getSize === 'function' ? img.getSize() : { width: 0, height: 0 };
-      return {
-        ok: true,
-        dataUrl: img.toDataURL(),
-        width: size.width,
-        height: size.height
-      };
-    } catch (err) {
-      return { ok: false, error: err && err.message ? err.message : String(err) };
-    }
+    return readClipboardImageDataUrl({ clipboard, nativeImage });
   });
 
   ipcMain.handle('jianqiao:get-cached-file-status', async (event, payload) => {
@@ -1343,6 +1345,7 @@ if (!gotSingleInstanceLock) {
       app,
       BrowserWindow,
       clipboard,
+      ClipboardItem,
       desktopCapturer,
       dialog,
       ipcMain,

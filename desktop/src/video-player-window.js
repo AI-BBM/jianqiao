@@ -216,7 +216,7 @@ function createVideoPlayerWindowManager({
       show: true,
       webPreferences: {
         preload: preloadPath,
-        additionalArguments: [`--jianqiao-version=${appVersion || '2.5.22'}`],
+        additionalArguments: [`--jianqiao-version=${appVersion || '2.5.24'}`],
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
