@@ -26,6 +26,11 @@ import ReadReceiptModal from './ReadReceiptModal.vue';
 import RoomMembersDrawer from './RoomMembersDrawer.vue';
 import RoomSidebar from './RoomSidebar.vue';
 import SettingsView from './SettingsView.vue';
+import {
+  disposeGentleChime,
+  playGentleChime as triggerGentleChime,
+  suspendGentleChime
+} from '../utils/chime.js';
 import { resolveDesktopWindowMode } from '../utils/clipboard.js';
 import { formatUpdateCheckFeedback, shouldShowUpdateBanner } from '../utils/desktopUpdate.js';
 import {
@@ -465,6 +470,9 @@ function applyThemePreference(pref, persist = true) {
 
 function handleToggleSound(next) {
   soundEnabled.value = Boolean(next);
+  if (!soundEnabled.value) {
+    suspendGentleChime();
+  }
   try {
     localStorage.setItem(SOUND_STORAGE_KEY, soundEnabled.value ? 'on' : 'off');
   } catch {}
@@ -472,22 +480,8 @@ function handleToggleSound(next) {
 }
 
 function playGentleChime() {
-  if (!soundEnabled.value || typeof window === 'undefined') return;
-  try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    gain.gain.setValueAtTime(0.06, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.18);
-  } catch {}
+  if (!soundEnabled.value) return;
+  triggerGentleChime();
 }
 
 async function requestNotificationPermission() {
@@ -1939,6 +1933,7 @@ onMounted(() => {
   window.addEventListener('focus', onWindowFocus);
   window.addEventListener('online', onWindowOnline);
   window.addEventListener('offline', onWindowOffline);
+  window.addEventListener('beforeunload', disposeGentleChime);
   document.addEventListener('visibilitychange', onDocumentVisibilityChange);
   webUpdatePollTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
@@ -1985,7 +1980,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', onWindowFocus);
   window.removeEventListener('online', onWindowOnline);
   window.removeEventListener('offline', onWindowOffline);
+  window.removeEventListener('beforeunload', disposeGentleChime);
   document.removeEventListener('visibilitychange', onDocumentVisibilityChange);
+  disposeGentleChime();
   if (webUpdatePollTimer) {
     clearInterval(webUpdatePollTimer);
     webUpdatePollTimer = null;

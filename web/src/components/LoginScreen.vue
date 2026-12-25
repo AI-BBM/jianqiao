@@ -46,6 +46,8 @@ let qrPollSecret = '';
 let qrPollTimer = null;
 let qrCountTimer = null;
 let smsTimer = null;
+let qrSessionSeq = 0;
+let isUnmounted = false;
 
 const effectiveInviteForPhone = computed(() => {
   const norm = normalizePhoneInput(phone.value);
@@ -168,6 +170,9 @@ async function handleSmsLogin() {
 }
 
 function stopQrPolling() {
+  qrSessionSeq += 1;
+  qrId = '';
+  qrPollSecret = '';
   if (qrPollTimer) {
     clearTimeout(qrPollTimer);
     qrPollTimer = null;
@@ -180,6 +185,7 @@ function stopQrPolling() {
 
 async function startQrSession() {
   stopQrPolling();
+  const seq = qrSessionSeq;
   qrLoading.value = true;
   qrExpired.value = false;
   qrHighlight.value = false;
@@ -187,6 +193,7 @@ async function startQrSession() {
   qrStatusText.value = '正在获取登录二维码…';
   try {
     const res = await createQrLogin();
+    if (isUnmounted || seq !== qrSessionSeq || activeTab.value !== 'qr') return;
     if (!res.ok) {
       qrExpired.value = true;
       qrStatusText.value = res.error || '获取二维码失败，请刷新重试';
@@ -199,6 +206,10 @@ async function startQrSession() {
     qrCountdownSec.value = Math.max(10, res.expiresIn || 180);
 
     qrCountTimer = setInterval(() => {
+      if (isUnmounted || seq !== qrSessionSeq) {
+        stopQrPolling();
+        return;
+      }
       if (qrCountdownSec.value > 0) {
         qrCountdownSec.value -= 1;
       }
@@ -209,21 +220,26 @@ async function startQrSession() {
       }
     }, 1000);
 
-    scheduleQrPoll();
+    scheduleQrPoll(seq);
   } catch {
+    if (isUnmounted || seq !== qrSessionSeq) return;
     qrExpired.value = true;
     qrStatusText.value = '网络异常，无法获取二维码';
   } finally {
-    qrLoading.value = false;
+    if (!isUnmounted && seq === qrSessionSeq) {
+      qrLoading.value = false;
+    }
   }
 }
 
-function scheduleQrPoll() {
-  if (activeTab.value !== 'qr' || !qrId || !qrPollSecret) return;
+function scheduleQrPoll(seq = qrSessionSeq) {
+  if (isUnmounted || seq !== qrSessionSeq || activeTab.value !== 'qr' || !qrId || !qrPollSecret) return;
   qrPollTimer = setTimeout(async () => {
-    if (activeTab.value !== 'qr') return;
+    qrPollTimer = null;
+    if (isUnmounted || seq !== qrSessionSeq || activeTab.value !== 'qr') return;
     try {
       const st = await pollQrLoginStatus(qrId, qrPollSecret);
+      if (isUnmounted || seq !== qrSessionSeq || activeTab.value !== 'qr') return;
       if (!st.ok || st.status === 'expired' || st.status === 'cancelled') {
         qrExpired.value = true;
         qrHighlight.value = false;
@@ -242,7 +258,8 @@ function scheduleQrPoll() {
         return;
       }
     } catch {}
-    scheduleQrPoll();
+    if (isUnmounted || seq !== qrSessionSeq || activeTab.value !== 'qr') return;
+    scheduleQrPoll(seq);
   }, 1500);
 }
 
@@ -257,7 +274,11 @@ function switchTab(tab) {
 }
 
 onBeforeUnmount(() => {
-  if (smsTimer) clearInterval(smsTimer);
+  isUnmounted = true;
+  if (smsTimer) {
+    clearInterval(smsTimer);
+    smsTimer = null;
+  }
   stopQrPolling();
 });
 </script>
