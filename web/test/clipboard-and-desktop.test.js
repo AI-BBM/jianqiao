@@ -96,16 +96,20 @@ describe('Clipboard Image Extraction & Native DataURL Fallback', () => {
     expect(resolveDesktopWindowMode({ bootstrapping: false, authenticated: true })).toBe('main');
   });
 
-  it('wires global paste fallback, screenshot-copied focus, and desktop window mode sync in Vue components', () => {
+  it('wires global paste fallback, screenshot-copied/failed notifications, and desktop window mode sync in Vue components', () => {
     const ws = fs.readFileSync(path.join(webSrc, 'components', 'ChatWorkspace.vue'), 'utf8');
     expect(ws).toContain('extractClipboardImageFile');
     expect(ws).toContain('readClipboardImage');
     expect(ws).toContain('focusInput');
     expect(ws).toContain("window.addEventListener('paste'");
+    expect(ws).toContain('!fromTextarea || !clipboardHasPlainText(ev.clipboardData)');
 
     const shell = fs.readFileSync(path.join(webSrc, 'components', 'ChatShellApp.vue'), 'utf8');
     expect(shell).toContain('setWindowMode');
     expect(shell).toContain('onScreenshotCopied');
+    expect(shell).toContain('onScreenshotFailed');
+    expect(shell).toContain('unsubscribeScreenshotFailed');
     expect(shell).toContain('截图已复制到剪贴板');
+    expect(shell).toContain('截图复制到剪贴板失败');
   });
 });

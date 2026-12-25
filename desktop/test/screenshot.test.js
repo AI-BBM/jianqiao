@@ -234,7 +234,7 @@ test('matchSourceToDisplay matches by display_id first and falls back safely', (
   assert.equal(utils.matchSourceToDisplay([], { id: 1001 }, 0), null);
 });
 
-test('screenshot-controller enforces security isolation, single-instance guard, clipboard-only confirm, and full cleanup', async () => {
+test('screenshot-controller enforces Electron 45 async ClipboardItem write/verify, 5-attempt backoff retry, explicit failure event, and full cleanup', async () => {
   const { createScreenshotController } = require('../src/screenshot-controller');
   const fs = require('node:fs');
   const os = require('node:os');
@@ -243,7 +243,6 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
   const ipcOnHandlers = new Map();
   const ipcInvokeHandlers = new Map();
   const createdWindows = [];
-  const clipboardImages = [];
   let mainFocusCount = 0;
 
   class FakeBrowserWindow {
@@ -286,6 +285,19 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
     }
   }
 
+  class FakeClipboardItem {
+    constructor(items) {
+      this._items = { ...items };
+      this.types = Object.keys(this._items);
+    }
+    async getType(mime) {
+      if (!(mime in this._items)) {
+        throw new Error(`Missing type ${mime}`);
+      }
+      return this._items[mime];
+    }
+  }
+
   const mainSentMessages = [];
   const fakeMainWindow = {
     isDestroyed: () => false,
@@ -303,25 +315,46 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jq-shot-test-'));
   const saveTarget = path.join(tmpDir, 'saved.png');
 
-  let clipboardReadEmptyCountdown = 0;
-  let lastClipboardImage = null;
+  let writeCalls = [];
+  let storedClipboardItems = [];
+  let writeThrowCountdown = 0;
+  let verifyEmptyCountdown = 0;
+  let forceAllWritesFail = false;
+
+  // Strictly mirrors Electron 45 clipboard API: NO writeImage / readImage / availableFormats
+  const fakeElectron45Clipboard = {
+    clear: () => { storedClipboardItems = []; },
+    write: async (items) => {
+      if (!Array.isArray(items) || items.some((it) => !(it instanceof FakeClipboardItem))) {
+        throw new TypeError('clipboard.write expects an array of ClipboardItem');
+      }
+      writeCalls.push(items);
+      if (forceAllWritesFail) {
+        throw new Error('Windows clipboard locked');
+      }
+      if (writeThrowCountdown > 0) {
+        writeThrowCountdown -= 1;
+        throw new Error('Transient clipboard lock');
+      }
+      storedClipboardItems = items;
+    },
+    has: async (mime) => {
+      if (verifyEmptyCountdown > 0) {
+        verifyEmptyCountdown -= 1;
+        return false;
+      }
+      return storedClipboardItems.some((it) => Array.isArray(it.types) && it.types.includes(mime));
+    },
+    read: async () => storedClipboardItems,
+    readText: async () => '',
+    writeText: async () => {}
+  };
 
   const ctrl = createScreenshotController({
     app: { getPath: () => tmpDir },
     BrowserWindow: FakeBrowserWindow,
-    clipboard: {
-      writeImage: (img) => {
-        clipboardImages.push(img);
-        lastClipboardImage = img;
-      },
-      readImage: () => {
-        if (clipboardReadEmptyCountdown > 0) {
-          clipboardReadEmptyCountdown -= 1;
-          return { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) };
-        }
-        return lastClipboardImage || { isEmpty: () => true, getSize: () => ({ width: 0, height: 0 }) };
-      }
-    },
+    clipboard: fakeElectron45Clipboard,
+    ClipboardItem: FakeClipboardItem,
     desktopCapturer: {
       getSources: async () => [
         {
@@ -390,17 +423,15 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
     assert.equal(await ctrl.startCapture(), false);
     assert.equal(createdWindows.length, 2);
 
-    // 3. Confirm accepts PNG DataURL, verifies & retries transient Windows clipboard lock, defers destroy via setImmediate, and notifies main window
-    clipboardReadEmptyCountdown = 2; // Fail first 2 verification reads, succeed on 3rd attempt
+    // 3. First-attempt success writes image/png ClipboardItem, verifies read-back, defers destroy, and notifies copied
     const confirmFn = ipcInvokeHandlers.get('jianqiao:screenshot-confirm');
-    const confirmRes = await confirmFn({ sender: createdWindows[0].webContents }, fakePngDataUrl);
-    assert.equal(confirmRes.ok, true);
-    assert.equal(clipboardImages.length, 3);
-    assert.equal(Buffer.compare(clipboardImages[2].buf, fakePng), 0);
-    // Overlay window must NOT be destroyed before IPC handler returns
+    const firstRes = await confirmFn({ sender: createdWindows[0].webContents }, fakePngDataUrl);
+    assert.equal(firstRes.ok, true);
+    assert.equal(writeCalls.length, 1);
+    const writtenBlob = await storedClipboardItems[0].getType('image/png');
+    assert.equal(Buffer.compare(Buffer.from(await writtenBlob.arrayBuffer()), fakePng), 0);
     assert.equal(createdWindows[0].isDestroyed(), false);
 
-    // Next setImmediate tick destroys overlays, restores mainWindow focus, and sends screenshot-copied event
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(ctrl.isActive(), false);
     assert.equal(createdWindows.every((w) => w.isDestroyed()), true);
@@ -409,15 +440,41 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
     assert.equal(mainSentMessages[0].ch, 'jianqiao:screenshot-copied');
     assert.deepEqual(mainSentMessages[0].payload, { width: 320, height: 240 });
 
-    // 4. Confirm also remains backwards-compatible with Uint8Array input
+    // 4. Transient lock + verify miss retries up to 5 attempts and succeeds when lock clears (also accepts Uint8Array)
+    writeCalls = [];
+    storedClipboardItems = [];
+    writeThrowCountdown = 2; // Fail attempts 1-2 via throw
+    verifyEmptyCountdown = 1; // Fail attempt 3 via has('image/png') === false, succeed on attempt 4
     assert.equal(await ctrl.startCapture(), true);
-    const secondWin = createdWindows[createdWindows.length - 1];
-    const confirmRes2 = await confirmFn({ sender: secondWin.webContents }, new Uint8Array(fakePng));
-    assert.equal(confirmRes2.ok, true);
+    const retryWin = createdWindows[createdWindows.length - 1];
+    const retryRes = await confirmFn({ sender: retryWin.webContents }, new Uint8Array(fakePng));
+    assert.equal(retryRes.ok, true);
+    assert.equal(writeCalls.length, 4);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(ctrl.isActive(), false);
+    assert.equal(mainSentMessages[mainSentMessages.length - 1].ch, 'jianqiao:screenshot-copied');
 
-    // 5. Save closes overlays BEFORE opening native save dialog and writes PNG file (supports DataURL too)
+    // 5. All 5 attempts failing MUST return { ok: false, error: 'clipboard-write-failed' } and emit ONLY jianqiao:screenshot-failed (NEVER copied)
+    writeCalls = [];
+    storedClipboardItems = [];
+    forceAllWritesFail = true;
+    const msgCountBeforeFail = mainSentMessages.length;
+    assert.equal(await ctrl.startCapture(), true);
+    const failWin = createdWindows[createdWindows.length - 1];
+    const failRes = await confirmFn({ sender: failWin.webContents }, fakePngDataUrl);
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.error, 'clipboard-write-failed');
+    assert.equal(writeCalls.length, 5);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ctrl.isActive(), false);
+    const emittedOnFail = mainSentMessages.slice(msgCountBeforeFail);
+    assert.equal(emittedOnFail.length, 1);
+    assert.equal(emittedOnFail[0].ch, 'jianqiao:screenshot-failed');
+    assert.ok(String(emittedOnFail[0].payload.message || '').includes('剪贴板'));
+    assert.equal(emittedOnFail.some((m) => m.ch === 'jianqiao:screenshot-copied'), false);
+    forceAllWritesFail = false;
+
+    // 6. Save closes overlays BEFORE opening native save dialog and writes PNG file
     assert.equal(await ctrl.startCapture(), true);
     const activeWin = createdWindows[createdWindows.length - 1];
     const saveFn = ipcInvokeHandlers.get('jianqiao:screenshot-save');
@@ -431,4 +488,84 @@ test('screenshot-controller enforces security isolation, single-instance guard, 
     ctrl.dispose();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('clipboard-image helper reads Electron 45 async ClipboardItem image/* blobs cleanly and handles empty/error clipboards', async () => {
+  const { readClipboardImageDataUrl, writePngToClipboardWithRetry } = require('../src/clipboard-image');
+  const fakePng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+
+  const fakeNativeImage = {
+    createFromBuffer: (buf) => ({
+      isEmpty: () => !buf || buf.length === 0,
+      getSize: () => ({ width: 400, height: 300 }),
+      toDataURL: () => `data:image/png;base64,${buf.toString('base64')}`
+    })
+  };
+
+  // Reads image/png from clipboard.read()
+  const okRes = await readClipboardImageDataUrl({
+    clipboard: {
+      read: async () => [
+        {
+          types: ['text/plain', 'image/png'],
+          getType: async (t) => (t === 'image/png' ? new Blob([fakePng], { type: 'image/png' }) : new Blob(['hi']))
+        }
+      ]
+    },
+    nativeImage: fakeNativeImage
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.width, 400);
+  assert.equal(okRes.height, 300);
+  assert.equal(okRes.dataUrl, `data:image/png;base64,${fakePng.toString('base64')}`);
+
+  // Returns { ok: false } when clipboard contains only text
+  const textOnlyRes = await readClipboardImageDataUrl({
+    clipboard: {
+      read: async () => [{ types: ['text/plain'], getType: async () => new Blob(['hello']) }]
+    },
+    nativeImage: fakeNativeImage
+  });
+  assert.equal(textOnlyRes.ok, false);
+
+  // Returns { ok: false } when clipboard API is unavailable (NEVER fake-succeeds on write)
+  const missingApiRes = await writePngToClipboardWithRetry({
+    clipboard: {},
+    ClipboardItem: undefined,
+    pngBuffer: fakePng,
+    maxAttempts: 2,
+    retryDelayMs: 0
+  });
+  assert.equal(missingApiRes.ok, false);
+});
+
+test('Electron 45 contract guard: desktop/src/*.js must NEVER call removed sync clipboard APIs and must wire Ctrl+C + failure IPC', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const srcDir = path.resolve(__dirname, '../src');
+  const jsFiles = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js'));
+
+  const forbiddenPatterns = [
+    /\bclipboard\.writeImage\b/,
+    /\bclipboard\.readImage\b/,
+    /\bclipboard\.availableFormats\b/
+  ];
+
+  for (const file of jsFiles) {
+    const content = fs.readFileSync(path.join(srcDir, file), 'utf8');
+    for (const re of forbiddenPatterns) {
+      assert.doesNotMatch(content, re, `${file} must not use removed Electron 45 sync API ${re}`);
+    }
+  }
+
+  const mainSrc = fs.readFileSync(path.join(srcDir, 'main.js'), 'utf8');
+  const preloadSrc = fs.readFileSync(path.join(srcDir, 'preload.js'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(srcDir, 'screenshot-renderer.js'), 'utf8');
+
+  assert.match(mainSrc, /\bClipboardItem\b/);
+  assert.match(mainSrc, /ipcMain\.handle\('jianqiao:read-clipboard-image',\s*async\s*\(/);
+  assert.match(mainSrc, /Promise\.resolve\(clipboard\.writeText\(/);
+  assert.match(preloadSrc, /onScreenshotFailed:/);
+  assert.match(preloadSrc, /jianqiao:screenshot-failed/);
+  assert.match(rendererSrc, /ev\.key\.toLowerCase\(\)\s*===\s*'c'/);
 });

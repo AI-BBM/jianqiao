@@ -7,7 +7,7 @@ function readArgValue(prefix, fallback = '') {
   return arg ? arg.slice(prefix.length) : fallback;
 }
 
-const appVersion = readArgValue('--jianqiao-version=', '2.5.22');
+const appVersion = readArgValue('--jianqiao-version=', '2.5.24');
 const SAFE_CACHE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 
 function isSafeCacheId(raw) {
@@ -99,6 +99,18 @@ contextBridge.exposeInMainWorld('jianqiaoDesktop', Object.freeze({
     ipcRenderer.on('jianqiao:screenshot-copied', listener);
     return () => {
       ipcRenderer.removeListener('jianqiao:screenshot-copied', listener);
+    };
+  },
+  onScreenshotFailed: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => {
+      try {
+        callback(payload || {});
+      } catch {}
+    };
+    ipcRenderer.on('jianqiao:screenshot-failed', listener);
+    return () => {
+      ipcRenderer.removeListener('jianqiao:screenshot-failed', listener);
     };
   },
   onPasteRequested: (callback) => {

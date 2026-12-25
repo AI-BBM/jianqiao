@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const screenshotUtils = require('./screenshot-utils');
+const { writePngToClipboardWithRetry } = require('./clipboard-image');
 
 function decodePngPayloadToBuffer(payload) {
   if (!payload) return Buffer.alloc(0);
@@ -32,13 +33,14 @@ function createScreenshotController({
   app,
   BrowserWindow,
   clipboard,
+  ClipboardItem,
   desktopCapturer,
   dialog,
   ipcMain,
   nativeImage,
   screen,
   getMainWindow,
-  clipboardRetryDelayMs = 40
+  clipboardRetryDelayMs = 50
 }) {
   const overlayHtmlPath = path.join(__dirname, 'screenshot.html');
   const overlayPreloadPath = path.join(__dirname, 'screenshot-preload.js');
@@ -82,7 +84,13 @@ function createScreenshotController({
     return false;
   }
 
-  function restoreMainWindowIfNeeded({ notifyCopied = false, size = null } = {}) {
+  function restoreMainWindowIfNeeded({
+    notifyCopied = false,
+    notifyFailed = false,
+    size = null,
+    error = '',
+    message = ''
+  } = {}) {
     const mainWin = typeof getMainWindow === 'function' ? getMainWindow() : null;
     const shouldFocus = shouldRestoreMainWindow;
     shouldRestoreMainWindow = false;
@@ -92,45 +100,32 @@ function createScreenshotController({
         mainWin.focus();
       } catch {}
     }
-    if (notifyCopied && mainWin.webContents && typeof mainWin.webContents.send === 'function') {
+    if (!mainWin.webContents || typeof mainWin.webContents.send !== 'function') return;
+    if (notifyCopied) {
       try {
         mainWin.webContents.send('jianqiao:screenshot-copied', {
           width: Number(size?.width || 0),
           height: Number(size?.height || 0)
         });
       } catch {}
+    } else if (notifyFailed) {
+      try {
+        mainWin.webContents.send('jianqiao:screenshot-failed', {
+          error: String(error || 'clipboard-write-failed'),
+          message: String(message || '截图复制到剪贴板失败，请重试')
+        });
+      } catch {}
     }
   }
 
-  async function writeImageToClipboardWithRetry(img, maxAttempts = 3) {
-    const attempts = Math.max(1, Number(maxAttempts) || 3);
-    const delayMs = Math.max(0, Number(clipboardRetryDelayMs) || 40);
-    for (let i = 0; i < attempts; i += 1) {
-      try {
-        if (i > 0 && typeof clipboard.write === 'function') {
-          clipboard.write({ image: img });
-        } else {
-          clipboard.writeImage(img);
-        }
-      } catch {
-        // Retry if Windows clipboard is momentarily locked by another process
-      }
-
-      if (typeof clipboard.readImage !== 'function') {
-        return true;
-      }
-      try {
-        const verified = clipboard.readImage();
-        if (verified && typeof verified.isEmpty === 'function' && !verified.isEmpty()) {
-          return true;
-        }
-      } catch {}
-
-      if (i < attempts - 1 && delayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
-    return false;
+  async function writeImageToClipboardWithRetry(pngBuf, maxAttempts = 5) {
+    return writePngToClipboardWithRetry({
+      clipboard,
+      ClipboardItem,
+      pngBuffer: pngBuf,
+      maxAttempts,
+      retryDelayMs: clipboardRetryDelayMs
+    });
   }
 
   function revealOverlayEntry(entry, focusWindow) {
@@ -181,28 +176,59 @@ function createScreenshotController({
     try {
       const buf = decodePngPayloadToBuffer(pngPayload);
       if (!buf.length) {
-        setImmediate(() => closeAllOverlays());
+        setImmediate(() => {
+          closeAllOverlays();
+          restoreMainWindowIfNeeded({
+            notifyFailed: true,
+            error: 'empty-image',
+            message: '截图生成失败（图像数据为空），请重试'
+          });
+        });
         return { ok: false, error: 'empty-image' };
       }
       const img = nativeImage.createFromBuffer(buf);
       if (!img || img.isEmpty()) {
-        setImmediate(() => closeAllOverlays());
+        setImmediate(() => {
+          closeAllOverlays();
+          restoreMainWindowIfNeeded({
+            notifyFailed: true,
+            error: 'invalid-image',
+            message: '截图图像解析失败，请重试'
+          });
+        });
         return { ok: false, error: 'invalid-image' };
       }
       const size = typeof img.getSize === 'function' ? img.getSize() : { width: 0, height: 0 };
-      const written = await writeImageToClipboardWithRetry(img, 3);
+      const writeRes = await writeImageToClipboardWithRetry(buf, 5);
+      const written = Boolean(writeRes && writeRes.ok);
       // Defer overlay destruction via setImmediate so ipcMain.handle completes cleanly before caller window closes
       setImmediate(() => {
         closeAllOverlays();
-        restoreMainWindowIfNeeded({ notifyCopied: written, size });
+        if (written) {
+          restoreMainWindowIfNeeded({ notifyCopied: true, size });
+        } else {
+          restoreMainWindowIfNeeded({
+            notifyFailed: true,
+            error: writeRes && writeRes.error ? writeRes.error : 'clipboard-write-failed',
+            message: '截图复制到剪贴板失败，请重试'
+          });
+        }
       });
       if (!written) {
         return { ok: false, error: 'clipboard-write-failed' };
       }
       return { ok: true, width: size.width, height: size.height };
     } catch (err) {
-      setImmediate(() => closeAllOverlays());
-      return { ok: false, error: err && err.message ? err.message : String(err) };
+      const errMsg = err && err.message ? err.message : String(err);
+      setImmediate(() => {
+        closeAllOverlays();
+        restoreMainWindowIfNeeded({
+          notifyFailed: true,
+          error: errMsg,
+          message: '截图复制到剪贴板失败，请重试'
+        });
+      });
+      return { ok: false, error: errMsg };
     }
   }
 
