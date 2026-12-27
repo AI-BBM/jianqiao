@@ -18,10 +18,12 @@ const props = defineProps({
   /** Whether the user clicked "重选" to unlock an already-answered card */
   reEditing: { type: Boolean, default: false },
   /** Global composer sending lock */
-  sending: { type: Boolean, default: false }
+  sending: { type: Boolean, default: false },
+  /** Guest read-only preview mode: intercept interactions to trigger login modal */
+  guestMode: { type: Boolean, default: false }
 });
 
-const emit = defineEmits(['update-draft', 'start-reselect', 'cancel-reselect']);
+const emit = defineEmits(['update-draft', 'start-reselect', 'cancel-reselect', 'require-login']);
 
 const isMultiple = computed(() => props.choice?.mode === 'multiple');
 const isAnswered = computed(() => hasActiveChoiceSelection(props.answeredSelection));
@@ -38,6 +40,10 @@ const selectedIdSet = computed(() => new Set(displayedSelection.value?.selectedI
 const isNoneSelected = computed(() => Boolean(displayedSelection.value?.selectedNone));
 
 function handleOptionClick(optionId) {
+  if (props.guestMode) {
+    emit('require-login', 'choice');
+    return;
+  }
   if (isLocked.value || props.sending) return;
   const current = props.draftSelection || createEmptyChoiceSelection();
   const next = toggleChoiceOption(current, optionId, props.choice.mode);
@@ -50,6 +56,10 @@ function handleOptionClick(optionId) {
 }
 
 function handleNoneClick() {
+  if (props.guestMode) {
+    emit('require-login', 'choice');
+    return;
+  }
   if (isLocked.value || props.sending) return;
   const current = props.draftSelection || createEmptyChoiceSelection();
   const next = toggleChoiceNone(current, props.choice.mode);
@@ -59,6 +69,14 @@ function handleNoneClick() {
     choice: props.choice,
     selection: hasActiveChoiceSelection(next) ? next : null
   });
+}
+
+function handleReselectClick() {
+  if (props.guestMode) {
+    emit('require-login', 'choice');
+    return;
+  }
+  emit('start-reselect');
 }
 </script>
 
@@ -83,7 +101,7 @@ function handleNoneClick() {
           type="button"
           class="choice-reselect-btn"
           :disabled="sending"
-          @click="emit('start-reselect')"
+          @click="handleReselectClick"
         >
           重选
         </button>
@@ -113,7 +131,7 @@ function handleNoneClick() {
         }"
         :role="isMultiple ? 'checkbox' : 'radio'"
         :aria-checked="String(selectedIdSet.has(opt.id))"
-        :disabled="isLocked || sending"
+        :disabled="(!guestMode && isLocked) || sending"
         @click="handleOptionClick(opt.id)"
       >
         <span
@@ -159,7 +177,7 @@ function handleNoneClick() {
         }"
         :role="isMultiple ? 'checkbox' : 'radio'"
         :aria-checked="String(isNoneSelected)"
-        :disabled="isLocked || sending"
+        :disabled="(!guestMode && isLocked) || sending"
         @click="handleNoneClick"
       >
         <span

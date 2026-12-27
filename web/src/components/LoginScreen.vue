@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { createQrLogin, loginWithSms, pollQrLoginStatus, sendSmsCode } from '../api/client.js';
 import {
   classifySmsSendError,
@@ -14,10 +14,18 @@ const props = defineProps({
   routeRoomToken: {
     type: String,
     default: ''
+  },
+  modal: {
+    type: Boolean,
+    default: false
+  },
+  promptMessage: {
+    type: String,
+    default: ''
   }
 });
 
-const emit = defineEmits(['authenticated']);
+const emit = defineEmits(['authenticated', 'close']);
 
 const activeTab = ref('phone');
 const phone = ref('');
@@ -192,7 +200,7 @@ async function startQrSession() {
   qrImageUrl.value = '';
   qrStatusText.value = '正在获取登录二维码…';
   try {
-    const res = await createQrLogin();
+    const res = await createQrLogin('web', props.routeRoomToken);
     if (isUnmounted || seq !== qrSessionSeq || activeTab.value !== 'qr') return;
     if (!res.ok) {
       qrExpired.value = true;
@@ -273,8 +281,31 @@ function switchTab(tab) {
   }
 }
 
+function handleCloseModal() {
+  if (!props.modal) return;
+  stopQrPolling();
+  emit('close');
+}
+
+function handleModalKeydown(ev) {
+  if (!props.modal || inviteModalOpen.value) return;
+  if (ev?.key === 'Escape') {
+    ev.preventDefault();
+    handleCloseModal();
+  }
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleModalKeydown);
+  }
+});
+
 onBeforeUnmount(() => {
   isUnmounted = true;
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleModalKeydown);
+  }
   if (smsTimer) {
     clearInterval(smsTimer);
     smsTimer = null;
@@ -284,14 +315,37 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-entry-wrap">
+  <div
+    class="app-entry-wrap"
+    :class="{ 'is-modal-overlay': modal }"
+    :role="modal ? 'dialog' : undefined"
+    :aria-modal="modal ? 'true' : undefined"
+    :aria-label="modal ? '登录舰桥' : undefined"
+    @click.self="modal && handleCloseModal()"
+  >
     <div class="app-entry-card">
+      <button
+        v-if="modal"
+        id="loginModalCloseBtn"
+        type="button"
+        class="login-modal-close-btn"
+        aria-label="关闭登录弹窗，返回只读浏览"
+        title="关闭并返回只读浏览"
+        @click="handleCloseModal"
+      >
+        ×
+      </button>
+
       <div class="app-brand">
         <img src="/logo.png" alt="舰桥" />
         <div>
           <h1>舰桥</h1>
           <p>实时沟通 · 跨端同步 · 后台消息提醒</p>
         </div>
+      </div>
+
+      <div v-if="promptMessage" id="loginPromptBanner" class="login-prompt-banner" role="status">
+        {{ promptMessage }}
       </div>
 
       <div class="entry-tabs" role="tablist">
@@ -420,7 +474,23 @@ onBeforeUnmount(() => {
   background: var(--bg);
 }
 
+.app-entry-wrap.is-modal-overlay {
+  position: fixed;
+  inset: 0;
+  min-height: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+  overflow-y: auto;
+}
+
+.app-entry-wrap.is-modal-overlay :deep(.modal-backdrop) {
+  z-index: 70;
+}
+
 .app-entry-card {
+  position: relative;
   width: 100%;
   max-width: 400px;
   background: var(--surface);
@@ -428,6 +498,46 @@ onBeforeUnmount(() => {
   border-radius: 20px;
   padding: 26px 22px;
   box-shadow: var(--shadow);
+}
+
+.app-entry-wrap.is-modal-overlay .app-entry-card {
+  box-shadow: var(--modal-shadow);
+}
+
+.login-modal-close-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 22px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.login-modal-close-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.login-prompt-banner {
+  margin-bottom: 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  background: var(--accent-soft);
+  border: 1px solid rgba(7, 193, 96, 0.32);
 }
 
 .app-brand {

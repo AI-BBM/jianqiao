@@ -3373,3 +3373,133 @@ body.is-resizing-sidebar,
 [data-theme='dark'] .reply-stealth-hint {
   color: #fbbf24;
 }
+
+/* Guest Temporary Read-Only Room Preview (Issue #264) */
+.chat-app.is-guest-readonly .chat-main {
+  display: flex;
+}
+
+.guest-readonly-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  flex-shrink: 0;
+  min-width: 0;
+  background: var(--accent-soft);
+  border-bottom: 1px solid rgba(7, 193, 96, 0.28);
+  color: var(--text);
+}
+
+.guest-readonly-banner-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.guest-readonly-login-btn {
+  border: 0;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.guest-readonly-login-btn:hover {
+  background: var(--accent-hover);
+}
+
+.msg-guest-locked-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+  padding: 11px 13px;
+  min-width: min(240px, 68vw);
+  max-width: min(330px, 74vw);
+  border-radius: 10px;
+  background: var(--file-card-bg);
+  border: 1px dashed var(--border-strong);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.msg-guest-locked-card:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.msg-guest-locked-card:active {
+  transform: scale(0.99);
+}
+
+.guest-locked-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.guest-locked-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.guest-locked-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.guest-locked-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.guest-locked-cta {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.composer-wrap.is-guest-readonly .composer-input {
+  cursor: pointer;
+  background: var(--surface-subtle);
+}
+
+@media (max-width: 768px) {
+  .guest-readonly-banner {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+}

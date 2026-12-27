@@ -75,6 +75,7 @@ const props = defineProps({
   loadingMore: { type: Boolean, default: false },
   sending: { type: Boolean, default: false },
   offlineMode: { type: Boolean, default: false },
+  guestMode: { type: Boolean, default: false },
   selfMentionNames: { type: Array, default: () => [] },
   otherRoomsUnread: { type: Number, default: 0 },
   sseStatus: { type: String, default: 'connected' },
@@ -94,12 +95,19 @@ const emit = defineEmits([
   'open-room-info',
   'open-read-receipt',
   'delete-message',
+  'require-login',
   'notify'
 ]);
 
+function requireGuestLogin(reason = 'manual') {
+  if (!props.guestMode) return false;
+  emit('require-login', reason);
+  return true;
+}
+
 const messageReadSummaryMap = computed(() => {
   const map = new Map();
-  if (!props.auth?.isAdmin || !Array.isArray(props.messages)) {
+  if (props.guestMode || !props.auth?.isAdmin || !Array.isArray(props.messages)) {
     return map;
   }
   const members = Array.isArray(props.roomMembers) ? props.roomMembers : [];
@@ -141,6 +149,7 @@ const draft = ref('');
 const quoteMsg = ref(null);
 const stealthRoomMap = ref(props.auth?.isAdmin === true ? loadStealthRoomMap() : {});
 const stealthMode = computed(() =>
+  !props.guestMode &&
   isRoomStealthEnabled(stealthRoomMap.value, props.room?.token, props.auth?.isAdmin === true)
 );
 const activeChoiceDraft = ref(null);
@@ -198,24 +207,29 @@ const choiceDraftBannerText = computed(() =>
   hasPendingChoiceDraft.value ? formatChoiceDraftBanner(activeChoiceDraft.value) : ''
 );
 const composerMode = computed(() => getComposerActionMode(draft.value, hasPendingChoiceDraft.value));
-const isQuotingStealthMessage = computed(() => Boolean(props.auth?.isAdmin && isAdminOnlyMessage(quoteMsg.value)));
+const isQuotingStealthMessage = computed(() =>
+  Boolean(!props.guestMode && props.auth?.isAdmin && isAdminOnlyMessage(quoteMsg.value))
+);
 const effectiveVisibility = computed(() =>
-  props.auth?.isAdmin && (stealthMode.value || isQuotingStealthMessage.value) ? 'admin_only' : 'public'
+  !props.guestMode && props.auth?.isAdmin && (stealthMode.value || isQuotingStealthMessage.value)
+    ? 'admin_only'
+    : 'public'
 );
 
 function setCurrentRoomStealthMode(enabled) {
-  if (!props.auth?.isAdmin) return;
+  if (props.guestMode || !props.auth?.isAdmin) return;
   const roomToken = String(props.room?.token || '').trim();
   if (!roomToken) return;
   stealthRoomMap.value = setRoomStealthEnabled(stealthRoomMap.value, roomToken, Boolean(enabled));
 }
 
 function toggleStealthMode() {
+  if (props.guestMode) return;
   setCurrentRoomStealthMode(!stealthMode.value);
 }
 
 function handleDeleteMessageClick(msg) {
-  if (!props.auth?.isAdmin || !msg || !msg.id || msg.localUpload) return;
+  if (props.guestMode || !props.auth?.isAdmin || !msg || !msg.id || msg.localUpload) return;
   if (props.offlineMode) {
     emit('notify', OFFLINE_SEND_TIP);
     return;
@@ -237,6 +251,7 @@ const filteredMentions = computed(() => {
 const mentionPickerVisible = computed(() => activeMention.value !== null && filteredMentions.value.length > 0);
 
 function isMineMessage(msg) {
+  if (props.guestMode) return false;
   if (!msg || isSystemNotice(msg)) return false;
   if (msg.localUpload) return true;
   const role = String(msg.sender_role || '').trim().toLowerCase();
@@ -315,6 +330,7 @@ function onVideoThumbError(msg) {
 }
 
 async function handleVideoCardClick(msg) {
+  if (requireGuestLogin('video')) return;
   const roomToken = String(props.room?.token || '').trim();
   const attachmentId = String(msg?.attachment_id || '').trim();
   if (!roomToken || !attachmentId) return;
@@ -402,6 +418,7 @@ function isFileActionBusy(msg) {
 }
 
 function refreshVisibleFileCacheBadges(list) {
+  if (props.guestMode) return;
   if (
     typeof window === 'undefined' ||
     typeof window.jianqiaoDesktop?.getCachedFileStatus !== 'function'
@@ -430,6 +447,11 @@ function refreshVisibleFileCacheBadges(list) {
 }
 
 async function handleFileActionClick(msg, mode, ev) {
+  if (props.guestMode) {
+    ev?.preventDefault?.();
+    requireGuestLogin(mode === 'download' ? 'file_download' : 'file_preview');
+    return;
+  }
   if (
     typeof window === 'undefined' ||
     typeof window.jianqiaoDesktop?.openOrDownloadAttachment !== 'function'
@@ -540,10 +562,13 @@ function getAnsweredSelectionForCard(msg, seg) {
   const roomToken = props.room?.token || '';
   const msgId = msg?.id || 0;
   const blockIndex = seg?.blockIndex || 0;
-  const storageKey = buildChoiceStorageKey(roomToken, msgId, blockIndex);
   const blockCount = getChoiceBlockCount(msg);
 
   const inferred = inferChoiceAnswerFromMessages(props.messages, msgId, seg.choice, { blockCount, blockIndex });
+  if (props.guestMode) {
+    return inferred || null;
+  }
+  const storageKey = buildChoiceStorageKey(roomToken, msgId, blockIndex);
   const localSubmitted = storageKey ? submittedChoiceAnswers.value[storageKey] || null : null;
 
   if (inferred && (!localSubmitted || inferred.replyMsgId >= (localSubmitted.replyMsgId || 0))) {
@@ -563,6 +588,7 @@ function isCardReEditing(msgId, blockIndex) {
 }
 
 function handleChoiceDraftUpdate(payload) {
+  if (requireGuestLogin('choice')) return;
   if (!payload || props.sending) return;
   const targetMsgId = Number(payload.msgId || 0);
   const prevMsgId = Number(activeChoiceDraft.value?.msgId || 0);
@@ -601,6 +627,7 @@ function handleChoiceDraftUpdate(payload) {
 }
 
 function startCardReselect(msgId, blockIndex) {
+  if (requireGuestLogin('choice')) return;
   if (props.sending) return;
   const key = makeCardKey(msgId, blockIndex);
   const next = new Set(reEditingChoiceKeys.value);
@@ -647,7 +674,7 @@ function clearActiveChoiceDraft() {
 }
 
 function isMessageMentioningMe(msg) {
-  if (!msg || isMineMessage(msg) || isSystemNotice(msg)) return false;
+  if (props.guestMode || !msg || isMineMessage(msg) || isSystemNotice(msg)) return false;
   return mentionsCurrentUser(msg.content, props.selfMentionNames, knownMentionNames.value);
 }
 
@@ -668,9 +695,19 @@ function toggleSystemNotice(key, isLast) {
 }
 
 function setQuote(msg) {
+  if (requireGuestLogin('reply')) return;
   quoteMsg.value = msg;
   attachPanelOpen.value = false;
   nextTick(() => textareaRef.value?.focus());
+}
+
+function handleHeaderRightClick() {
+  if (requireGuestLogin('members')) return;
+  if (props.room) {
+    emit('open-room-info');
+  } else {
+    emit('open-settings');
+  }
 }
 
 function buildQuoteSummary(msg) {
@@ -728,7 +765,30 @@ function autoGrowTextarea() {
   el.style.height = `${Math.min(132, Math.max(36, el.scrollHeight))}px`;
 }
 
+function handleTextareaFocus() {
+  if (props.guestMode) {
+    textareaRef.value?.blur?.();
+    requireGuestLogin('send');
+    return;
+  }
+  attachPanelOpen.value = false;
+}
+
+function handleTextareaClick() {
+  if (props.guestMode) {
+    textareaRef.value?.blur?.();
+    requireGuestLogin('send');
+    return;
+  }
+  updateMentionState();
+}
+
 function handleDraftInput() {
+  if (props.guestMode) {
+    draft.value = '';
+    requireGuestLogin('send');
+    return;
+  }
   if (composerMode.value === 'send' && attachPanelOpen.value) {
     attachPanelOpen.value = false;
   }
@@ -737,6 +797,10 @@ function handleDraftInput() {
 }
 
 function handleComposerAction() {
+  if (props.guestMode) {
+    requireGuestLogin(composerMode.value === 'send' ? 'send' : 'attachment');
+    return;
+  }
   if (composerMode.value === 'send') {
     submitDraft();
   } else {
@@ -744,7 +808,23 @@ function handleComposerAction() {
   }
 }
 
+function handleAttachTileClick(kind) {
+  if (requireGuestLogin('attachment')) return;
+  if (kind === 'image') {
+    imageInputRef.value?.click();
+  } else if (kind === 'video') {
+    videoInputRef.value?.click();
+  } else {
+    fileInputRef.value?.click();
+  }
+}
+
 function handleTextareaKeydown(ev) {
+  if (props.guestMode) {
+    ev?.preventDefault?.();
+    requireGuestLogin('send');
+    return;
+  }
   if (mentionPickerVisible.value) {
     const list = filteredMentions.value;
     if (ev.key === 'ArrowDown') {
@@ -775,6 +855,7 @@ function handleTextareaKeydown(ev) {
 }
 
 function submitDraft() {
+  if (requireGuestLogin('send')) return;
   const text = String(draft.value || '').trim();
   const choiceDraft = hasPendingChoiceDraft.value ? activeChoiceDraft.value : null;
   if ((!text && !choiceDraft) || props.sending || !props.room) return;
@@ -861,6 +942,12 @@ function submitDraft() {
 function handleFileChosen(ev) {
   const files = ev.target?.files;
   if (!files || files.length === 0) return;
+  if (props.guestMode) {
+    ev.target.value = '';
+    attachPanelOpen.value = false;
+    requireGuestLogin('attachment');
+    return;
+  }
   if (props.offlineMode) {
     ev.target.value = '';
     attachPanelOpen.value = false;
@@ -918,6 +1005,12 @@ function processPasteEvent(ev, { fromTextarea = false } = {}) {
   if (!ev || ev.__jianqiaoPasteHandled || !props.room || props.sending || lightboxState.value) return;
   if (!fromTextarea && isForeignEditableTarget(ev.target, textareaRef.value)) return;
   if (!fromTextarea && textareaRef.value && textareaRef.value.offsetParent === null) return;
+  if (props.guestMode) {
+    ev.__jianqiaoPasteHandled = true;
+    ev.preventDefault();
+    requireGuestLogin('attachment');
+    return;
+  }
 
   ev.__jianqiaoPasteHandled = true;
   lastHandledPasteTs = Date.now();
@@ -974,7 +1067,7 @@ function scheduleNativeClipboardImageFallback() {
 }
 
 function handleGlobalPasteKeydown(ev) {
-  if (!ev || !props.room || props.sending || lightboxState.value) return;
+  if (props.guestMode || !ev || !props.room || props.sending || lightboxState.value) return;
   const isPasteShortcut = (ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key || '').toLowerCase() === 'v';
   if (!isPasteShortcut) return;
   if (isForeignEditableTarget(ev.target, textareaRef.value)) return;
@@ -995,6 +1088,7 @@ function focusInput() {
 
 function handleDrop(ev) {
   dragActive.value = false;
+  if (requireGuestLogin('attachment')) return;
   const files = ev.dataTransfer?.files;
   if (!files || files.length === 0) return;
   if (props.offlineMode) {
@@ -1542,6 +1636,7 @@ defineExpose({
     <header class="chat-header">
       <div class="chat-header-left">
         <button
+          v-if="!guestMode"
           id="backToListBtn"
           type="button"
           class="back-nav-btn mobile-only"
@@ -1569,7 +1664,7 @@ defineExpose({
       </div>
 
       <div class="chat-title-wrap">
-        <div class="chat-title-row" :title="roomTitleWithCount">
+        <div class="chat-title-row" :title="guestMode ? roomTitle : roomTitleWithCount">
           <span
             id="connDot"
             class="status-dot"
@@ -1577,7 +1672,7 @@ defineExpose({
             :title="sseStatus === 'connected' ? '实时连接正常' : '连接重连中…'"
           />
           <h1 id="roomTitle" class="chat-title">{{ roomTitle }}</h1>
-          <span v-if="roomMemberCount > 0" id="roomMemberCount" class="chat-title-count">
+          <span v-if="!guestMode && roomMemberCount > 0" id="roomMemberCount" class="chat-title-count">
             ({{ roomMemberCount }})
           </span>
         </div>
@@ -1591,9 +1686,9 @@ defineExpose({
           id="openChatSettingsBtn"
           type="button"
           class="chrome-icon-btn"
-          :aria-label="room ? '聊天室信息与成员' : '配置'"
-          :title="room ? '聊天室信息与成员' : '配置与设置'"
-          @click="room ? emit('open-room-info') : emit('open-settings')"
+          :aria-label="guestMode ? '登录后查看聊天室信息' : room ? '聊天室信息与成员' : '配置'"
+          :title="guestMode ? '登录后查看聊天室信息与成员' : room ? '聊天室信息与成员' : '配置与设置'"
+          @click="handleHeaderRightClick"
         >
           <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
             <circle cx="5" cy="12" r="1.75" />
@@ -1671,8 +1766,14 @@ defineExpose({
             </div>
 
             <div v-else-if="!initialLoading && messages.length === 0" id="emptyState" class="empty-state">
-              <strong>欢迎来到舰桥</strong>
-              在这里可以直接发文字、粘贴截图或上传需求文档，项目团队会第一时间响应。
+              <template v-if="guestMode">
+                <strong>暂无公开消息</strong>
+                当前为临时只读浏览，登录后即可发送消息或上传文件与项目团队实时沟通。
+              </template>
+              <template v-else>
+                <strong>欢迎来到舰桥</strong>
+                在这里可以直接发文字、粘贴截图或上传需求文档，项目团队会第一时间响应。
+              </template>
             </div>
 
           <template v-for="(msg, idx) in messages" :key="msg.clientTempId || msg.id || `tmp-${idx}`">
@@ -1706,7 +1807,7 @@ defineExpose({
                     {{ getRoleBadge(msg).label }}
                   </span>
                   <span v-if="msg.created_at">{{ formatMessageTime(msg.created_at) }}</span>
-                  <span v-if="isAdminOnlyMessage(msg)" class="stealth-badge" title="仅管理员与项目助手可见，客户不可见">
+                  <span v-if="!guestMode && isAdminOnlyMessage(msg)" class="stealth-badge" title="仅管理员与项目助手可见，客户不可见">
                     🔒 仅内部可见
                   </span>
                   <span v-if="isMessageMentioningMe(msg)" class="at-me-badge">@提到了你</span>
@@ -1817,7 +1918,7 @@ defineExpose({
                     'bubble-mine': isMineMessage(msg),
                     'bubble-other': !isMineMessage(msg),
                     'bubble-mention-me': isMessageMentioningMe(msg),
-                    'bubble-stealth': isAdminOnlyMessage(msg)
+                    'bubble-stealth': !guestMode && isAdminOnlyMessage(msg)
                   }"
                 >
                   <template
@@ -1834,20 +1935,55 @@ defineExpose({
                       :choice="seg.choice"
                       :msg-id="msg.id || 0"
                       :block-index="seg.blockIndex"
-                      :draft-selection="getDraftSelectionForCard(msg.id, seg.blockIndex)"
+                      :draft-selection="guestMode ? null : getDraftSelectionForCard(msg.id, seg.blockIndex)"
                       :answered-selection="getAnsweredSelectionForCard(msg, seg)"
-                      :re-editing="isCardReEditing(msg.id, seg.blockIndex)"
+                      :re-editing="!guestMode && isCardReEditing(msg.id, seg.blockIndex)"
                       :sending="sending"
+                      :guest-mode="guestMode"
                       @update-draft="handleChoiceDraftUpdate"
                       @start-reselect="startCardReselect(msg.id, seg.blockIndex)"
                       @cancel-reselect="cancelCardReselect(msg.id, seg.blockIndex)"
+                      @require-login="requireGuestLogin('choice')"
                     />
                   </template>
                 </div>
 
                 <template v-if="msg.attachment_id">
+                  <button
+                    v-if="guestMode && isImageAttachment(msg)"
+                    type="button"
+                    class="msg-guest-locked-card is-image"
+                    :aria-label="`登录后查看图片 ${msg.attachment_name || '图片'}`"
+                    @click="requireGuestLogin('image')"
+                  >
+                    <span class="guest-locked-icon" aria-hidden="true">
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="22"
+                        height="22"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                        <circle cx="8.5" cy="9.5" r="1.5" />
+                        <path d="M21 15.5l-4.5-4.5a1.5 1.5 0 0 0-2.1 0L6 19.5" />
+                      </svg>
+                    </span>
+                    <span class="guest-locked-meta">
+                      <span class="guest-locked-name">{{ msg.attachment_name || '图片附件' }}</span>
+                      <span class="guest-locked-sub">
+                        <span v-if="formatFileSize(msg.attachment_size)">{{ formatFileSize(msg.attachment_size) }} · </span>
+                        <span>🔒 登录后查看图片</span>
+                      </span>
+                    </span>
+                    <span class="guest-locked-cta">去登录</span>
+                  </button>
+
                   <img
-                    v-if="isImageAttachment(msg)"
+                    v-else-if="isImageAttachment(msg)"
                     :src="imageAttachmentSrc(msg)"
                     :alt="msg.attachment_name || '图片'"
                     class="msg-img"
@@ -1863,6 +1999,38 @@ defineExpose({
                       }
                     "
                   />
+
+                  <button
+                    v-else-if="guestMode && isVideoAttachment(msg)"
+                    type="button"
+                    class="msg-guest-locked-card is-video"
+                    :aria-label="`登录后播放视频 ${msg.attachment_name || '视频'}`"
+                    @click="requireGuestLogin('video')"
+                  >
+                    <span class="guest-locked-icon" aria-hidden="true">
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="22"
+                        height="22"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <rect x="2.5" y="5.5" width="14" height="13" rx="2.5" />
+                        <polygon points="16.5 10 21.5 7 21.5 17 16.5 14" />
+                      </svg>
+                    </span>
+                    <span class="guest-locked-meta">
+                      <span class="guest-locked-name">{{ msg.attachment_name || '视频文件' }}</span>
+                      <span class="guest-locked-sub">
+                        <span v-if="formatFileSize(msg.attachment_size)">{{ formatFileSize(msg.attachment_size) }} · </span>
+                        <span>🔒 登录后播放视频</span>
+                      </span>
+                    </span>
+                    <span class="guest-locked-cta">去登录</span>
+                  </button>
 
                   <button
                     v-else-if="isVideoAttachment(msg)"
@@ -1908,39 +2076,57 @@ defineExpose({
                         <div class="file-card-name">{{ msg.attachment_name || '附件文件' }}</div>
                         <div class="file-card-size">
                           <span>{{ formatFileSize(msg.attachment_size) || '文件附件' }}</span>
-                          <span v-if="isFileCachedLocally(msg)" class="file-cached-badge">已缓存</span>
+                          <span v-if="!guestMode && isFileCachedLocally(msg)" class="file-cached-badge">已缓存</span>
                         </div>
                       </div>
                     </div>
                     <div class="file-card-actions">
-                      <a
-                        :href="attachmentSrc(msg, false)"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="file-action-btn"
-                        :class="{ 'is-busy': isFileActionBusy(msg) }"
-                        @click="handleFileActionClick(msg, 'preview', $event)"
-                      >
-                        {{ isFileActionBusy(msg) ? '处理中…' : '预览' }}
-                      </a>
-                      <a
-                        :href="attachmentSrc(msg, true)"
-                        :download="msg.attachment_name || 'file'"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="file-action-btn primary"
-                        :class="{ 'is-busy': isFileActionBusy(msg) }"
-                        @click="handleFileActionClick(msg, 'download', $event)"
-                      >
-                        {{ isFileActionBusy(msg) ? '处理中…' : '下载' }}
-                      </a>
+                      <template v-if="guestMode">
+                        <button
+                          type="button"
+                          class="file-action-btn is-guest-locked"
+                          @click="requireGuestLogin('file_preview')"
+                        >
+                          预览
+                        </button>
+                        <button
+                          type="button"
+                          class="file-action-btn primary is-guest-locked"
+                          @click="requireGuestLogin('file_download')"
+                        >
+                          下载
+                        </button>
+                      </template>
+                      <template v-else>
+                        <a
+                          :href="attachmentSrc(msg, false)"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="file-action-btn"
+                          :class="{ 'is-busy': isFileActionBusy(msg) }"
+                          @click="handleFileActionClick(msg, 'preview', $event)"
+                        >
+                          {{ isFileActionBusy(msg) ? '处理中…' : '预览' }}
+                        </a>
+                        <a
+                          :href="attachmentSrc(msg, true)"
+                          :download="msg.attachment_name || 'file'"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="file-action-btn primary"
+                          :class="{ 'is-busy': isFileActionBusy(msg) }"
+                          @click="handleFileActionClick(msg, 'download', $event)"
+                        >
+                          {{ isFileActionBusy(msg) ? '处理中…' : '下载' }}
+                        </a>
+                      </template>
                     </div>
                   </div>
                 </template>
 
                 <div class="msg-footer">
                   <button
-                    v-if="getMessageReadSummary(msg)"
+                    v-if="!guestMode && getMessageReadSummary(msg)"
                     type="button"
                     class="msg-read-badge"
                     :class="`is-${getMessageReadSummary(msg).status}`"
@@ -1956,7 +2142,7 @@ defineExpose({
                   <div class="msg-actions">
                     <button type="button" class="mini-link" @click="setQuote(msg)">引用回复</button>
                     <button
-                      v-if="auth.isAdmin && msg.id > 0 && !msg.localUpload"
+                      v-if="!guestMode && auth.isAdmin && msg.id > 0 && !msg.localUpload"
                       type="button"
                       class="mini-link danger"
                       @click="handleDeleteMessageClick(msg)"
@@ -1985,8 +2171,12 @@ defineExpose({
         </button>
       </div>
 
-      <footer id="composerWrap" class="composer-wrap" :class="{ 'is-stealth': auth.isAdmin && stealthMode }">
-        <div v-if="mentionPickerVisible" id="mentionMenu" class="mention-menu">
+      <footer
+        id="composerWrap"
+        class="composer-wrap"
+        :class="{ 'is-stealth': !guestMode && auth.isAdmin && stealthMode, 'is-guest-readonly': guestMode }"
+      >
+        <div v-if="!guestMode && mentionPickerVisible" id="mentionMenu" class="mention-menu">
           <button
             v-for="(cand, idx) in filteredMentions"
             :key="cand.name"
@@ -2031,7 +2221,7 @@ defineExpose({
         </div>
 
         <div
-          v-if="auth.isAdmin && stealthMode"
+          v-if="!guestMode && auth.isAdmin && stealthMode"
           id="stealthModeBanner"
           class="stealth-mode-banner"
           role="status"
@@ -2043,7 +2233,7 @@ defineExpose({
           <button type="button" class="stealth-mode-exit-btn" @click="setCurrentRoomStealthMode(false)">退出隐身</button>
         </div>
 
-        <div v-if="quoteMsg" id="replyBanner" class="reply-banner">
+        <div v-if="!guestMode && quoteMsg" id="replyBanner" class="reply-banner">
           <span id="replyText" class="reply-banner-text">
             {{ buildQuoteSummary(quoteMsg) }}
             <em v-if="!stealthMode && isQuotingStealthMessage" class="reply-stealth-hint">
@@ -2057,7 +2247,7 @@ defineExpose({
 
         <div class="composer-row">
           <button
-            v-if="auth.isAdmin"
+            v-if="!guestMode && auth.isAdmin"
             id="stealthModeBtn"
             type="button"
             class="stealth-toggle-btn"
@@ -2100,18 +2290,21 @@ defineExpose({
             v-model="draft"
             class="composer-input"
             rows="1"
+            :readonly="guestMode"
             :placeholder="
-              offlineMode
-                ? '当前处于离线状态，恢复网络后即可发送'
-                : auth.isAdmin && stealthMode
-                  ? '隐身发言（仅管理员与项目助手可见）…'
-                  : hasPendingChoiceDraft
-                    ? '补充说明（选填），或直接点发送…'
-                    : '发消息…'
+              guestMode
+                ? '登录后即可发送消息、图片或文件…'
+                : offlineMode
+                  ? '当前处于离线状态，恢复网络后即可发送'
+                  : auth.isAdmin && stealthMode
+                    ? '隐身发言（仅管理员与项目助手可见）…'
+                    : hasPendingChoiceDraft
+                      ? '补充说明（选填），或直接点发送…'
+                      : '发消息…'
             "
             @input="handleDraftInput"
-            @focus="attachPanelOpen = false"
-            @click="updateMentionState"
+            @focus="handleTextareaFocus"
+            @click="handleTextareaClick"
             @keyup="updateMentionState"
             @keydown="handleTextareaKeydown"
             @paste="handlePaste"
@@ -2122,10 +2315,18 @@ defineExpose({
             class="composer-action-btn"
             :data-mode="composerMode"
             :class="{ 'is-panel-open': attachPanelOpen && composerMode === 'plus' }"
-            :aria-label="composerMode === 'send' ? '发送消息' : '更多功能'"
+            :aria-label="guestMode ? '登录后发送消息或附件' : composerMode === 'send' ? '发送消息' : '更多功能'"
             :aria-expanded="composerMode === 'plus' ? String(attachPanelOpen) : 'false'"
-            :title="offlineMode ? '当前处于离线状态' : composerMode === 'send' ? '发送消息' : '发送图片、视频或文件'"
-            :disabled="sending || offlineMode"
+            :title="
+              guestMode
+                ? '登录后发送消息或附件'
+                : offlineMode
+                  ? '当前处于离线状态'
+                  : composerMode === 'send'
+                    ? '发送消息'
+                    : '发送图片、视频或文件'
+            "
+            :disabled="sending || (!guestMode && offlineMode)"
             @click="handleComposerAction"
           >
             <svg
@@ -2166,7 +2367,7 @@ defineExpose({
                 type="button"
                 class="attach-tile"
                 data-attach="image"
-                @click="imageInputRef?.click()"
+                @click="handleAttachTileClick('image')"
               >
                 <span class="attach-tile-icon" aria-hidden="true">
                   <svg
@@ -2192,7 +2393,7 @@ defineExpose({
                 type="button"
                 class="attach-tile"
                 data-attach="video"
-                @click="videoInputRef?.click()"
+                @click="handleAttachTileClick('video')"
               >
                 <span class="attach-tile-icon" aria-hidden="true">
                   <svg
@@ -2217,7 +2418,7 @@ defineExpose({
                 type="button"
                 class="attach-tile"
                 data-attach="file"
-                @click="fileInputRef?.click()"
+                @click="handleAttachTileClick('file')"
               >
                 <span class="attach-tile-icon" aria-hidden="true">
                   <svg
@@ -2243,11 +2444,13 @@ defineExpose({
       </footer>
 
       <div v-if="dragActive" class="drag-overlay">
-        <div class="drag-overlay-box">松开鼠标即可上传附件到当前聊天室</div>
+        <div class="drag-overlay-box">
+          {{ guestMode ? '松开后请先登录再上传附件' : '松开鼠标即可上传附件到当前聊天室' }}
+        </div>
       </div>
 
       <ImageLightbox
-        v-if="lightboxState"
+        v-if="!guestMode && lightboxState"
         :src="lightboxState.src"
         :fallback-src="lightboxState.fallbackSrc || ''"
         :download-url="lightboxState.downloadUrl"
@@ -2256,7 +2459,7 @@ defineExpose({
       />
 
       <VideoPlayerWindow
-        v-if="videoPlayerState"
+        v-if="!guestMode && videoPlayerState"
         mode="floating"
         :src="videoPlayerState.src"
         :download-url="videoPlayerState.downloadUrl"

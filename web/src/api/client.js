@@ -1,5 +1,9 @@
 import { extractRoomTokenFromInput, isFullRoomUrl } from '../utils/onboarding.js';
 import {
+  isGuestLoginRequiredCode,
+  parseGuestSessionResponse
+} from '../utils/guestMode.js';
+import {
   CLIENT_TYPE_HEADER,
   detectClientType,
   normalizeRoomMembersPayload
@@ -38,6 +42,48 @@ async function requestJson(url, options = {}) {
     data = null;
   }
   return { status: resp.status, ok: resp.ok, data };
+}
+
+function buildHttpError(res, fallbackMessage) {
+  const status = Number(res?.status || 0);
+  const code = String(res?.data?.code || '').trim().toUpperCase();
+  const serverMsg = String(res?.data?.error || res?.data?.message || '').trim();
+  if (status === 401) {
+    const msg = isGuestLoginRequiredCode(code)
+      ? serverMsg || '请先登录后再操作'
+      : '登录状态已过期';
+    return Object.assign(new Error(msg), { status: 401, code });
+  }
+  return Object.assign(new Error(serverMsg || fallbackMessage), { status, code });
+}
+
+export async function requestGuestSession(roomToken) {
+  const clean = String(roomToken || '').trim();
+  if (!clean) {
+    return parseGuestSessionResponse({
+      status: 400,
+      ok: false,
+      data: { ok: false, error: '无效的房间链接' }
+    });
+  }
+  let res;
+  try {
+    res = await requestJson(`/api/rooms/${encodeURIComponent(clean)}/guest-session`, {
+      method: 'POST',
+      body: {}
+    });
+  } catch {
+    return parseGuestSessionResponse({ networkError: true });
+  }
+  const parsed = parseGuestSessionResponse({
+    status: res.status,
+    ok: res.ok,
+    data: res.data
+  });
+  if (parsed.outcome === 'guest_readonly' && !parsed.roomToken) {
+    parsed.roomToken = clean;
+  }
+  return parsed;
 }
 
 function attachInviteFields(payload, roomUrlOrToken) {
@@ -181,14 +227,27 @@ export async function logoutSession(isAdmin) {
   } catch {}
 }
 
-export async function createQrLogin(clientType = 'web') {
+export async function createQrLogin(clientTypeOrOpts = 'web', roomTokenArg = '') {
+  let clientType = 'web';
+  let roomToken = '';
+  if (clientTypeOrOpts && typeof clientTypeOrOpts === 'object') {
+    clientType = clientTypeOrOpts.clientType || 'web';
+    roomToken = String(clientTypeOrOpts.roomToken || '').trim();
+  } else {
+    clientType = clientTypeOrOpts || 'web';
+    roomToken = String(roomTokenArg || '').trim();
+  }
   const isDesktop = typeof window !== 'undefined' && Boolean(window.jianqiaoDesktop);
+  const body = {
+    client_type: isDesktop ? 'desktop' : clientType,
+    device_name: isDesktop ? '舰桥桌面端' : '舰桥网页端'
+  };
+  if (roomToken) {
+    body.room_token = roomToken;
+  }
   const res = await requestJson('/api/auth/qr/create', {
     method: 'POST',
-    body: {
-      client_type: isDesktop ? 'desktop' : clientType,
-      device_name: isDesktop ? '舰桥桌面端' : '舰桥网页端'
-    }
+    body
   });
   const d = res.data || {};
   return {
@@ -224,15 +283,14 @@ export async function pollQrLoginStatus(qrId, pollSecret) {
 export async function fetchRooms(isAdmin) {
   if (isAdmin) {
     const res = await requestJson('/api/admin/rooms?include_archived=0');
-    if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-    if (!res.ok) throw new Error(res.data?.error || '获取会话列表失败');
+    if (res.status === 401 || !res.ok) throw buildHttpError(res, '获取会话列表失败');
     return Array.isArray(res.data?.rooms) ? res.data.rooms : [];
   }
   const res = await requestJson('/api/users/me');
   if (res.status === 401 || (res.ok && res.data && !res.data.authenticated)) {
-    throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+    throw buildHttpError({ status: 401, data: res.data }, '获取会话列表失败');
   }
-  if (!res.ok) throw new Error(res.data?.error || '获取会话列表失败');
+  if (!res.ok) throw buildHttpError(res, '获取会话列表失败');
   return Array.isArray(res.data?.rooms) ? res.data.rooms : [];
 }
 
@@ -257,18 +315,14 @@ export async function removeUserRoom(roomToken) {
 
 export async function fetchRoomDetail(roomToken) {
   const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}`);
-  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) throw new Error(res.data?.error || '获取房间信息失败');
+  if (res.status === 401 || !res.ok) throw buildHttpError(res, '获取房间信息失败');
   return res.data || {};
 }
 
 export async function fetchRoomMembers(roomToken) {
   const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/members`);
-  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) {
-    throw Object.assign(new Error(res.data?.error || '获取聊天室成员信息失败'), {
-      status: res.status
-    });
+  if (res.status === 401 || !res.ok) {
+    throw buildHttpError(res, '获取聊天室成员信息失败');
   }
   return normalizeRoomMembersPayload(res.data);
 }
@@ -284,8 +338,7 @@ export async function fetchRoomMessages(
   if (beforeId > 0) params.set('before_id', String(beforeId));
   if (afterId > 0) params.set('after_id', String(afterId));
   const res = await requestJson(`/api/rooms/${encodeURIComponent(roomToken)}/messages?${params.toString()}`);
-  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) throw new Error(res.data?.error || '加载消息失败');
+  if (res.status === 401 || !res.ok) throw buildHttpError(res, '加载消息失败');
   const messages = Array.isArray(res.data?.messages) ? res.data.messages : [];
   const hasMore =
     typeof res.data?.has_more === 'boolean' ? res.data.has_more : messages.length >= safeLimit;
@@ -317,8 +370,7 @@ export async function sendTextMessage(
     method: 'POST',
     body: payload
   });
-  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) throw new Error(res.data?.error || '发送消息失败');
+  if (res.status === 401 || !res.ok) throw buildHttpError(res, '发送消息失败');
   return res.data?.message || res.data;
 }
 
@@ -329,11 +381,8 @@ export async function deleteRoomMessage(roomToken, messageId) {
       method: 'DELETE'
     }
   );
-  if (res.status === 401) throw Object.assign(new Error('登录状态已过期'), { status: 401 });
-  if (!res.ok) {
-    throw Object.assign(new Error(res.data?.error || res.data?.message || '删除消息失败'), {
-      status: res.status
-    });
+  if (res.status === 401 || !res.ok) {
+    throw buildHttpError(res, '删除消息失败');
   }
   return res.data || { ok: true, room_token: roomToken, message_id: Number(messageId) };
 }
@@ -456,8 +505,9 @@ function uploadAttachmentMultipart(
         data = null;
       }
       const status = Number(xhr.status) || 0;
+      const code = String(data?.code || '').trim().toUpperCase();
       if (status === 401) {
-        fail(Object.assign(new Error('登录状态已过期'), { status: 401 }));
+        fail(buildHttpError({ status: 401, data }, '登录状态已过期'));
         return;
       }
       if (status < 200 || status >= 300) {
@@ -467,7 +517,7 @@ function uploadAttachmentMultipart(
           file,
           maxBytes
         });
-        fail(Object.assign(new Error(message), { status }));
+        fail(Object.assign(new Error(message), { status, code }));
         return;
       }
       succeed(data?.message || data);
@@ -516,7 +566,7 @@ async function requestPresignedUpload(roomToken, file, { maxBytes = DEFAULT_MAX_
   }
 
   if (res.status === 401) {
-    throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+    throw buildHttpError(res, '登录状态已过期');
   }
   if (res.status === 413) {
     const message = buildUploadErrorMessage({
@@ -525,7 +575,7 @@ async function requestPresignedUpload(roomToken, file, { maxBytes = DEFAULT_MAX_
       file,
       maxBytes
     });
-    throw Object.assign(new Error(message), { status: 413 });
+    throw Object.assign(new Error(message), { status: 413, code: String(res.data?.code || '').trim().toUpperCase() });
   }
   if (res.status === 501 || res.status === 404) {
     return { fallbackToMultipart: true };
@@ -537,7 +587,10 @@ async function requestPresignedUpload(roomToken, file, { maxBytes = DEFAULT_MAX_
       file,
       maxBytes
     });
-    throw Object.assign(new Error(message), { status: res.status });
+    throw Object.assign(new Error(message), {
+      status: res.status,
+      code: String(res.data?.code || '').trim().toUpperCase()
+    });
   }
 
   const uploadId = String(res.data?.upload_id || '').trim();
@@ -702,12 +755,10 @@ async function commitPresignedUploadMessage(
   }
 
   if (res.status === 401) {
-    throw Object.assign(new Error('登录状态已过期'), { status: 401 });
+    throw buildHttpError(res, '登录状态已过期');
   }
   if (!res.ok) {
-    throw Object.assign(new Error(res.data?.error || res.data?.message || '确认发送附件失败，请点击重试'), {
-      status: res.status
-    });
+    throw buildHttpError(res, '确认发送附件失败，请点击重试');
   }
   return res.data?.message || res.data;
 }
