@@ -12,6 +12,7 @@ import {
   logoutSession,
   markRoomRead,
   removeUserRoom,
+  requestGuestSession,
   ROOM_MESSAGE_PAGE_SIZE,
   sendTextMessage,
   uploadAttachmentMessage
@@ -118,6 +119,14 @@ import {
 } from '../utils/webUpdate.js';
 import { isSystemNotice } from '../utils/systemNotice.js';
 import { clearStealthRooms } from '../utils/stealthMode.js';
+import {
+  DEFAULT_GUEST_PERMISSIONS,
+  GUEST_BANNER_TEXT,
+  getGuestLoginPrompt,
+  isGuestLoginRequiredError,
+  resolveGuestLoadFailureAction,
+  shouldEnterGuestPreview
+} from '../utils/guestMode.js';
 
 const chatCache = createChatLocalCache();
 
@@ -147,6 +156,13 @@ const loadingMore = ref(false);
 const sending = ref(false);
 const offlineMode = ref(false);
 const reconnectingOffline = ref(false);
+const guestMode = ref(false);
+const guestRoomToken = ref('');
+const guestPermissions = ref({ ...DEFAULT_GUEST_PERMISSIONS });
+const guestExpiresAt = ref('');
+const guestLoginModalOpen = ref(false);
+const guestLoginPrompt = ref('');
+const loginFallbackMessage = ref('');
 const maxUploadBytes = ref(DEFAULT_MAX_UPLOAD_BYTES);
 const directUploadEnabled = ref(false);
 const pendingUploadsByRoom = ref({});
@@ -218,16 +234,19 @@ let currentWebEntryAssets = { js: '', css: '' };
 let isUnmounted = false;
 
 const routeRoomToken = computed(() => String(route.params?.token || '').trim());
-const accountKey = computed(() => (auth.value.authenticated ? resolveAccountKey(auth.value) : ''));
+const accountKey = computed(() =>
+  !guestMode.value && auth.value.authenticated ? resolveAccountKey(auth.value) : ''
+);
 const selfMentionNames = computed(() => buildSelfMentionNames(auth.value));
 const isDesktop = computed(() => isDesktopViewport(viewportWidth.value));
-const desktopSidebarVisible = computed(() =>
-  shouldShowDesktopSidebar({
+const desktopSidebarVisible = computed(() => {
+  if (guestMode.value) return false;
+  return shouldShowDesktopSidebar({
     isAdmin: auth.value.isAdmin,
     rooms: rooms.value,
     viewportWidth: viewportWidth.value
-  })
-);
+  });
+});
 const isSingleRoomDesktop = computed(() => isDesktop.value && !desktopSidebarVisible.value);
 const sidebarMaxWidth = computed(() => resolveSidebarMaxWidth(viewportWidth.value));
 const sidebarWidth = computed(() => clampSidebarWidth(preferredSidebarWidth.value, viewportWidth.value));
@@ -320,7 +339,187 @@ function applyPresenceCounts(token, counts) {
   }
 }
 
+function resetGuestState() {
+  guestMode.value = false;
+  guestRoomToken.value = '';
+  guestPermissions.value = { ...DEFAULT_GUEST_PERMISSIONS };
+  guestExpiresAt.value = '';
+  guestLoginModalOpen.value = false;
+  guestLoginPrompt.value = '';
+}
+
+function openGuestLoginModal(reason = 'manual') {
+  if (auth.value.authenticated) return;
+  guestLoginPrompt.value = getGuestLoginPrompt(reason);
+  guestLoginModalOpen.value = true;
+}
+
+function fallbackGuestToFullscreenLogin(message = '') {
+  resetGuestState();
+  sseManager.stop();
+  roomLoadSeq += 1;
+  rooms.value = [];
+  activeRoomToken.value = '';
+  activeRoomDetail.value = null;
+  messages.value = [];
+  hasMore.value = false;
+  initialLoading.value = false;
+  loadingMore.value = false;
+  loginFallbackMessage.value = String(message || '').trim();
+}
+
+async function renewGuestSession(token) {
+  const clean = String(token || '').trim();
+  if (!clean) return { status: 'failed', res: null };
+  const res = await requestGuestSession(clean);
+  if (isUnmounted) return { status: 'failed', res };
+  if (res.outcome === 'guest_readonly') {
+    guestPermissions.value = res.permissions || { ...DEFAULT_GUEST_PERMISSIONS };
+    guestExpiresAt.value = res.expiresAt || '';
+    return { status: 'renewed', res };
+  }
+  if (res.outcome === 'authenticated') {
+    return { status: 'authenticated', res };
+  }
+  return { status: 'fallback_login', res };
+}
+
+async function enterGuestRoom(token) {
+  if (isUnmounted) return false;
+  const clean = String(token || '').trim();
+  if (!clean) {
+    fallbackGuestToFullscreenLogin('');
+    return false;
+  }
+
+  const sessionRes = await requestGuestSession(clean);
+  if (isUnmounted) return false;
+
+  if (sessionRes.outcome === 'authenticated') {
+    resetGuestState();
+    loginFallbackMessage.value = '';
+    await bootstrapSession(clean);
+    return true;
+  }
+
+  if (sessionRes.outcome !== 'guest_readonly') {
+    fallbackGuestToFullscreenLogin(sessionRes.error || '');
+    return false;
+  }
+
+  const seq = ++roomLoadSeq;
+  loginFallbackMessage.value = '';
+  offlineMode.value = false;
+  guestMode.value = true;
+  guestRoomToken.value = clean;
+  guestExpiresAt.value = sessionRes.expiresAt || '';
+  guestPermissions.value = sessionRes.permissions || { ...DEFAULT_GUEST_PERMISSIONS };
+  guestLoginModalOpen.value = false;
+  guestLoginPrompt.value = '';
+  rooms.value = [];
+  activeRoomToken.value = clean;
+  activeRoomDetail.value = {
+    token: clean,
+    guest_readonly: true,
+    permissions: guestPermissions.value
+  };
+  syncNavState(viewNav.openChat(clean));
+  messages.value = [];
+  hasMore.value = false;
+  initialLoading.value = true;
+  loadingMore.value = false;
+  sseManager.stop();
+  bootstrapping.value = false;
+
+  const loadGuestData = async (alreadyRetried = false) => {
+    const [detailRes, msgRes] = await Promise.allSettled([
+      fetchRoomDetail(clean),
+      fetchRoomMessages(clean, { limit: ROOM_MESSAGE_PAGE_SIZE })
+    ]);
+    if (isUnmounted || seq !== roomLoadSeq || !guestMode.value || activeRoomToken.value !== clean) {
+      return;
+    }
+
+    if (detailRes.status === 'fulfilled' && detailRes.value) {
+      const detail = detailRes.value;
+      const baseRoom = detail.room && typeof detail.room === 'object' ? detail.room : detail;
+      activeRoomDetail.value = {
+        ...baseRoom,
+        token: baseRoom.token || clean,
+        guest_readonly: true
+      };
+    }
+
+    if (msgRes.status === 'fulfilled') {
+      messages.value = msgRes.value.messages;
+      hasMore.value = msgRes.value.hasMore;
+      initialLoading.value = false;
+      await nextTick();
+      if (seq === roomLoadSeq && guestMode.value && activeRoomToken.value === clean) {
+        workspaceRef.value?.resetScrollForRoom?.();
+        const latestId =
+          messages.value.length > 0 ? Number(messages.value[messages.value.length - 1]?.id || 0) : 0;
+        sseManager.startRoomFallback(clean, latestId);
+      }
+      return;
+    }
+
+    const err = msgRes.reason || (detailRes.status === 'rejected' ? detailRes.reason : null);
+    const recovery = resolveGuestLoadFailureAction({
+      status: err?.status,
+      code: err?.code,
+      error: err?.message,
+      alreadyRetried
+    });
+
+    if (recovery.action === 'retry_guest_session') {
+      const renewed = await renewGuestSession(clean);
+      if (isUnmounted || seq !== roomLoadSeq || !guestMode.value || activeRoomToken.value !== clean) {
+        return;
+      }
+      if (renewed.status === 'renewed') {
+        await loadGuestData(true);
+        return;
+      }
+      if (renewed.status === 'authenticated') {
+        resetGuestState();
+        await bootstrapSession(clean);
+        return;
+      }
+      if (renewed.res?.httpStatus === 404 || renewed.res?.code === 'ROOM_ARCHIVED') {
+        fallbackGuestToFullscreenLogin(renewed.res?.error || '');
+        return;
+      }
+      openGuestLoginModal('expired');
+      return;
+    }
+
+    if (recovery.action === 'open_login_modal') {
+      openGuestLoginModal(recovery.reason || 'expired');
+      return;
+    }
+
+    if (recovery.action === 'fallback_fullscreen_login') {
+      fallbackGuestToFullscreenLogin(recovery.message);
+      return;
+    }
+
+    showToast(recovery.message);
+    sseManager.startRoomFallback(clean, 0);
+  };
+
+  try {
+    await loadGuestData(false);
+  } finally {
+    if (seq === roomLoadSeq) {
+      initialLoading.value = false;
+    }
+  }
+  return true;
+}
+
 async function loadRoomMembers(token, { silent = false } = {}) {
+  if (guestMode.value || !auth.value.authenticated) return;
   const tok = String(token || activeRoomToken.value || '').trim();
   if (!tok) return;
   if (!silent) {
@@ -375,6 +574,10 @@ async function loadRoomMembers(token, { silent = false } = {}) {
 }
 
 function handleOpenRoomInfo() {
+  if (guestMode.value) {
+    openGuestLoginModal('members');
+    return;
+  }
   if (!activeRoomToken.value) {
     handleOpenSettings(isDesktop.value ? 'desktop' : 'chat');
     return;
@@ -384,7 +587,7 @@ function handleOpenRoomInfo() {
 }
 
 function handleOpenReadReceipt(msg) {
-  if (!auth.value.isAdmin || !msg || !msg.id) return;
+  if (guestMode.value || !auth.value.isAdmin || !msg || !msg.id) return;
   readReceiptModalMessage.value = msg;
   if (activeRoomToken.value && !roomMembersMap.value[activeRoomToken.value]) {
     loadRoomMembers(activeRoomToken.value, { silent: true });
@@ -702,6 +905,17 @@ const sseManager = createSseManager({
     const tok = String(payload?.room_token || msg.room_token || activeRoomToken.value || '').trim();
     if (!tok) return;
 
+    if (guestMode.value) {
+      if (tok !== activeRoomToken.value) return;
+      const idx = messages.value.findIndex((m) => msg.id > 0 && m.id === msg.id);
+      if (idx >= 0) {
+        messages.value[idx] = msg;
+      } else {
+        messages.value = [...messages.value, msg];
+      }
+      return;
+    }
+
     const viewingActive = tok === activeRoomToken.value && navState.value.view === 'chat';
     if (accountKey.value && msg.id > 0) {
       chatCache.appendMessage(accountKey.value, tok, msg).catch(() => {});
@@ -739,6 +953,7 @@ const sseManager = createSseManager({
     applyMessageDeleted(tok, msgId);
   },
   onRead(payload) {
+    if (guestMode.value) return;
     const tok = String(payload?.room_token || '').trim();
     if (!tok) return;
     const idx = rooms.value.findIndex((r) => r.token === tok);
@@ -756,7 +971,7 @@ const sseManager = createSseManager({
     }
   },
   onReadReceipt(payload) {
-    if (!auth.value.isAdmin || !payload || typeof payload !== 'object') return;
+    if (guestMode.value || !auth.value.isAdmin || !payload || typeof payload !== 'object') return;
     const tok = String(payload.room_token || '').trim();
     if (!tok) return;
     const existing = roomMembersMap.value[tok] || (activeRoomToken.value === tok ? roomMembersData.value : null);
@@ -779,6 +994,7 @@ const sseManager = createSseManager({
     }
   },
   onPresence(payload) {
+    if (guestMode.value) return;
     const tok = String(payload?.room_token || '').trim();
     if (!tok) return;
     const counts = extractRoomMemberCounts(payload);
@@ -985,6 +1201,10 @@ async function openRoom(token, { pushRoute = true } = {}) {
 }
 
 async function handleJoinRoom(token) {
+  if (guestMode.value) {
+    openGuestLoginModal('manual');
+    return;
+  }
   if (offlineMode.value) {
     showToast('当前处于离线状态，恢复网络后即可加入会话');
     return;
@@ -1010,6 +1230,77 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
   if (!oldestId) return;
   loadingMore.value = true;
   let prepended = false;
+
+  if (guestMode.value) {
+    const fetchGuestOlder = async (alreadyRetried = false) => {
+      try {
+        const res = await fetchRoomMessages(targetToken, {
+          limit: ROOM_MESSAGE_PAGE_SIZE,
+          beforeId: oldestId
+        });
+        if (seq !== roomLoadSeq || !guestMode.value || activeRoomToken.value !== targetToken) return;
+        const merged = mergeOlderMessagesPage(messages.value, res.messages, res.hasMore);
+        if (merged.prependedCount > 0) {
+          beforePrepend?.();
+          prepended = true;
+          messages.value = merged.messages;
+        }
+        hasMore.value = merged.hasMore;
+      } catch (err) {
+        if (seq !== roomLoadSeq || !guestMode.value || activeRoomToken.value !== targetToken) return;
+        const recovery = resolveGuestLoadFailureAction({
+          status: err?.status,
+          code: err?.code,
+          error: err?.message,
+          alreadyRetried
+        });
+        if (recovery.action === 'retry_guest_session') {
+          const renewed = await renewGuestSession(targetToken);
+          if (seq !== roomLoadSeq || !guestMode.value || activeRoomToken.value !== targetToken) return;
+          if (renewed.status === 'renewed') {
+            const latestId =
+              messages.value.length > 0 ? Number(messages.value[messages.value.length - 1]?.id || 0) : 0;
+            sseManager.startRoomFallback(targetToken, latestId);
+            await fetchGuestOlder(true);
+            return;
+          }
+          if (renewed.status === 'authenticated') {
+            resetGuestState();
+            await bootstrapSession(targetToken);
+            return;
+          }
+          if (renewed.res?.httpStatus === 404 || renewed.res?.code === 'ROOM_ARCHIVED') {
+            fallbackGuestToFullscreenLogin(renewed.res?.error || '');
+            return;
+          }
+          openGuestLoginModal('expired');
+          return;
+        }
+        if (recovery.action === 'open_login_modal') {
+          openGuestLoginModal(recovery.reason || 'expired');
+          return;
+        }
+        if (recovery.action === 'fallback_fullscreen_login') {
+          fallbackGuestToFullscreenLogin(recovery.message);
+          return;
+        }
+        showToast(recovery.message);
+      }
+    };
+
+    try {
+      await fetchGuestOlder(false);
+    } finally {
+      if (prepended) {
+        afterPrepend?.({ cancelled: seq !== roomLoadSeq || activeRoomToken.value !== targetToken });
+      }
+      if (seq === roomLoadSeq) {
+        loadingMore.value = false;
+      }
+    }
+    return;
+  }
+
   const key = accountKey.value;
   try {
     // Prefer local IndexedDB/L1 older messages first before hitting the network
@@ -1073,6 +1364,11 @@ async function handleLoadMore({ beforePrepend, afterPrepend } = {}) {
 }
 
 async function handleSendText({ content, replyToId, visibility = 'public', onSuccess, onError }) {
+  if (guestMode.value) {
+    openGuestLoginModal('send');
+    onError?.(new Error(getGuestLoginPrompt('send')));
+    return;
+  }
   if (offlineMode.value) {
     showToast(OFFLINE_SEND_TIP);
     onError?.(new Error(OFFLINE_SEND_TIP));
@@ -1111,7 +1407,8 @@ async function handleSendText({ content, replyToId, visibility = 'public', onSuc
     }
     onSuccess?.(sent);
   } catch (err) {
-    if (err?.status === 401) handleSessionExpired();
+    if (isGuestLoginRequiredError(err)) openGuestLoginModal('send');
+    else if (err?.status === 401) handleSessionExpired();
     else showToast(err?.message || '发送失败');
     onError?.(err);
   } finally {
@@ -1250,6 +1547,11 @@ async function runPendingUploadTask(clientTempId) {
       removePendingUpload(targetRoom, clientTempId);
       return;
     }
+    if (isGuestLoginRequiredError(err)) {
+      removePendingUpload(targetRoom, clientTempId);
+      openGuestLoginModal('attachment');
+      return;
+    }
     if (err?.status === 401) {
       cleanupAllPendingUploads();
       handleSessionExpired();
@@ -1267,6 +1569,10 @@ async function runPendingUploadTask(clientTempId) {
 }
 
 async function handleUploadFile({ file, replyToId, visibility = 'public' }) {
+  if (guestMode.value) {
+    openGuestLoginModal('attachment');
+    return;
+  }
   if (offlineMode.value) {
     showToast(OFFLINE_SEND_TIP);
     return;
@@ -1382,16 +1688,22 @@ function applyMessageDeleted(roomToken, messageId) {
     readReceiptModalMessage.value = null;
   }
   workspaceRef.value?.handleMessageDeleted?.(tok, targetId);
-  if (accountKey.value) {
+  if (!guestMode.value && accountKey.value) {
     chatCache.deleteMessage(accountKey.value, tok, targetId).catch(() => {});
   }
-  const room = rooms.value.find((r) => r && r.token === tok);
-  if (room && Number(room.last_message_id || 0) === targetId) {
-    refreshRoomList(false);
+  if (!guestMode.value) {
+    const room = rooms.value.find((r) => r && r.token === tok);
+    if (room && Number(room.last_message_id || 0) === targetId) {
+      refreshRoomList(false);
+    }
   }
 }
 
 async function handleDeleteMessage(msg) {
+  if (guestMode.value) {
+    openGuestLoginModal('send');
+    return;
+  }
   if (!auth.value.isAdmin || !msg || !msg.id) return;
   if (offlineMode.value) {
     showToast(OFFLINE_SEND_TIP);
@@ -1456,6 +1768,7 @@ async function handleRemoveRoom(room) {
 }
 
 function handleBackToList() {
+  if (guestMode.value) return;
   syncNavState(viewNav.openList());
   if (route.path !== '/app') {
     router.push('/app?view=workspace').catch(() => {});
@@ -1463,6 +1776,10 @@ function handleBackToList() {
 }
 
 function handleOpenSettings(source) {
+  if (guestMode.value) {
+    openGuestLoginModal('manual');
+    return;
+  }
   syncNavState(viewNav.openSettings(source));
 }
 
@@ -1529,6 +1846,8 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
     const action = resolveOfflineBootstrapAction(st, loadOfflineAuthSnapshot());
 
     if (action.mode === 'online') {
+      resetGuestState();
+      loginFallbackMessage.value = '';
       offlineMode.value = false;
       const authedState = action.auth;
       if (loginResult?.needNickname && !authedState.isAdmin) {
@@ -1574,6 +1893,8 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
         }
       }
     } else if (action.mode === 'offline') {
+      resetGuestState();
+      loginFallbackMessage.value = '';
       offlineMode.value = true;
       auth.value = action.auth;
       asStaff.value = Boolean(action.auth.isAdmin);
@@ -1594,6 +1915,21 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       activeRoomToken.value = '';
       activeRoomDetail.value = null;
       sseManager.stop();
+
+      const candidateToken = String(preferredToken || routeRoomToken.value || '').trim();
+      if (
+        shouldEnterGuestPreview({
+          authenticated: false,
+          offlineMode: false,
+          routeRoomToken: candidateToken,
+          isDesktopApp: isDesktopClient()
+        })
+      ) {
+        await enterGuestRoom(candidateToken);
+      } else {
+        resetGuestState();
+        loginFallbackMessage.value = '';
+      }
     }
   } finally {
     if (!isUnmounted) {
@@ -1603,7 +1939,19 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
 }
 
 function handleAuthenticated({ preferredRoomToken, loginResult } = {}) {
-  bootstrapSession(preferredRoomToken || routeRoomToken.value, loginResult);
+  const targetToken = String(preferredRoomToken || guestRoomToken.value || routeRoomToken.value || '').trim();
+  const wasGuest = guestMode.value;
+  resetGuestState();
+  loginFallbackMessage.value = '';
+  if (wasGuest) {
+    sseManager.stop();
+    roomLoadSeq += 1;
+    activeRoomToken.value = '';
+    activeRoomDetail.value = null;
+    messages.value = [];
+    hasMore.value = false;
+  }
+  bootstrapSession(targetToken, loginResult);
 }
 
 function handleNicknameSaved({ nickname }) {
@@ -1622,6 +1970,8 @@ function handleNicknameSaved({ nickname }) {
 
 function handleSessionExpired() {
   if (isUnmounted) return;
+  resetGuestState();
+  loginFallbackMessage.value = '';
   offlineMode.value = false;
   clearOfflineAuthSnapshot();
   clearStealthRooms();
@@ -1658,6 +2008,8 @@ function handleSessionExpired() {
 
 async function handleLogout() {
   const wasAdmin = auth.value.isAdmin;
+  resetGuestState();
+  loginFallbackMessage.value = '';
   offlineMode.value = false;
   clearOfflineAuthSnapshot();
   clearStealthRooms();
@@ -1893,8 +2245,17 @@ function onSystemThemeChange() {
 }
 
 watch(routeRoomToken, (tok) => {
-  if (auth.value.authenticated && tok && tok !== activeRoomToken.value) {
-    openRoom(tok, { pushRoute: false });
+  if (auth.value.authenticated) {
+    if (tok && tok !== activeRoomToken.value) {
+      openRoom(tok, { pushRoute: false });
+    }
+    return;
+  }
+  if (bootstrapping.value || isDesktopClient()) return;
+  if (tok && tok !== guestRoomToken.value) {
+    enterGuestRoom(tok);
+  } else if (!tok && guestMode.value) {
+    fallbackGuestToFullscreenLogin('');
   }
 });
 
@@ -1906,9 +2267,9 @@ function syncChatShellViewportLock(active) {
 }
 
 watch(
-  [bootstrapping, () => auth.value.authenticated],
-  ([isBoot, isAuthed]) => {
-    syncChatShellViewportLock(!isBoot && Boolean(isAuthed));
+  [bootstrapping, () => auth.value.authenticated, guestMode],
+  ([isBoot, isAuthed, isGuest]) => {
+    syncChatShellViewportLock(!isBoot && (Boolean(isAuthed) || Boolean(isGuest)));
     const mode = resolveDesktopWindowMode({ bootstrapping: isBoot, authenticated: isAuthed });
     try {
       window.jianqiaoDesktop?.setWindowMode?.(mode);
@@ -2027,8 +2388,9 @@ onBeforeUnmount(() => {
   </div>
 
   <LoginScreen
-    v-else-if="!auth.authenticated"
+    v-else-if="!auth.authenticated && !guestMode"
     :route-room-token="routeRoomToken"
+    :prompt-message="loginFallbackMessage"
     @authenticated="handleAuthenticated"
   />
 
@@ -2038,7 +2400,8 @@ onBeforeUnmount(() => {
     class="chat-app chat-shell"
     :class="{
       'is-single-room-desktop': isSingleRoomDesktop,
-      'is-resizing-sidebar': isResizingSidebar
+      'is-resizing-sidebar': isResizingSidebar,
+      'is-guest-readonly': guestMode
     }"
     :style="chatAppStyle"
     :data-view="navState.view"
@@ -2046,6 +2409,7 @@ onBeforeUnmount(() => {
   >
     <!-- Page 1 (Mobile Home) / Left Column (Desktop): WeChat Session List -->
     <RoomSidebar
+      v-if="!guestMode"
       :auth="auth"
       :rooms="rooms"
       :pinned-order="pinnedOrder"
@@ -2135,7 +2499,7 @@ onBeforeUnmount(() => {
 
     <!-- Desktop draggable divider between session list and workspace/settings -->
     <div
-      v-if="desktopSidebarVisible"
+      v-if="!guestMode && desktopSidebarVisible"
       id="sidebarResizeHandle"
       class="sidebar-resize-handle"
       :class="{ 'is-dragging': isResizingSidebar }"
@@ -2163,6 +2527,7 @@ onBeforeUnmount(() => {
       :loading-more="loadingMore"
       :sending="sending"
       :offline-mode="offlineMode"
+      :guest-mode="guestMode"
       :self-mention-names="selfMentionNames"
       :other-rooms-unread="unreadSummary.otherRooms"
       :sse-status="sseStatus"
@@ -2179,11 +2544,29 @@ onBeforeUnmount(() => {
       @open-room-info="handleOpenRoomInfo"
       @open-read-receipt="handleOpenReadReceipt"
       @delete-message="handleDeleteMessage"
+      @require-login="openGuestLoginModal"
       @notify="showToast"
     >
       <template #top-banner>
         <div
-          v-if="(isDesktop || navState.view === 'chat') && offlineMode"
+          v-if="guestMode"
+          id="guestReadonlyBanner"
+          class="guest-readonly-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="guest-readonly-banner-text">{{ GUEST_BANNER_TEXT }}</span>
+          <button
+            id="guestBannerLoginBtn"
+            type="button"
+            class="guest-readonly-login-btn"
+            @click="openGuestLoginModal('manual')"
+          >
+            立即登录
+          </button>
+        </div>
+        <div
+          v-if="!guestMode && (isDesktop || navState.view === 'chat') && offlineMode"
           id="offlineBanner"
           class="offline-mode-banner"
           role="status"
@@ -2263,6 +2646,7 @@ onBeforeUnmount(() => {
 
     <!-- Page 3: Independent WeChat-style Settings Page -->
     <SettingsView
+      v-if="!guestMode"
       :auth="auth"
       :show-back-button="settingsShowBack"
       :as-staff="asStaff"
@@ -2282,7 +2666,7 @@ onBeforeUnmount(() => {
     />
 
     <!-- Mobile Bottom Tab Bar (visible on Home List & Tab-entered Settings) -->
-    <nav id="mobileTabbar" class="mobile-tabbar" aria-label="主导航">
+    <nav v-if="!guestMode" id="mobileTabbar" class="mobile-tabbar" aria-label="主导航">
       <button
         id="tabMessagesBtn"
         type="button"
@@ -2345,7 +2729,7 @@ onBeforeUnmount(() => {
     </nav>
 
     <NicknameModal
-      v-if="showMandatoryNicknameModal || editNicknameModalOpen"
+      v-if="!guestMode && (showMandatoryNicknameModal || editNicknameModalOpen)"
       :initial-nickname="auth.nickname"
       :dismissible="!showMandatoryNicknameModal"
       @close="editNicknameModalOpen = false"
@@ -2353,14 +2737,15 @@ onBeforeUnmount(() => {
     />
 
     <JoinRoomModal
-      v-if="joinModalOpen"
+      v-if="!guestMode && joinModalOpen"
       @close="joinModalOpen = false"
       @join="handleJoinRoom"
     />
 
-    <IosGuideModal v-if="iosGuideOpen" @close="iosGuideOpen = false" />
+    <IosGuideModal v-if="!guestMode && iosGuideOpen" @close="iosGuideOpen = false" />
 
     <RoomMembersDrawer
+      v-if="!guestMode"
       :open="membersDrawerOpen"
       :room-name="activeRoomDisplayName"
       :room-token="activeRoomToken"
@@ -2375,12 +2760,21 @@ onBeforeUnmount(() => {
     />
 
     <ReadReceiptModal
-      v-if="auth.isAdmin"
+      v-if="!guestMode && auth.isAdmin"
       :open="Boolean(readReceiptModalMessage)"
       :message="readReceiptModalMessage"
       :members="activeRoomMembersList"
       :assistant="activeRoomAssistant"
       @close="readReceiptModalMessage = null"
+    />
+
+    <LoginScreen
+      v-if="guestMode && guestLoginModalOpen"
+      :modal="true"
+      :route-room-token="guestRoomToken || routeRoomToken"
+      :prompt-message="guestLoginPrompt"
+      @close="guestLoginModalOpen = false"
+      @authenticated="handleAuthenticated"
     />
   </div>
 
