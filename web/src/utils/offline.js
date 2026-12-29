@@ -28,9 +28,10 @@ export function sanitizeOfflineAuthSnapshot(authState, nowMs = Date.now()) {
   const botNickname = String(authState.botNickname || '').trim();
   const userId = String(authState.userId || '').trim();
   const phoneMasked = String(authState.phoneMasked || '').trim();
+  const emailMasked = String(authState.emailMasked || '').trim();
   const nickname = String(authState.nickname || '').trim();
 
-  if (!isAdmin && !userId && !phoneMasked && !nickname) {
+  if (!isAdmin && !userId && !phoneMasked && !emailMasked && !nickname) {
     return null;
   }
 
@@ -41,6 +42,7 @@ export function sanitizeOfflineAuthSnapshot(authState, nowMs = Date.now()) {
     botNickname,
     userId,
     phoneMasked,
+    emailMasked,
     nickname,
     savedAt: Number.isFinite(Number(authState.savedAt))
       ? Number(authState.savedAt)

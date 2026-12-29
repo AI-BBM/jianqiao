@@ -65,6 +65,7 @@ describe('Offline Cold-Start Read-Only Mode, Service Worker & Auto Reconnect (Is
       botNickname: '',
       userId: 'u_1001',
       phoneMasked: '138****8888',
+      emailMasked: '',
       nickname: '王总',
       savedAt: 1_765_000_000_000
     });

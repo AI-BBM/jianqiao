@@ -47,7 +47,7 @@ const footName = computed(() => {
   if (props.auth.isAdmin) {
     return props.auth.staffName || '管理员';
   }
-  return props.auth.nickname || props.auth.phoneMasked || '配置';
+  return props.auth.nickname || props.auth.phoneMasked || props.auth.emailMasked || '配置';
 });
 
 const footAvatar = computed(() =>

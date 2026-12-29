@@ -189,7 +189,7 @@ export function createOptimisticUploadMessage({
   const isStaffSender = Boolean(auth?.isAdmin && asStaff);
   const senderName = auth?.isAdmin
     ? String(auth.staffName || '').trim() || '官方客服'
-    : String(auth?.nickname || auth?.phoneMasked || '').trim() || '我';
+    : String(auth?.nickname || auth?.phoneMasked || auth?.emailMasked || '').trim() || '我';
   const normalizedVisibility =
     Boolean(auth?.isAdmin) && String(visibility || '').trim().toLowerCase() === 'admin_only'
       ? 'admin_only'
