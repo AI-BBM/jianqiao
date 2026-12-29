@@ -141,6 +141,7 @@ const auth = ref({
   staffName: '',
   userId: '',
   phoneMasked: '',
+  emailMasked: '',
   nickname: '',
   rooms: []
 });
@@ -1853,6 +1854,9 @@ async function bootstrapSession(preferredToken = '', loginResult = null) {
       if (loginResult?.needNickname && !authedState.isAdmin) {
         authedState.needNickname = true;
       }
+      if (!authedState.emailMasked && loginResult?.emailMasked && !authedState.isAdmin) {
+        authedState.emailMasked = loginResult.emailMasked;
+      }
       auth.value = authedState;
       asStaff.value = Boolean(authedState.isAdmin);
       saveOfflineAuthSnapshot(authedState);
@@ -1991,6 +1995,7 @@ function handleSessionExpired() {
     staffName: '',
     userId: '',
     phoneMasked: '',
+    emailMasked: '',
     nickname: '',
     rooms: []
   };
@@ -2030,6 +2035,7 @@ async function handleLogout() {
     staffName: '',
     userId: '',
     phoneMasked: '',
+    emailMasked: '',
     nickname: '',
     rooms: []
   };

@@ -16,7 +16,8 @@ export function resolveAccountKey(auth) {
   }
   const uid = String(auth?.userId || '').trim();
   const phone = String(auth?.phoneMasked || '').trim();
-  const idPart = uid || phone || 'default';
+  const email = String(auth?.emailMasked || '').trim();
+  const idPart = uid || phone || email || 'default';
   return `user:${idPart}`;
 }
 

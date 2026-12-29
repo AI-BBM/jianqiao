@@ -1,4 +1,8 @@
-import { extractRoomTokenFromInput, isFullRoomUrl } from '../utils/onboarding.js';
+import {
+  extractRoomTokenFromInput,
+  isFullRoomUrl,
+  normalizeEmailInput
+} from '../utils/onboarding.js';
 import {
   isGuestLoginRequiredCode,
   parseGuestSessionResponse
@@ -121,6 +125,7 @@ export async function fetchSessionState() {
       teamsConnected: Boolean(adminRes.data.teams_connected),
       userId: '',
       phoneMasked: '',
+      emailMasked: '',
       nickname: '',
       rooms: []
     };
@@ -139,6 +144,7 @@ export async function fetchSessionState() {
       teamsConnected: false,
       userId: u.user_id || '',
       phoneMasked: u.phone_masked || '',
+      emailMasked: u.email_masked || '',
       nickname: u.nickname || '',
       rooms: Array.isArray(userRes.data.rooms) ? userRes.data.rooms : []
     };
@@ -152,6 +158,7 @@ export async function fetchSessionState() {
     staffName: '',
     userId: '',
     phoneMasked: '',
+    emailMasked: '',
     nickname: '',
     rooms: []
   };
@@ -196,6 +203,68 @@ export async function loginWithSms({ phone, code, roomUrlOrToken = '' }) {
     needNickname: !isAdmin && Boolean(d.need_nickname),
     staffName: d.staff_name || '',
     phoneMasked: u.phone_masked || d.phone_masked || '',
+    emailMasked: u.email_masked || d.email_masked || '',
+    code: String(d.code || ''),
+    reason: String(d.reason || ''),
+    retryAfter: Number(d.retry_after || 0),
+    user: u,
+    rooms: Array.isArray(d.rooms) ? d.rooms : [],
+    error: String(d.error || d.message || (ok ? '' : `登录失败 (HTTP ${res.status})`))
+  };
+}
+
+export async function sendEmailCode({ email, roomUrlOrToken = '' }) {
+  const payload = attachInviteFields(
+    {
+      email: normalizeEmailInput(email),
+      local_tokens: []
+    },
+    roomUrlOrToken
+  );
+  const res = await requestJson('/api/users/email/send', { method: 'POST', body: payload });
+  const d = res.data || {};
+  const ok = Boolean(res.ok && d.ok !== false);
+  return {
+    httpStatus: res.status,
+    ok,
+    cooldownSeconds: Number(d.cooldown_seconds || 0),
+    expiresIn: Number(d.expires_in || 300),
+    retryAfter: Number(d.retry_after || 0),
+    emailMasked: String(d.email_masked || ''),
+    code: String(d.code || ''),
+    reason: String(d.reason || ''),
+    error: String(d.error || d.message || (ok ? '' : `发送验证码失败 (HTTP ${res.status})`))
+  };
+}
+
+export async function loginWithEmail({ email, code, nickname = '', roomUrlOrToken = '' }) {
+  const cleanNickname = String(nickname || '').trim();
+  const basePayload = {
+    email: normalizeEmailInput(email),
+    code: String(code || '').trim(),
+    local_tokens: []
+  };
+  if (cleanNickname) {
+    basePayload.nickname = cleanNickname;
+  }
+  const payload = attachInviteFields(basePayload, roomUrlOrToken);
+  const res = await requestJson('/api/users/email/login', { method: 'POST', body: payload });
+  const d = res.data || {};
+  const ok = Boolean(res.ok && d.ok !== false);
+  const isAdmin = String(d.role || '').toLowerCase() === 'admin';
+  const u = d.user || {};
+  return {
+    httpStatus: res.status,
+    ok,
+    role: d.role || 'user',
+    isAdmin,
+    needNickname: !isAdmin && Boolean(d.need_nickname),
+    staffName: d.staff_name || '',
+    phoneMasked: u.phone_masked || d.phone_masked || '',
+    emailMasked: u.email_masked || d.email_masked || '',
+    code: String(d.code || ''),
+    reason: String(d.reason || ''),
+    retryAfter: Number(d.retry_after || 0),
     user: u,
     rooms: Array.isArray(d.rooms) ? d.rooms : [],
     error: String(d.error || d.message || (ok ? '' : `登录失败 (HTTP ${res.status})`))

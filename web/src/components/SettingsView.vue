@@ -30,7 +30,7 @@ const displayName = computed(() => {
   if (props.auth.isAdmin) {
     return props.auth.staffName || '官方管理员';
   }
-  return props.auth.nickname || props.auth.phoneMasked || '客户账号';
+  return props.auth.nickname || props.auth.phoneMasked || props.auth.emailMasked || '客户账号';
 });
 
 const displaySub = computed(() => {
@@ -39,6 +39,9 @@ const displaySub = computed(() => {
   }
   if (props.auth.phoneMasked) {
     return `已绑定手机号 ${props.auth.phoneMasked}`;
+  }
+  if (props.auth.emailMasked) {
+    return `已绑定邮箱 ${props.auth.emailMasked}`;
   }
   return '已通过安全认证 · 多端同步会话';
 });
@@ -182,7 +185,7 @@ const updateBadgeText = computed(() => {
         >
           <div class="settings-row-main">
             <div class="settings-row-title is-danger">切换账号 / 退出登录</div>
-            <div class="settings-row-sub">退出当前登录态并返回手机号或扫码登录</div>
+            <div class="settings-row-sub">退出当前登录态并返回手机号、邮箱或扫码登录</div>
           </div>
           <span class="settings-chevron" aria-hidden="true">›</span>
         </button>

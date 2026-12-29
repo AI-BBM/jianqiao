@@ -1,9 +1,19 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { createQrLogin, loginWithSms, pollQrLoginStatus, sendSmsCode } from '../api/client.js';
 import {
-  classifySmsSendError,
+  createQrLogin,
+  loginWithEmail,
+  loginWithSms,
+  pollQrLoginStatus,
+  sendEmailCode,
+  sendSmsCode
+} from '../api/client.js';
+import {
+  classifyAuthSendError,
+  formatEmailAuthError,
   isValidChinaMobile,
+  isValidEmail,
+  normalizeEmailInput,
   normalizePhoneInput,
   SMS_ERROR_INVALID_INVITE,
   SMS_ERROR_NEED_INVITE
@@ -36,11 +46,23 @@ const cooldownSec = ref(0);
 const infoMsg = ref('');
 const errorMsg = ref('');
 
-// Invite URL state (persisted per phone until login succeeds or phone changes)
+// Email login state (independent from phone tab)
+const email = ref('');
+const emailCode = ref('');
+const sendingEmail = ref(false);
+const loggingInEmail = ref(false);
+const emailCooldownSec = ref(0);
+const emailInfoMsg = ref('');
+const emailErrorMsg = ref('');
+
+// Invite URL state (persisted per phone/email until login succeeds or input changes)
 const inviteModalOpen = ref(false);
+const inviteModalMode = ref('phone');
 const inviteInitialError = ref('');
 const pendingInvitePhone = ref('');
 const pendingInviteInput = ref('');
+const pendingInviteEmail = ref('');
+const pendingInviteEmailInput = ref('');
 
 // QR login state
 const qrImageUrl = ref('');
@@ -54,15 +76,25 @@ let qrPollSecret = '';
 let qrPollTimer = null;
 let qrCountTimer = null;
 let smsTimer = null;
+let emailTimer = null;
 let qrSessionSeq = 0;
 let isUnmounted = false;
 
 const effectiveInviteForPhone = computed(() => {
   const norm = normalizePhoneInput(phone.value);
-  if (props.routeRoomToken) return props.routeRoomToken;
-  if (pendingInvitePhone.value && pendingInvitePhone.value === norm) {
+  if (pendingInvitePhone.value && pendingInvitePhone.value === norm && pendingInviteInput.value) {
     return pendingInviteInput.value;
   }
+  if (props.routeRoomToken) return props.routeRoomToken;
+  return '';
+});
+
+const effectiveInviteForEmail = computed(() => {
+  const norm = normalizeEmailInput(email.value);
+  if (pendingInviteEmail.value && pendingInviteEmail.value === norm && pendingInviteEmailInput.value) {
+    return pendingInviteEmailInput.value;
+  }
+  if (props.routeRoomToken) return props.routeRoomToken;
   return '';
 });
 
@@ -71,6 +103,14 @@ watch(phone, (val) => {
   if (pendingInvitePhone.value && pendingInvitePhone.value !== norm) {
     pendingInvitePhone.value = '';
     pendingInviteInput.value = '';
+  }
+});
+
+watch(email, (val) => {
+  const norm = normalizeEmailInput(val);
+  if (pendingInviteEmail.value && pendingInviteEmail.value !== norm) {
+    pendingInviteEmail.value = '';
+    pendingInviteEmailInput.value = '';
   }
 });
 
@@ -84,6 +124,20 @@ function startSmsCooldown(sec) {
       clearInterval(smsTimer);
       smsTimer = null;
       cooldownSec.value = 0;
+    }
+  }, 1000);
+}
+
+function startEmailCooldown(sec) {
+  const total = Math.max(1, Number(sec) || 60);
+  if (emailTimer) clearInterval(emailTimer);
+  emailCooldownSec.value = total;
+  emailTimer = setInterval(() => {
+    emailCooldownSec.value -= 1;
+    if (emailCooldownSec.value <= 0) {
+      clearInterval(emailTimer);
+      emailTimer = null;
+      emailCooldownSec.value = 0;
     }
   }, 1000);
 }
@@ -112,11 +166,13 @@ async function handleSendSms() {
     if (res.retryAfter > 0 && res.code === 'SMS_COOLDOWN') {
       startSmsCooldown(res.retryAfter);
     }
-    const kind = classifySmsSendError(res.httpStatus, res.code, res.reason);
+    const kind = classifyAuthSendError(res.httpStatus, res.code, res.reason);
     if (kind === SMS_ERROR_NEED_INVITE) {
+      inviteModalMode.value = 'phone';
       inviteInitialError.value = '';
       inviteModalOpen.value = true;
     } else if (kind === SMS_ERROR_INVALID_INVITE) {
+      inviteModalMode.value = 'phone';
       inviteInitialError.value = res.error || '专属项目链接无效或已归档，请重新输入';
       inviteModalOpen.value = true;
     } else {
@@ -129,15 +185,68 @@ async function handleSendSms() {
   }
 }
 
-function handleInviteSent({ phone: sentPhone, roomUrlOrToken, result }) {
-  pendingInvitePhone.value = sentPhone;
-  pendingInviteInput.value = roomUrlOrToken;
+async function handleSendEmail() {
+  if (sendingEmail.value || emailCooldownSec.value > 0) return;
+  emailErrorMsg.value = '';
+  emailInfoMsg.value = '';
+  const norm = normalizeEmailInput(email.value);
+  if (!isValidEmail(norm)) {
+    emailErrorMsg.value = '请输入正确的邮箱地址';
+    return;
+  }
+  sendingEmail.value = true;
+  try {
+    const res = await sendEmailCode({
+      email: norm,
+      roomUrlOrToken: effectiveInviteForEmail.value
+    });
+    if (res.ok) {
+      const mins = Math.max(1, Math.round((res.expiresIn || 300) / 60));
+      emailInfoMsg.value = `验证码已发送至 ${res.emailMasked || norm}，${mins} 分钟内有效（若未收到请检查垃圾邮件箱）`;
+      startEmailCooldown(res.cooldownSeconds || 60);
+      return;
+    }
+    const normCode = String(res.code || '').trim().toUpperCase();
+    if (res.retryAfter > 0 && (normCode === 'EMAIL_COOLDOWN' || normCode === 'EMAIL_RATE_LIMITED')) {
+      startEmailCooldown(res.retryAfter);
+    }
+    const kind = classifyAuthSendError(res.httpStatus, res.code, res.reason);
+    if (kind === SMS_ERROR_NEED_INVITE) {
+      inviteModalMode.value = 'email';
+      inviteInitialError.value = '';
+      inviteModalOpen.value = true;
+    } else if (kind === SMS_ERROR_INVALID_INVITE) {
+      inviteModalMode.value = 'email';
+      inviteInitialError.value = formatEmailAuthError(res, '专属项目链接无效或已归档，请重新输入');
+      inviteModalOpen.value = true;
+    } else {
+      emailErrorMsg.value = formatEmailAuthError(res, '验证码发送失败，请稍后重试');
+    }
+  } catch (err) {
+    emailErrorMsg.value = `网络异常：${err?.message || '请稍后重试'}`;
+  } finally {
+    sendingEmail.value = false;
+  }
+}
+
+function handleInviteSent(payload) {
+  const { mode = 'phone', phone: sentPhone, email: sentEmail, roomUrlOrToken, result } = payload || {};
   inviteModalOpen.value = false;
   inviteInitialError.value = '';
+  const mins = Math.max(1, Math.round((result?.expiresIn || 300) / 60));
+  if (mode === 'email') {
+    pendingInviteEmail.value = sentEmail;
+    pendingInviteEmailInput.value = roomUrlOrToken;
+    emailErrorMsg.value = '';
+    emailInfoMsg.value = `已关联项目，验证码已发送至 ${result?.emailMasked || sentEmail}，${mins} 分钟内有效（若未收到请检查垃圾邮件箱）`;
+    startEmailCooldown(result?.cooldownSeconds || 60);
+    return;
+  }
+  pendingInvitePhone.value = sentPhone;
+  pendingInviteInput.value = roomUrlOrToken;
   errorMsg.value = '';
-  const mins = Math.max(1, Math.round((result.expiresIn || 300) / 60));
-  infoMsg.value = `已关联项目，验证码已发送至 ${result.phoneMasked || sentPhone}，${mins} 分钟内有效`;
-  startSmsCooldown(result.cooldownSeconds || 60);
+  infoMsg.value = `已关联项目，验证码已发送至 ${result?.phoneMasked || sentPhone}，${mins} 分钟内有效`;
+  startSmsCooldown(result?.cooldownSeconds || 60);
 }
 
 async function handleSmsLogin() {
@@ -174,6 +283,60 @@ async function handleSmsLogin() {
     errorMsg.value = `网络异常：${err?.message || '请稍后重试'}`;
   } finally {
     loggingIn.value = false;
+  }
+}
+
+async function handleEmailLogin() {
+  if (loggingInEmail.value) return;
+  emailErrorMsg.value = '';
+  const norm = normalizeEmailInput(email.value);
+  const code = String(emailCode.value || '').trim();
+  if (!isValidEmail(norm)) {
+    emailErrorMsg.value = '请输入正确的邮箱地址';
+    return;
+  }
+  if (!code) {
+    emailErrorMsg.value = '请输入 6 位邮箱验证码';
+    return;
+  }
+  if (!/^\d{6}$/.test(code)) {
+    emailErrorMsg.value = '验证码格式不正确，请输入 6 位数字';
+    return;
+  }
+  loggingInEmail.value = true;
+  try {
+    const res = await loginWithEmail({
+      email: norm,
+      code,
+      roomUrlOrToken: effectiveInviteForEmail.value
+    });
+    if (!res.ok) {
+      const kind = classifyAuthSendError(res.httpStatus, res.code, res.reason);
+      if (kind === SMS_ERROR_NEED_INVITE) {
+        inviteModalMode.value = 'email';
+        inviteInitialError.value = '';
+        inviteModalOpen.value = true;
+        return;
+      }
+      if (kind === SMS_ERROR_INVALID_INVITE) {
+        inviteModalMode.value = 'email';
+        inviteInitialError.value = formatEmailAuthError(res, '专属项目链接无效或已归档，请重新输入');
+        inviteModalOpen.value = true;
+        return;
+      }
+      emailErrorMsg.value = formatEmailAuthError(res, '登录失败，请检查验证码');
+      return;
+    }
+    pendingInviteEmail.value = '';
+    pendingInviteEmailInput.value = '';
+    emit('authenticated', {
+      loginResult: res,
+      preferredRoomToken: props.routeRoomToken
+    });
+  } catch (err) {
+    emailErrorMsg.value = `网络异常：${err?.message || '请稍后重试'}`;
+  } finally {
+    loggingInEmail.value = false;
   }
 }
 
@@ -310,6 +473,10 @@ onBeforeUnmount(() => {
     clearInterval(smsTimer);
     smsTimer = null;
   }
+  if (emailTimer) {
+    clearInterval(emailTimer);
+    emailTimer = null;
+  }
   stopQrPolling();
 });
 </script>
@@ -352,6 +519,8 @@ onBeforeUnmount(() => {
         <button
           id="tabPhone"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === 'phone'"
           class="entry-tab"
           :class="{ active: activeTab === 'phone' }"
           @click="switchTab('phone')"
@@ -359,8 +528,21 @@ onBeforeUnmount(() => {
           手机号登录
         </button>
         <button
+          id="tabEmail"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'email'"
+          class="entry-tab"
+          :class="{ active: activeTab === 'email' }"
+          @click="switchTab('email')"
+        >
+          邮箱登录
+        </button>
+        <button
           id="tabQr"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === 'qr'"
           class="entry-tab"
           :class="{ active: activeTab === 'qr' }"
           @click="switchTab('qr')"
@@ -423,6 +605,60 @@ onBeforeUnmount(() => {
         </div>
       </form>
 
+      <form v-else-if="activeTab === 'email'" id="emailPanel" @submit.prevent="handleEmailLogin">
+        <div class="field">
+          <label for="cEmail">邮箱地址（海外用户免国内手机号，跨端同步全部聊天室）</label>
+          <input
+            id="cEmail"
+            v-model="email"
+            type="email"
+            inputmode="email"
+            maxlength="254"
+            autocomplete="email"
+            placeholder="请输入邮箱地址（如 name@example.com）"
+          />
+        </div>
+
+        <div class="field">
+          <label for="cEmailCode">邮箱验证码（6 位数字）</label>
+          <div class="sms-code-row">
+            <input
+              id="cEmailCode"
+              v-model="emailCode"
+              type="text"
+              inputmode="numeric"
+              maxlength="6"
+              autocomplete="one-time-code"
+              placeholder="请输入 6 位验证码"
+            />
+            <button
+              id="cSendEmailCode"
+              type="button"
+              class="sms-send-btn"
+              :disabled="sendingEmail || emailCooldownSec > 0"
+              @click="handleSendEmail"
+            >
+              <template v-if="sendingEmail">发送中…</template>
+              <template v-else-if="emailCooldownSec > 0">{{ emailCooldownSec }}s 后重发</template>
+              <template v-else>获取验证码</template>
+            </button>
+          </div>
+          <div v-if="emailInfoMsg" id="cEmailHint" class="sms-hint-text">{{ emailInfoMsg }}</div>
+        </div>
+
+        <div v-if="routeRoomToken" class="invite-badge">
+          已识别当前专属项目链接，登录后自动加入
+        </div>
+
+        <div v-if="emailErrorMsg" id="cEmailErr" class="error-text">{{ emailErrorMsg }}</div>
+
+        <div class="modal-actions">
+          <button id="cEmailSubmit" type="submit" class="btn-primary submit-btn" :disabled="loggingInEmail">
+            {{ loggingInEmail ? '正在登录…' : '邮箱验证码登录并进入' }}
+          </button>
+        </div>
+      </form>
+
       <div v-else id="qrPanel" class="qr-panel">
         <div class="qr-stage">
           <img
@@ -452,8 +688,10 @@ onBeforeUnmount(() => {
 
     <InviteUrlModal
       v-if="inviteModalOpen"
+      :mode="inviteModalMode"
       :phone="normalizePhoneInput(phone)"
-      :initial-url="pendingInviteInput"
+      :email="normalizeEmailInput(email)"
+      :initial-url="inviteModalMode === 'email' ? pendingInviteEmailInput : pendingInviteInput"
       :initial-error="inviteInitialError"
       @close="inviteModalOpen = false"
       @sent="handleInviteSent"
@@ -570,7 +808,7 @@ onBeforeUnmount(() => {
 
 .entry-tabs {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   padding: 4px;
   background: var(--surface-subtle);
@@ -580,6 +818,7 @@ onBeforeUnmount(() => {
 }
 
 .entry-tab {
+  min-width: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -589,7 +828,16 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background 0.15s ease, color 0.15s ease;
+}
+
+@media (max-width: 360px) {
+  .entry-tab {
+    font-size: 12px;
+    padding: 7px 2px;
+  }
 }
 
 .entry-tab.active {
